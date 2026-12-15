@@ -8,15 +8,18 @@ import {
 } from './proceduralFaceRig';
 import {
   EXPRESSION_LANDMARK_IDS,
+  EXPRESSION_LANDMARK_META,
   PROC_MORPH_NAMES,
   deriveLandmarksFromCoreAnchors,
   ensureExpressionLandmarks,
 } from './proceduralExpressionMorphs';
 import {
   DEFAULT_FACE,
+  DEFAULT_HEAD,
   MOOD_PRESETS,
   isMoodPresetCustomized,
   loadSavedMoodPresets,
+  sampleKeys,
   saveMoodPresetsForCharacter,
 } from '../animation/voiceDirector';
 import type { SpeechVisemeFrame } from '../../utils/audio/gibberishSpeech';
@@ -854,10 +857,14 @@ test('ProceduralFaceRigController isolates mid-side lip sealing (proc_mouthClose
   settings.landmarks = deriveLandmarksFromCoreAnchors(settings);
   settings.landmarks.upperLipMid.position = [0, 0.108, 0.155];
   settings.landmarks.lowerLipMid.position = [0, 0.026, 0.145];
-  settings.landmarks.upperLipSideL!.position = [0.048, 0.104, 0.145];
-  settings.landmarks.upperLipSideR!.position = [-0.048, 0.104, 0.145];
-  settings.landmarks.lowerLipSideL!.position = [0.048, 0.03, 0.138];
-  settings.landmarks.lowerLipSideR!.position = [-0.048, 0.03, 0.138];
+  settings.landmarks.upperLipSideL!.position = [0.042, 0.106, 0.148];
+  settings.landmarks.upperLipSideR!.position = [-0.042, 0.106, 0.148];
+  settings.landmarks.upperLipBackL!.position = [0.052, 0.104, 0.145];
+  settings.landmarks.upperLipBackR!.position = [-0.052, 0.104, 0.145];
+  settings.landmarks.lowerLipSideL!.position = [0.042, 0.028, 0.14];
+  settings.landmarks.lowerLipSideR!.position = [-0.042, 0.028, 0.14];
+  settings.landmarks.lowerLipBackL!.position = [0.052, 0.03, 0.138];
+  settings.landmarks.lowerLipBackR!.position = [-0.052, 0.03, 0.138];
   settings.restMouthClose = 1.0;
   settings.mouthCloseFront = 0.85;
   settings.mouthCloseSides = 1.9;
@@ -1466,3 +1473,223 @@ test('ProceduralFaceRigController tilts upper/lower teeth pitch cleanly and upda
 
   ctrl.dispose();
 });
+
+test('deriveLandmarksFromCoreAnchors & ensureExpressionLandmarks include 4 mid-back mouth pins and relabeled mouth labels', () => {
+  assert.equal(EXPRESSION_LANDMARK_IDS.length, 22);
+  assert.ok(EXPRESSION_LANDMARK_IDS.includes('upperLipBackL'));
+  assert.ok(EXPRESSION_LANDMARK_IDS.includes('upperLipBackR'));
+  assert.ok(EXPRESSION_LANDMARK_IDS.includes('lowerLipBackL'));
+  assert.ok(EXPRESSION_LANDMARK_IDS.includes('lowerLipBackR'));
+
+  const byId = new Map(EXPRESSION_LANDMARK_META.map((m) => [m.id, m]));
+  assert.equal(byId.get('mouthCornerL')?.shortLabel, 'Corner L');
+  assert.equal(byId.get('upperLipBackL')?.shortLabel, 'Top Left');
+  assert.equal(byId.get('upperLipSideL')?.shortLabel, 'Top Ctr L');
+  assert.equal(byId.get('upperLipMid')?.shortLabel, 'Top Middle');
+  assert.equal(byId.get('lowerLipBackL')?.shortLabel, 'Bot Left');
+  assert.equal(byId.get('lowerLipSideL')?.shortLabel, 'Bot Ctr L');
+  assert.equal(byId.get('lowerLipMid')?.shortLabel, 'Bot Center');
+
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.landmarks = deriveLandmarksFromCoreAnchors(settings);
+
+  assert.ok(settings.landmarks.upperLipBackL);
+  assert.ok(settings.landmarks.upperLipBackR);
+  assert.ok(settings.landmarks.lowerLipBackL);
+  assert.ok(settings.landmarks.lowerLipBackR);
+  // Mid-back upper L X should lie cleanly between corner X and Top Ctr L X
+  assert.ok(
+    settings.landmarks.upperLipBackL!.position[0] > settings.landmarks.upperLipSideL!.position[0] &&
+      settings.landmarks.upperLipBackL!.position[0] < settings.landmarks.mouthCornerL!.position[0]
+  );
+
+  // Backward compatibility: legacy 18-landmark character without mid-back pins auto-fills them cleanly
+  const legacy = createDefaultProceduralFaceRigSettings();
+  legacy.landmarks = deriveLandmarksFromCoreAnchors(legacy);
+  delete legacy.landmarks.upperLipBackL;
+  delete legacy.landmarks.upperLipBackR;
+  delete legacy.landmarks.lowerLipBackL;
+  delete legacy.landmarks.lowerLipBackR;
+
+  const repaired = ensureExpressionLandmarks(legacy);
+  assert.ok(repaired.upperLipBackL, 'Missing upperLipBackL should auto-derive from Corner L & Top Ctr L');
+  assert.ok(repaired.lowerLipBackR, 'Missing lowerLipBackR should auto-derive from Corner R & Bot Ctr R');
+});
+
+test('Live 3D facial pinOffsets deform mesh without SkinnedMesh re-bake, isolate upper/lower lips, and track posed jaw drag', () => {
+  const { root, head, skinnedMesh, upperLipVertIndices, lowerJawVertIndices } =
+    buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+  settings.landmarks = deriveLandmarksFromCoreAnchors(settings);
+  settings.landmarks.upperLipMid.position = [0, 0.108, 0.155];
+  settings.landmarks.upperLipSideL!.position = [0.032, 0.108, 0.155];
+  settings.landmarks.upperLipSideR!.position = [-0.032, 0.108, 0.155];
+  settings.landmarks.upperLipBackL!.position = [0.052, 0.105, 0.15];
+  settings.landmarks.upperLipBackR!.position = [-0.052, 0.105, 0.15];
+  settings.landmarks.lowerLipMid.position = [0, 0.026, 0.145];
+  settings.landmarks.lowerLipSideL!.position = [0.032, 0.026, 0.145];
+  settings.landmarks.lowerLipSideR!.position = [-0.032, 0.026, 0.145];
+  settings.landmarks.lowerLipBackL!.position = [0.05, 0.03, 0.142];
+  settings.landmarks.lowerLipBackR!.position = [-0.05, 0.03, 0.142];
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const bakedGeo = skinnedMesh.geometry;
+  const posAttr = bakedGeo.attributes.position as THREE.BufferAttribute;
+  const restUpperSideY = posAttr.getY(upperLipVertIndices[4]);
+  const restLowerPts = lowerJawVertIndices.map((idx) => ({
+    x: posAttr.getX(idx),
+    y: posAttr.getY(idx),
+    z: posAttr.getZ(idx),
+  }));
+
+  // 1. Apply upperLipBackL upward pinOffset on an active viseme -> upper lip moves, lower jaw stays isolated, zero geometry rebuild
+  const visemeWithPin: SpeechVisemeFrame = {
+    openAh: 0.4,
+    roundOo: 0,
+    wideEe: 0,
+    close: 0,
+    teeth: 0.2,
+    smile: 0,
+    snarl: 0,
+    energy: 0.5,
+    headBob: 0,
+    headTilt: 0,
+    isSpeaking: true,
+    mood: 'whimsical',
+    pinOffsets: {
+      upperLipBackL: [0, 0.022, 0.008],
+    },
+  };
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, visemeWithPin, DEFAULT_FACE);
+  }
+  assert.equal(skinnedMesh.geometry, bakedGeo, 'Pin offsets must deform live mesh without re-baking geometry');
+  assert.ok(
+    posAttr.getY(upperLipVertIndices[4]) > restUpperSideY + 0.005,
+    `upperLipBackL pinOffset should lift nearby upper lip vertex (rest=${restUpperSideY}, cur=${posAttr.getY(upperLipVertIndices[4])})`
+  );
+  lowerJawVertIndices.forEach((idx, j) => {
+    assert.ok(
+      Math.abs(posAttr.getX(idx) - restLowerPts[j].x) < 1e-5 &&
+        Math.abs(posAttr.getY(idx) - restLowerPts[j].y) < 1e-5 &&
+        Math.abs(posAttr.getZ(idx) - restLowerPts[j].z) < 1e-5,
+      'Upper lip pin offset must NEVER drag lower jaw/lip vertices across the mouth seam'
+    );
+  });
+
+  // 2. While jaw is posed open & Edit Pins is active, drag upperLipBackL handle and verify symmetry mirroring
+  const openMouthViseme: SpeechVisemeFrame = {
+    openAh: 0.85,
+    roundOo: 0,
+    wideEe: 0,
+    close: 0,
+    teeth: 0.4,
+    smile: 0,
+    snarl: 0,
+    energy: 0.6,
+    headBob: 0,
+    headTilt: 0,
+    isSpeaking: true,
+    mood: 'whimsical',
+  };
+  ctrl.setPinSculptConfig({ group: 'mouth', previewLayer: 'viseme' });
+  ctrl.setGuidesVisible(true, 'upperLipBackL');
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, openMouthViseme, DEFAULT_FACE);
+  }
+  head.updateMatrixWorld(true);
+  const baseUpperBackL = ctrl.computePosedLandmarkBaseAnchor('upperLipBackL');
+  const pinHandle = ctrl.getGizmoObject('upperLipBackL')!;
+  pinHandle.position.set(baseUpperBackL[0] + 0.01, baseUpperBackL[1] + 0.015, baseUpperBackL[2] - 0.006);
+
+  const draggedOffsets = ctrl.readPinOffsetsFromGizmoDrag('upperLipBackL', true, undefined);
+  assert.ok(draggedOffsets?.upperLipBackL, 'Should capture offset for dragged upperLipBackL');
+  assert.ok(draggedOffsets?.upperLipBackR, 'Symmetry should mirror upperLipBackL -> upperLipBackR');
+  assert.ok(Math.abs(draggedOffsets!.upperLipBackL![0] - 0.01) < 1e-3);
+  assert.ok(Math.abs(draggedOffsets!.upperLipBackL![1] - 0.015) < 1e-3);
+  assert.ok(Math.abs(draggedOffsets!.upperLipBackL![2] + 0.006) < 1e-3);
+  assert.ok(Math.abs(draggedOffsets!.upperLipBackR![0] + 0.01) < 1e-3, 'Right mirror X should invert delta X');
+  assert.ok(Math.abs(draggedOffsets!.upperLipBackR![1] - 0.015) < 1e-3);
+
+  // Returning to rest clears live pin deformation back to exact restPositions
+  ctrl.setPinSculptConfig({ group: null, previewLayer: null });
+  for (let i = 0; i < 65; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+  assert.ok(
+    Math.abs(posAttr.getY(upperLipVertIndices[4]) - restUpperSideY) < 1e-4,
+    'Vertex positions must return cleanly to rest when pinOffsets clear'
+  );
+
+  ctrl.dispose();
+});
+
+test('Expression pinOffsets interpolate in sampleKeys and persist with customization detection', () => {
+  const basePreset = MOOD_PRESETS.find((m) => m.id === 'neutral')!;
+  assert.equal(isMoodPresetCustomized(basePreset), false);
+
+  const sculptedPreset = {
+    ...basePreset,
+    face: {
+      ...basePreset.face,
+      pinOffsets: {
+        browMidL: [0, 0.012, 0.004] as [number, number, number],
+      },
+    },
+  };
+  assert.equal(isMoodPresetCustomized(sculptedPreset), true, 'Adding pinOffsets should mark expression customized');
+
+  const k1 = {
+    id: 'k1',
+    t: 0,
+    face: { ...DEFAULT_FACE, pinOffsets: { upperLipBackL: [0, 0, 0] as [number, number, number] } },
+    head: { ...DEFAULT_HEAD },
+  };
+  const k2 = {
+    id: 'k2',
+    t: 1,
+    face: { ...DEFAULT_FACE, pinOffsets: { upperLipBackL: [0.02, -0.01, 0.008] as [number, number, number] } },
+    head: { ...DEFAULT_HEAD },
+  };
+  const mid = sampleKeys([k1, k2], 0.175);
+  assert.ok(mid.face.pinOffsets?.upperLipBackL, 'sampleKeys should interpolate pinOffsets midway across transition window');
+  assert.ok(Math.abs(mid.face.pinOffsets!.upperLipBackL![0] - 0.01) < 1e-4);
+  assert.ok(Math.abs(mid.face.pinOffsets!.upperLipBackL![1] + 0.005) < 1e-4);
+  const settled = sampleKeys([k1, k2], 0.5);
+  assert.ok(Math.abs(settled.face.pinOffsets!.upperLipBackL![0] - 0.02) < 1e-4);
+
+  const memStore = new Map<string, string>();
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    getItem: (k: string) => memStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      memStore.delete(k);
+    },
+    clear: () => memStore.clear(),
+    key: (idx: number) => Array.from(memStore.keys())[idx] ?? null,
+    get length() {
+      return memStore.size;
+    },
+  };
+  try {
+    saveMoodPresetsForCharacter([sculptedPreset], 'actor-pin-test', 'Nigel');
+    const reloaded = loadSavedMoodPresets('actor-pin-test', 'Nigel');
+    const hit = reloaded.find((m) => m.id === 'neutral');
+    assert.deepEqual(hit?.face.pinOffsets?.browMidL, [0, 0.012, 0.004]);
+  } finally {
+    delete (globalThis as { localStorage?: Storage }).localStorage;
+  }
+});
+

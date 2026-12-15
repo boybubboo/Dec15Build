@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type {
   FaceAnchorId,
   FaceExpressionLandmarkId,
+  FacePinOffsets,
   FaceRigTestPose,
   MouthCavityAnchor,
   ProceduralFaceRigSettings,
@@ -9,8 +10,14 @@ import type {
   RigBoneRole,
 } from '../../types/motion';
 import type { SpeechVisemeFrame } from '../../utils/audio/gibberishSpeech';
-import { DEFAULT_FACE, normalizeFaceParams, type FaceParams } from '../animation/voiceDirector';
 import {
+  DEFAULT_FACE,
+  cloneFacePinOffsets,
+  normalizeFaceParams,
+  type FaceParams,
+} from '../animation/voiceDirector';
+import {
+  EXPRESSION_LANDMARK_IDS,
   EXPRESSION_LANDMARK_META,
   PROC_MORPH_NAMES,
   bakeProceduralExpressionMorphsOnMesh,
@@ -18,11 +25,30 @@ import {
   deriveLandmarksFromCoreAnchors,
   ensureExpressionLandmarks,
   resolveExpressionMorphTargets,
-  sampleLipCurve5,
+  sampleLipCurve,
   snapLandmarksToHeadVertices,
   type BakedExpressionMorphBinding,
+  type PinDeformMeshBinding,
   type ProcMorphName,
 } from './proceduralExpressionMorphs';
+
+export type FacePinSculptGroup = 'mouth' | 'brow' | 'noseCheek' | 'mouthAndCheek';
+
+const MOUTH_LANDMARK_ID_SET = new Set<FaceExpressionLandmarkId>(
+  EXPRESSION_LANDMARK_META.filter((m) => m.group === 'mouth').map((m) => m.id)
+);
+
+export function isLandmarkInSculptGroup(
+  id: FaceAnchorId,
+  group: FacePinSculptGroup
+): boolean {
+  const meta = EXPRESSION_LANDMARK_META.find((m) => m.id === id);
+  if (!meta) return false;
+  if (group === 'mouthAndCheek') {
+    return meta.group === 'mouth' || meta.group === 'noseCheek';
+  }
+  return meta.group === group;
+}
 
 export interface ProceduralFaceRigStats {
   headBoneName: string | null;
@@ -399,6 +425,22 @@ const _mHeadWorldInv = new THREE.Matrix4();
 const _axisX = new THREE.Vector3(1, 0, 0);
 const _axisY = new THREE.Vector3(0, 1, 0);
 const _eTmp = new THREE.Euler(0, 0, 0, 'XYZ');
+const _vPinRest = new THREE.Vector3();
+const _vPinMorph = new THREE.Vector3();
+const _vPinBind = new THREE.Vector3();
+const _vPinSkinned = new THREE.Vector3();
+const _vPinAccum = new THREE.Vector3();
+const _vPinDeltaLocal = new THREE.Vector3();
+const _mPinBoneSkin = new THREE.Matrix4();
+const _mPinBindInv = new THREE.Matrix4();
+
+function createEmptyPinOffsets(): Record<FaceExpressionLandmarkId, [number, number, number]> {
+  const out = {} as Record<FaceExpressionLandmarkId, [number, number, number]>;
+  for (let i = 0; i < EXPRESSION_LANDMARK_IDS.length; i++) {
+    out[EXPRESSION_LANDMARK_IDS[i]] = [0, 0, 0];
+  }
+  return out;
+}
 
 function applyAnchorRotation(obj: THREE.Object3D, rotDeg?: [number, number, number]) {
   if (rotDeg && (rotDeg[0] !== 0 || rotDeg[1] !== 0 || rotDeg[2] !== 0)) {
@@ -1180,7 +1222,17 @@ export class ProceduralFaceRigController {
 
   private modifiedMeshes = new Set<THREE.SkinnedMesh>();
   private expressionMorphBindings: BakedExpressionMorphBinding[] = [];
+  private pinDeformBindings: PinDeformMeshBinding[] = [];
   private smoothMorphWeights: Record<ProcMorphName, number> = createEmptySmoothMorphWeights();
+  private smoothPinOffsets: Record<FaceExpressionLandmarkId, [number, number, number]> =
+    createEmptyPinOffsets();
+  private lastAppliedPinSig = '';
+  private pinSculptGroup: FacePinSculptGroup | null = null;
+  private pinSculptPreviewLayer: 'viseme' | 'face' | null = null;
+  private pinSculptPreviewOffsets: FacePinOffsets | null = null;
+  private pinSculptDraggingId: FaceExpressionLandmarkId | null = null;
+  private lastOtherLayerPinOffsets: FacePinOffsets = {};
+  private lastPosedPinPositions: Partial<Record<FaceExpressionLandmarkId, [number, number, number]>> = {};
   private settings: ProceduralFaceRigSettings | null = null;
   private boneMap: Partial<Record<RigBoneRole, string>> | undefined;
   private lastFullBakeSig = '';
@@ -1599,20 +1651,36 @@ export class ProceduralFaceRigController {
     const mouthZ = pM[2] + sM[2] * 0.45;
     const featherY = Math.max(0.01, sM[1] * 0.28);
 
-    // Sample curved 5-point mouth midpoint seam when landmarks are aligned with mouthCavity
+    // Sample curved 7-point mouth midpoint seam when landmarks are aligned with mouthCavity
     // so Jaw skinning cleanly follows angled/long snouts without spilling onto upper lip edge vertices
     const lm = ensureExpressionLandmarks(cfg);
     const lmMidY = (lm.upperLipMid.position[1] + lm.lowerLipMid.position[1]) * 0.5;
     const useCurvedSeam = Math.abs(lmMidY - mouthY) <= Math.max(0.03, sM[1] * 1.1);
     const seamSamples = useCurvedSeam
       ? (() => {
-          const upLipS = sampleLipCurve5(
-            [lm.mouthCornerL, lm.upperLipSideL!, lm.upperLipMid, lm.upperLipSideR!, lm.mouthCornerR],
-            16
+          const upLipS = sampleLipCurve(
+            [
+              lm.mouthCornerL,
+              lm.upperLipBackL!,
+              lm.upperLipSideL!,
+              lm.upperLipMid,
+              lm.upperLipSideR!,
+              lm.upperLipBackR!,
+              lm.mouthCornerR,
+            ],
+            18
           );
-          const loLipS = sampleLipCurve5(
-            [lm.mouthCornerL, lm.lowerLipSideL!, lm.lowerLipMid, lm.lowerLipSideR!, lm.mouthCornerR],
-            16
+          const loLipS = sampleLipCurve(
+            [
+              lm.mouthCornerL,
+              lm.lowerLipBackL!,
+              lm.lowerLipSideL!,
+              lm.lowerLipMid,
+              lm.lowerLipSideR!,
+              lm.lowerLipBackR!,
+              lm.mouthCornerR,
+            ],
+            18
           );
           return upLipS.map((uPt, idx) => {
             const lPt = loLipS[idx];
@@ -1907,7 +1975,7 @@ export class ProceduralFaceRigController {
           morphHeadSet.add(upperIdx);
           morphHeadSet.add(lowerIdx);
         }
-        const { binding, activeVertexCount } = bakeProceduralExpressionMorphsOnMesh(
+        const { binding, pinBinding, activeVertexCount } = bakeProceduralExpressionMorphsOnMesh(
           sm,
           clonedGeo,
           morphHeadSet,
@@ -1919,6 +1987,9 @@ export class ProceduralFaceRigController {
           this.expressionMorphBindings.push(binding);
           totalExpressionVerts += activeVertexCount;
           bakedMorphCount = PROC_MORPH_NAMES.length;
+        }
+        if (pinBinding) {
+          this.pinDeformBindings.push(pinBinding);
         }
       }
 
@@ -2309,9 +2380,20 @@ export class ProceduralFaceRigController {
     this.updateGuideCurveLines(cfg);
   }
 
-  private updateGuideCurveLines(cfg: ProceduralFaceRigSettings) {
+  private updateGuideCurveLines(
+    cfg: ProceduralFaceRigSettings,
+    posedPositions?: Partial<Record<FaceExpressionLandmarkId, [number, number, number]>>
+  ) {
     if (!this.guideCurveLines) return;
     const lm = ensureExpressionLandmarks(cfg);
+    const getPos = (id: FaceExpressionLandmarkId): [number, number, number] =>
+      posedPositions?.[id] ?? lm[id].position;
+    const getPt = (id: FaceExpressionLandmarkId) => {
+      const base = lm[id];
+      const overridePos = posedPositions?.[id];
+      return overridePos ? { position: overridePos, radius: base.radius } : base;
+    };
+
     const writeQuad = (
       line: THREE.Line,
       p0: [number, number, number],
@@ -2336,19 +2418,10 @@ export class ProceduralFaceRigController {
       posAttr.needsUpdate = true;
     };
 
-    const writeLip5 = (
-      line: THREE.Line,
-      pts: [
-        { position: [number, number, number]; radius: number },
-        { position: [number, number, number]; radius: number },
-        { position: [number, number, number]; radius: number },
-        { position: [number, number, number]; radius: number },
-        { position: [number, number, number]; radius: number },
-      ]
-    ) => {
+    const writeLip = (line: THREE.Line, pts: { position: [number, number, number]; radius: number }[]) => {
       const posAttr = line.geometry.getAttribute('position') as THREE.BufferAttribute;
       const steps = posAttr.count - 1;
-      const sampled = sampleLipCurve5(pts, steps);
+      const sampled = sampleLipCurve(pts, steps);
       for (let i = 0; i <= steps && i < sampled.length; i++) {
         posAttr.setXYZ(i, sampled[i].x, sampled[i].y, sampled[i].z);
       }
@@ -2357,30 +2430,62 @@ export class ProceduralFaceRigController {
 
     writeQuad(
       this.guideCurveLines.browL,
-      lm.browInnerL.position,
-      lm.browMidL.position,
-      lm.browOuterL.position
+      getPos('browInnerL'),
+      getPos('browMidL'),
+      getPos('browOuterL')
     );
     writeQuad(
       this.guideCurveLines.browR,
-      lm.browInnerR.position,
-      lm.browMidR.position,
-      lm.browOuterR.position
+      getPos('browInnerR'),
+      getPos('browMidR'),
+      getPos('browOuterR')
     );
-    writeLip5(this.guideCurveLines.mouthUpper, [
-      lm.mouthCornerL,
-      lm.upperLipSideL!,
-      lm.upperLipMid,
-      lm.upperLipSideR!,
-      lm.mouthCornerR,
+    writeLip(this.guideCurveLines.mouthUpper, [
+      getPt('mouthCornerL'),
+      getPt('upperLipBackL'),
+      getPt('upperLipSideL'),
+      getPt('upperLipMid'),
+      getPt('upperLipSideR'),
+      getPt('upperLipBackR'),
+      getPt('mouthCornerR'),
     ]);
-    writeLip5(this.guideCurveLines.mouthLower, [
-      lm.mouthCornerL,
-      lm.lowerLipSideL!,
-      lm.lowerLipMid,
-      lm.lowerLipSideR!,
-      lm.mouthCornerR,
+    writeLip(this.guideCurveLines.mouthLower, [
+      getPt('mouthCornerL'),
+      getPt('lowerLipBackL'),
+      getPt('lowerLipSideL'),
+      getPt('lowerLipMid'),
+      getPt('lowerLipSideR'),
+      getPt('lowerLipBackR'),
+      getPt('mouthCornerR'),
     ]);
+  }
+
+  public setPinSculptConfig(opts: {
+    group: FacePinSculptGroup | null;
+    previewLayer?: 'viseme' | 'face' | null;
+    previewOffsets?: FacePinOffsets | null;
+    draggingId?: FaceExpressionLandmarkId | null;
+  }) {
+    const prevGroup = this.pinSculptGroup;
+    this.pinSculptGroup = opts.group;
+    this.pinSculptPreviewLayer = opts.previewLayer ?? null;
+    this.pinSculptPreviewOffsets = opts.previewOffsets ?? null;
+    this.pinSculptDraggingId = opts.draggingId ?? null;
+    if (prevGroup !== opts.group && !opts.group && this.settings) {
+      // Restore rest gizmo positions & curves when leaving Voice Pin Sculpt mode
+      this.syncGizmoVisualsOnly(this.settings);
+    }
+    this.setGuidesVisible(this.guidesVisible, this.selectedGizmoId);
+  }
+
+  public setPinSculptPreview(
+    layer: 'viseme' | 'face' | null,
+    offsets: FacePinOffsets | null,
+    draggingId: FaceExpressionLandmarkId | null
+  ) {
+    this.pinSculptPreviewLayer = layer;
+    this.pinSculptPreviewOffsets = offsets;
+    this.pinSculptDraggingId = draggingId;
   }
 
   public setGuidesVisible(visible: boolean, selectedId: FaceAnchorId | null) {
@@ -2391,29 +2496,49 @@ export class ProceduralFaceRigController {
     }
     const showWire = Boolean(this.settings?.showWireframe);
     const isolateSelected = Boolean(this.settings?.isolateSelectedGuide);
+    const sculptGroup = this.pinSculptGroup;
     this.gizmos.forEach((h, id) => {
       const isSel = id === selectedId;
-      h.root.visible = visible && (!isolateSelected || isSel);
+      const inSculptGroup = !sculptGroup || isLandmarkInSculptGroup(id, sculptGroup);
+      h.root.visible = visible && inSculptGroup && (sculptGroup ? true : !isolateSelected || isSel);
       const wireMat = h.wireMesh.material as THREE.MeshBasicMaterial;
       wireMat.opacity = isSel ? 0.44 : 0.12;
-      h.wireMesh.visible = visible && isSel && showWire;
-      h.ringMesh.visible = visible && isSel;
+      h.wireMesh.visible = visible && inSculptGroup && isSel && showWire && !sculptGroup;
+      h.ringMesh.visible = visible && inSculptGroup && isSel;
     });
 
     if (this.guideCurveLines) {
-      const sel = selectedId ?? '';
-      const isLeftBrow = sel === 'browInnerL' || sel === 'browMidL' || sel === 'browOuterL';
-      const isRightBrow = sel === 'browInnerR' || sel === 'browMidR' || sel === 'browOuterR';
-      const isCorner = sel === 'mouthCornerL' || sel === 'mouthCornerR';
-      const isUpperLip =
-        sel === 'upperLipSideL' || sel === 'upperLipSideR' || sel === 'upperLipMid' || isCorner;
-      const isLowerLip =
-        sel === 'lowerLipSideL' || sel === 'lowerLipSideR' || sel === 'lowerLipMid' || isCorner;
+      if (sculptGroup) {
+        this.guideCurveLines.browL.visible = visible && sculptGroup === 'brow';
+        this.guideCurveLines.browR.visible = visible && sculptGroup === 'brow';
+        const showMouthCurves = sculptGroup === 'mouth' || sculptGroup === 'mouthAndCheek';
+        this.guideCurveLines.mouthUpper.visible = visible && showMouthCurves;
+        this.guideCurveLines.mouthLower.visible = visible && showMouthCurves;
+      } else {
+        const sel = selectedId ?? '';
+        const isLeftBrow = sel === 'browInnerL' || sel === 'browMidL' || sel === 'browOuterL';
+        const isRightBrow = sel === 'browInnerR' || sel === 'browMidR' || sel === 'browOuterR';
+        const isCorner = sel === 'mouthCornerL' || sel === 'mouthCornerR';
+        const isUpperLip =
+          sel === 'upperLipBackL' ||
+          sel === 'upperLipBackR' ||
+          sel === 'upperLipSideL' ||
+          sel === 'upperLipSideR' ||
+          sel === 'upperLipMid' ||
+          isCorner;
+        const isLowerLip =
+          sel === 'lowerLipBackL' ||
+          sel === 'lowerLipBackR' ||
+          sel === 'lowerLipSideL' ||
+          sel === 'lowerLipSideR' ||
+          sel === 'lowerLipMid' ||
+          isCorner;
 
-      this.guideCurveLines.browL.visible = visible && (!isolateSelected || isLeftBrow);
-      this.guideCurveLines.browR.visible = visible && (!isolateSelected || isRightBrow);
-      this.guideCurveLines.mouthUpper.visible = visible && (!isolateSelected || isUpperLip);
-      this.guideCurveLines.mouthLower.visible = visible && (!isolateSelected || isLowerLip);
+        this.guideCurveLines.browL.visible = visible && (!isolateSelected || isLeftBrow);
+        this.guideCurveLines.browR.visible = visible && (!isolateSelected || isRightBrow);
+        this.guideCurveLines.mouthUpper.visible = visible && (!isolateSelected || isUpperLip);
+        this.guideCurveLines.mouthLower.visible = visible && (!isolateSelected || isLowerLip);
+      }
     }
   }
 
@@ -2424,12 +2549,143 @@ export class ProceduralFaceRigController {
   public getPickableGizmoMeshes(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     const isolateSelected = Boolean(this.settings?.isolateSelectedGuide);
+    const sculptGroup = this.pinSculptGroup;
     this.gizmos.forEach((h, id) => {
-      if (!isolateSelected || id === this.selectedGizmoId) {
+      if (sculptGroup) {
+        if (isLandmarkInSculptGroup(id, sculptGroup)) {
+          out.push(h.coreMesh);
+        }
+      } else if (!isolateSelected || id === this.selectedGizmoId) {
         out.push(h.coreMesh);
       }
     });
     return out;
+  }
+
+  /**
+   * Computes the current posed anchor-space position of a surface pin (affected by active morph targets & jaw skinning,
+   * strictly excluding CPU pin offsets) so 3D pin handles track open jaws & expressions without drifting.
+   */
+  public computePosedLandmarkBaseAnchor(id: FaceExpressionLandmarkId): [number, number, number] {
+    if (!this.settings) return [0, 0, 0];
+    const lm = ensureExpressionLandmarks(this.settings);
+    const fallback = lm[id].position;
+    let chosenBind: PinDeformMeshBinding | null = null;
+    let chosenEntry: PinDeformMeshBinding['pins'][FaceExpressionLandmarkId] | undefined;
+    for (let b = 0; b < this.pinDeformBindings.length; b++) {
+      const bind = this.pinDeformBindings[b];
+      const entry = bind.pins[id];
+      if (entry && entry.refVertIdx >= 0) {
+        chosenBind = bind;
+        chosenEntry = entry;
+        break;
+      }
+    }
+    if (!chosenBind || !chosenEntry || chosenEntry.refVertIdx < 0) {
+      return [fallback[0], fallback[1], fallback[2]];
+    }
+
+    const refIdx = chosenEntry.refVertIdx;
+    const sm = chosenBind.mesh;
+    const geo = sm.geometry;
+    const rest = chosenBind.restPositions;
+    _vPinRest.set(rest[refIdx * 3], rest[refIdx * 3 + 1], rest[refIdx * 3 + 2]);
+    _vPinMorph.copy(_vPinRest);
+
+    const morphPositions = geo.morphAttributes.position;
+    const inf = sm.morphTargetInfluences;
+    if (morphPositions && inf) {
+      const isRel = geo.morphTargetsRelative;
+      for (let m = 0; m < morphPositions.length; m++) {
+        const w = inf[m];
+        if (!w || Math.abs(w) < 1e-5) continue;
+        const attr = morphPositions[m];
+        if (isRel) {
+          _vPinMorph.x += attr.getX(refIdx) * w;
+          _vPinMorph.y += attr.getY(refIdx) * w;
+          _vPinMorph.z += attr.getZ(refIdx) * w;
+        } else {
+          _vPinMorph.x += (attr.getX(refIdx) - _vPinRest.x) * w;
+          _vPinMorph.y += (attr.getY(refIdx) - _vPinRest.y) * w;
+          _vPinMorph.z += (attr.getZ(refIdx) - _vPinRest.z) * w;
+        }
+      }
+    }
+
+    const idxAttr = geo.attributes.skinIndex as THREE.BufferAttribute | undefined;
+    const wtAttr = geo.attributes.skinWeight as THREE.BufferAttribute | undefined;
+    const skel = sm.skeleton;
+    if (idxAttr && wtAttr && skel && skel.bones.length > 0 && skel.boneInverses.length > 0) {
+      _vPinBind.copy(_vPinMorph).applyMatrix4(sm.bindMatrix);
+      _vPinAccum.set(0, 0, 0);
+      const bIdx = [idxAttr.getX(refIdx), idxAttr.getY(refIdx), idxAttr.getZ(refIdx), idxAttr.getW(refIdx)];
+      const bWt = [wtAttr.getX(refIdx), wtAttr.getY(refIdx), wtAttr.getZ(refIdx), wtAttr.getW(refIdx)];
+      let totalW = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = bWt[k];
+        if (w <= 1e-6) continue;
+        const bi = bIdx[k];
+        const bone = skel.bones[bi];
+        const inv = skel.boneInverses[bi];
+        if (!bone || !inv) continue;
+        _mPinBoneSkin.multiplyMatrices(bone.matrixWorld, inv);
+        _vPinSkinned.copy(_vPinBind).applyMatrix4(_mPinBoneSkin);
+        _vPinAccum.addScaledVector(_vPinSkinned, w);
+        totalW += w;
+      }
+      if (totalW > 1e-5) {
+        _mPinBindInv.copy(sm.bindMatrix).invert();
+        _vPinSkinned.copy(_vPinAccum).applyMatrix4(_mPinBindInv);
+      } else {
+        _vPinSkinned.copy(_vPinMorph);
+      }
+    } else {
+      _vPinSkinned.copy(_vPinMorph);
+    }
+
+    _vPinSkinned.applyMatrix4(chosenBind.meshToAnchor);
+    return [
+      _vPinSkinned.x + chosenEntry.refOffsetAnchor[0],
+      _vPinSkinned.y + chosenEntry.refOffsetAnchor[1],
+      _vPinSkinned.z + chosenEntry.refOffsetAnchor[2],
+    ];
+  }
+
+  /**
+   * Reads a dragged pin handle's live position during Voice Pin Sculpting relative to the current posed surface
+   * and returns the updated FacePinOffsets map (preserving offsets for other pins and mirroring across X if symmetryX).
+   */
+  public readPinOffsetsFromGizmoDrag(
+    id: FaceExpressionLandmarkId,
+    symmetryX: boolean,
+    currentOffsets?: FacePinOffsets | null
+  ): FacePinOffsets | undefined {
+    const handle = this.gizmos.get(id);
+    if (!handle || !this.settings) return cloneFacePinOffsets(currentOffsets);
+
+    this.headBone?.updateMatrixWorld(true);
+    const base = this.computePosedLandmarkBaseAnchor(id);
+    const other = this.lastOtherLayerPinOffsets[id];
+    const ox = other ? other[0] : 0;
+    const oy = other ? other[1] : 0;
+    const oz = other ? other[2] : 0;
+
+    const round4 = (n: number) => Math.round(n * 10000) / 10000;
+    let dx = round4(THREE.MathUtils.clamp(handle.root.position.x - base[0] - ox, -0.35, 0.35));
+    const dy = round4(THREE.MathUtils.clamp(handle.root.position.y - base[1] - oy, -0.35, 0.35));
+    const dz = round4(THREE.MathUtils.clamp(handle.root.position.z - base[2] - oz, -0.35, 0.35));
+
+    const meta = EXPRESSION_LANDMARK_META.find((m) => m.id === id);
+    if (symmetryX && meta?.midline) {
+      dx = 0;
+    }
+
+    const next: FacePinOffsets = { ...(currentOffsets ?? {}) };
+    next[id] = [dx, dy, dz];
+    if (symmetryX && meta?.mirrorPair) {
+      next[meta.mirrorPair] = [-dx, dy, dz];
+    }
+    return cloneFacePinOffsets(next);
   }
 
   /**
@@ -2591,12 +2847,14 @@ export class ProceduralFaceRigController {
     syncOne('lowerTeeth', mouthParts.lowerTeeth.position, mouthParts.lowerTeeth.scale, mouthParts.lowerTeeth.rotationDeg);
     syncOne('tongue', mouthParts.tongue.position, mouthParts.tongue.scale, mouthParts.tongue.rotationDeg);
 
-    const lm = ensureExpressionLandmarks(cfg);
-    for (const meta of EXPRESSION_LANDMARK_META) {
-      const pt = lm[meta.id];
-      syncOne(meta.id, pt.position, [pt.radius, pt.radius, pt.radius]);
+    if (!this.pinSculptGroup) {
+      const lm = ensureExpressionLandmarks(cfg);
+      for (const meta of EXPRESSION_LANDMARK_META) {
+        const pt = lm[meta.id];
+        syncOne(meta.id, pt.position, [pt.radius, pt.radius, pt.radius]);
+      }
+      this.updateGuideCurveLines(cfg);
     }
-    this.updateGuideCurveLines(cfg);
 
     for (const eye of this.eyeAssemblies) {
       const src = eye.side === 'L' ? cfg.eyeL : cfg.eyeR;
@@ -3326,6 +3584,135 @@ export class ProceduralFaceRigController {
         }
       }
     }
+
+    // 6. Live Zero-Rebake Pin Offset Mesh Deformation + Posed Pin Handle Tracking
+    this.applyPinOffsetsLive(safeDt, viseme, normalizedFace, useTestPose, mouthAttachedToExpr, cfg);
+  }
+
+  private applyPinOffsetsLive(
+    safeDt: number,
+    viseme: SpeechVisemeFrame | null,
+    normalizedFace: Required<FaceParams> | null,
+    useTestPose: boolean,
+    mouthAttachedToExpr: boolean,
+    cfg: ProceduralFaceRigSettings
+  ) {
+    const usePreviewViseme = this.pinSculptPreviewLayer === 'viseme' && this.pinSculptPreviewOffsets !== null;
+    const usePreviewFace = this.pinSculptPreviewLayer === 'face' && this.pinSculptPreviewOffsets !== null;
+    const visPins = usePreviewViseme
+      ? this.pinSculptPreviewOffsets
+      : !useTestPose && viseme
+      ? viseme.pinOffsets
+      : undefined;
+    const facePins = usePreviewFace ? this.pinSculptPreviewOffsets : normalizedFace?.pinOffsets;
+
+    const dampRate = this.pinSculptDraggingId ? 120 : this.pinSculptGroup ? 40 : 18;
+    const snapImmediate = Boolean(this.pinSculptDraggingId);
+    let sig = '';
+    let hasNonZero = false;
+
+    for (let i = 0; i < EXPRESSION_LANDMARK_IDS.length; i++) {
+      const id = EXPRESSION_LANDMARK_IDS[i];
+      const vo = visPins?.[id];
+      const fo = facePins && (!MOUTH_LANDMARK_ID_SET.has(id) || mouthAttachedToExpr) ? facePins[id] : undefined;
+
+      // Remember the non-edited layer's offset so drag readouts isolate only the sculpted layer
+      if (this.pinSculptPreviewLayer === 'viseme') {
+        if (fo) this.lastOtherLayerPinOffsets[id] = [fo[0], fo[1], fo[2]];
+        else delete this.lastOtherLayerPinOffsets[id];
+      } else if (this.pinSculptPreviewLayer === 'face') {
+        if (vo) this.lastOtherLayerPinOffsets[id] = [vo[0], vo[1], vo[2]];
+        else delete this.lastOtherLayerPinOffsets[id];
+      }
+
+      const tx = THREE.MathUtils.clamp((vo?.[0] ?? 0) + (fo?.[0] ?? 0), -0.35, 0.35);
+      const ty = THREE.MathUtils.clamp((vo?.[1] ?? 0) + (fo?.[1] ?? 0), -0.35, 0.35);
+      const tz = THREE.MathUtils.clamp((vo?.[2] ?? 0) + (fo?.[2] ?? 0), -0.35, 0.35);
+
+      const cur = this.smoothPinOffsets[id];
+      if (snapImmediate) {
+        cur[0] = tx;
+        cur[1] = ty;
+        cur[2] = tz;
+      } else {
+        cur[0] = THREE.MathUtils.damp(cur[0], tx, dampRate, safeDt);
+        cur[1] = THREE.MathUtils.damp(cur[1], ty, dampRate, safeDt);
+        cur[2] = THREE.MathUtils.damp(cur[2], tz, dampRate, safeDt);
+      }
+      if (Math.abs(cur[0]) < 1e-5) cur[0] = 0;
+      if (Math.abs(cur[1]) < 1e-5) cur[1] = 0;
+      if (Math.abs(cur[2]) < 1e-5) cur[2] = 0;
+
+      const qx = Math.round(cur[0] * 100000);
+      const qy = Math.round(cur[1] * 100000);
+      const qz = Math.round(cur[2] * 100000);
+      if (qx !== 0 || qy !== 0 || qz !== 0) {
+        hasNonZero = true;
+        sig += `${i}:${qx},${qy},${qz};`;
+      }
+    }
+
+    if (this.pinDeformBindings.length > 0 && (sig !== this.lastAppliedPinSig && (hasNonZero || this.lastAppliedPinSig !== ''))) {
+      this.lastAppliedPinSig = sig;
+      for (let b = 0; b < this.pinDeformBindings.length; b++) {
+        const bind = this.pinDeformBindings[b];
+        const posAttr = bind.mesh.geometry.attributes.position as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        arr.set(bind.restPositions);
+
+        if (hasNonZero) {
+          for (let p = 0; p < EXPRESSION_LANDMARK_IDS.length; p++) {
+            const id = EXPRESSION_LANDMARK_IDS[p];
+            const off = this.smoothPinOffsets[id];
+            if (off[0] === 0 && off[1] === 0 && off[2] === 0) continue;
+            const entry = bind.pins[id];
+            if (!entry || entry.vertIndices.length === 0) continue;
+
+            _vPinDeltaLocal.set(off[0], off[1], off[2]).applyMatrix3(bind.deltaAnchorToMesh);
+            const dx = _vPinDeltaLocal.x;
+            const dy = _vPinDeltaLocal.y;
+            const dz = _vPinDeltaLocal.z;
+            const vIdxArr = entry.vertIndices;
+            const wArr = entry.weights;
+            for (let k = 0; k < vIdxArr.length; k++) {
+              const vi3 = vIdxArr[k] * 3;
+              const w = wArr[k];
+              arr[vi3] += dx * w;
+              arr[vi3 + 1] += dy * w;
+              arr[vi3 + 2] += dz * w;
+            }
+          }
+        }
+        posAttr.needsUpdate = true;
+      }
+    }
+
+    // Keep visible pin gizmos & guide splines locked onto the live posed surface while sculpting in Voice
+    if (this.pinSculptGroup && this.guidesVisible) {
+      this.headBone?.updateMatrixWorld(true);
+      for (let i = 0; i < EXPRESSION_LANDMARK_IDS.length; i++) {
+        const id = EXPRESSION_LANDMARK_IDS[i];
+        if (!isLandmarkInSculptGroup(id, this.pinSculptGroup)) continue;
+        const h = this.gizmos.get(id);
+        if (!h) continue;
+        if (id === this.pinSculptDraggingId) {
+          this.lastPosedPinPositions[id] = [
+            h.root.position.x,
+            h.root.position.y,
+            h.root.position.z,
+          ];
+          continue;
+        }
+        const base = this.computePosedLandmarkBaseAnchor(id);
+        const off = this.smoothPinOffsets[id];
+        const px = base[0] + off[0];
+        const py = base[1] + off[1];
+        const pz = base[2] + off[2];
+        h.root.position.set(px, py, pz);
+        this.lastPosedPinPositions[id] = [px, py, pz];
+      }
+      this.updateGuideCurveLines(cfg, this.lastPosedPinPositions);
+    }
   }
 
   private updateTongueVertices(handle: TongueMeshHandle) {
@@ -3403,9 +3790,14 @@ export class ProceduralFaceRigController {
     });
     this.modifiedMeshes.clear();
     this.expressionMorphBindings = [];
+    this.pinDeformBindings = [];
+    this.lastAppliedPinSig = '';
+    this.lastOtherLayerPinOffsets = {};
+    this.lastPosedPinPositions = {};
     for (const name of PROC_MORPH_NAMES) {
       this.smoothMorphWeights[name] = 0;
     }
+    this.smoothPinOffsets = createEmptyPinOffsets();
 
     this.disposeMouthInternals();
     this.disposeEyes();

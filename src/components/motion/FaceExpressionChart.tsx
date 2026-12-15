@@ -768,7 +768,8 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
               </div>
               <div className={`space-y-2 ${isMouthGroup && !mouthAttached ? 'opacity-45' : ''}`}>
                 {items.map((s) => {
-                  const val = nf[s.key] ?? 0;
+                  const rawVal = nf[s.key];
+                  const val = typeof rawVal === 'number' ? rawVal : 0;
                   return (
                     <label key={s.key} className="block space-y-0.5">
                       <div className="flex items-center justify-between text-[11px]">

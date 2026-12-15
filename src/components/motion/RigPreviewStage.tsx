@@ -36,6 +36,8 @@ import type {
   CustomClipSlot,
   CustomRigSettings,
   FaceAnchorId,
+  FaceExpressionLandmarkId,
+  FacePinOffsets,
   FaceRigTestPose,
   GameLevel,
   GameProject,
@@ -45,7 +47,10 @@ import type {
   ProceduralFaceRigSettings,
   VisualStyleId,
 } from '../../types/maker';
-import type { ProceduralFaceRigStats } from '../../three/facialRig/proceduralFaceRig';
+import type {
+  FacePinSculptGroup,
+  ProceduralFaceRigStats,
+} from '../../three/facialRig/proceduralFaceRig';
 import {
   applyContextPropsToHeroRig,
   describeTargetKey,
@@ -80,6 +85,7 @@ import {
 export type PropGizmoMode = 'translate' | 'rotate' | 'scale';
 
 export type StageCameraPreset = 'front' | 'side' | 'back' | 'threeQuarter' | 'head';
+export type StageViewAngle = 'F' | 'L' | 'R' | 'T';
 export type GizmoAxisFilter = 'all' | 'X' | 'Y' | 'Z';
 
 export interface OnionSkinPose {
@@ -99,6 +105,7 @@ const _gizmoPos = new THREE.Vector3();
 const _gizmoQuat = new THREE.Quaternion();
 const _jointCenterTmp = new THREE.Vector3();
 const _cupBoneScaleTmp = new THREE.Vector3();
+const _camArcDir = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _ndc = new THREE.Vector2();
 
@@ -290,6 +297,7 @@ interface StageRefs {
   drinkCupGroup: THREE.Group | null;
   camGoalPos: THREE.Vector3 | null;
   camGoalTarget: THREE.Vector3 | null;
+  camGoalDist: number | null;
 }
 
 export interface RigPreviewStageProps {
@@ -357,6 +365,16 @@ export interface RigPreviewStageProps {
   onChangeFaceRig?: (next: ProceduralFaceRigSettings) => void;
   onFaceRigStatsChange?: (stats: ProceduralFaceRigStats | null) => void;
   autoFitFaceRigRef?: React.MutableRefObject<(() => ProceduralFaceRigSettings | null) | null>;
+  /** Live Voice Pin Sculpting (per-viseme / per-expression surface pin offsets) */
+  pinSculptGroup?: FacePinSculptGroup | null;
+  pinSculptLayer?: 'viseme' | 'face' | null;
+  selectedSculptPin?: FaceExpressionLandmarkId | null;
+  sculptPinSymmetry?: boolean;
+  sculptPinOffsets?: FacePinOffsets | null;
+  onSelectSculptPin?: (id: FaceExpressionLandmarkId) => void;
+  onChangeSculptPinOffsets?: (next: FacePinOffsets | undefined) => void;
+  snapViewAngleRef?: React.MutableRefObject<((angle: StageViewAngle) => void) | null>;
+  onUserOrbit?: () => void;
   onRuntimeReady?: (info: {
     boneNames: string[];
     rigSettings: CustomRigSettings;
@@ -423,6 +441,15 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   onChangeFaceRig,
   onFaceRigStatsChange,
   autoFitFaceRigRef,
+  pinSculptGroup = null,
+  pinSculptLayer = null,
+  selectedSculptPin = null,
+  sculptPinSymmetry = true,
+  sculptPinOffsets = null,
+  onSelectSculptPin,
+  onChangeSculptPinOffsets,
+  snapViewAngleRef,
+  onUserOrbit,
   onRuntimeReady,
   onDriverChange,
   onTestStatusChange,
@@ -472,6 +499,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onSelectFaceAnchor,
     onChangeFaceRig,
     onFaceRigStatsChange,
+    pinSculptGroup,
+    pinSculptLayer,
+    selectedSculptPin,
+    sculptPinSymmetry,
+    sculptPinOffsets,
+    onSelectSculptPin,
+    onChangeSculptPinOffsets,
+    onUserOrbit,
     onRuntimeReady,
     onDriverChange,
     onTestStatusChange,
@@ -520,10 +555,65 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onSelectFaceAnchor,
     onChangeFaceRig,
     onFaceRigStatsChange,
+    pinSculptGroup,
+    pinSculptLayer,
+    selectedSculptPin,
+    sculptPinSymmetry,
+    sculptPinOffsets,
+    onSelectSculptPin,
+    onChangeSculptPinOffsets,
+    onUserOrbit,
     onRuntimeReady,
     onDriverChange,
     onTestStatusChange,
   };
+
+  useEffect(() => {
+    if (!snapViewAngleRef) return;
+    snapViewAngleRef.current = (angle: StageViewAngle) => {
+      const refs = stageRef.current;
+      if (!refs) return;
+      const target = refs.controls.target.clone();
+      const dist = Math.max(0.22, refs.camera.position.distanceTo(target));
+      refs.controls.minDistance = Math.min(refs.controls.minDistance, dist * 0.85, 0.22);
+
+      let gx = 0;
+      let gy = 0;
+      let gz = 0;
+      if (angle === 'F') {
+        gz = dist;
+      } else if (angle === 'L') {
+        gx = -dist;
+      } else if (angle === 'R') {
+        gx = dist;
+      } else {
+        // Tiny +Z tilt avoids north-pole OrbitControls gimbal flip while staying top-down
+        const tiltZ = dist * 0.018;
+        gy = Math.sqrt(Math.max(1e-6, dist * dist - tiltZ * tiltZ));
+        gz = tiltZ;
+      }
+
+      const goalPos = new THREE.Vector3(target.x + gx, target.y + gy, target.z + gz);
+
+      // When orbiting 180deg (e.g. L <-> R), bias slightly toward +Z so the turn arcs across the front
+      _camArcDir.subVectors(refs.camera.position, target);
+      const curLen = _camArcDir.length();
+      if (curLen > 1e-4) {
+        _camArcDir.divideScalar(curLen);
+        const dot = (_camArcDir.x * gx + _camArcDir.y * gy + _camArcDir.z * gz) / dist;
+        if (dot < -0.92) {
+          refs.camera.position.z += dist * 0.08;
+        }
+      }
+
+      refs.camGoalTarget = target;
+      refs.camGoalPos = goalPos;
+      refs.camGoalDist = dist;
+    };
+    return () => {
+      snapViewAngleRef.current = null;
+    };
+  }, [snapViewAngleRef]);
 
   useEffect(() => {
     if (!autoFitFaceRigRef) return;
@@ -975,6 +1065,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       drinkCupGroup: null,
       camGoalPos: null,
       camGoalTarget: null,
+      camGoalDist: null,
     };
 
     let downX = 0;
@@ -987,19 +1078,33 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     let lastHoverTime = 0;
     let hoveredBone: string | null = null;
     let pendingFaceDragSettings: ProceduralFaceRigSettings | null = null;
+    let draggingSculptPin: FaceExpressionLandmarkId | null = null;
+    let lastSculptConfigSig = '';
+    let lastGizmoScaleApplied = -1;
 
     const onGizmoDraggingChanged = (e: { value: unknown }) => {
       const dragging = Boolean(e.value);
       refs.gizmoDragging = dragging;
-      if (!dragging) {
+      const cur = stateRef.current;
+      if (dragging) {
+        if (!cur.faceSetupMode && cur.pinSculptGroup && cur.selectedSculptPin) {
+          draggingSculptPin = cur.selectedSculptPin;
+        }
+      } else {
         refs.lastGizmoDragEndMs = performance.now();
         if (pendingFaceDragSettings) {
           const committed = pendingFaceDragSettings;
           pendingFaceDragSettings = null;
-          stateRef.current.onChangeFaceRig?.(committed);
+          cur.onChangeFaceRig?.(committed);
+        }
+        if (draggingSculptPin) {
+          draggingSculptPin = null;
+          refs.instance?.proceduralRig
+            ?.getProceduralFaceRig()
+            .setPinSculptPreview(cur.pinSculptLayer ?? null, null, null);
         }
       }
-      refs.controls.enabled = !dragging && !stateRef.current.lockCameraOrbit;
+      refs.controls.enabled = !dragging && !cur.lockCameraOrbit;
     };
 
     const onGizmoObjectChange = () => {
@@ -1013,6 +1118,22 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         if (nextFace) {
           pendingFaceDragSettings = nextFace;
         }
+        return;
+      }
+      // Voice Live Pin Sculpt Mode: drag facial surface pins relative to posed mouth/brows with zero re-bake
+      if (!cur.faceSetupMode && cur.pinSculptGroup && cur.selectedSculptPin && refs.instance?.proceduralRig) {
+        const pfr = refs.instance.proceduralRig.getProceduralFaceRig();
+        const nextOffsets = pfr.readPinOffsetsFromGizmoDrag(
+          cur.selectedSculptPin,
+          cur.sculptPinSymmetry !== false,
+          cur.sculptPinOffsets
+        );
+        pfr.setPinSculptPreview(
+          cur.pinSculptLayer ?? null,
+          nextOffsets ?? null,
+          cur.selectedSculptPin
+        );
+        cur.onChangeSculptPinOffsets?.(nextOffsets);
         return;
       }
       // Prop Placement Mode: transform the held prop's grip pivot directly
@@ -1079,6 +1200,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const cancelCamGoal = () => {
       refs.camGoalPos = null;
       refs.camGoalTarget = null;
+      refs.camGoalDist = null;
+      stateRef.current.onUserOrbit?.();
     };
 
     const setNdcFromEvent = (ev: PointerEvent) => {
@@ -1165,8 +1288,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
       if (moved > maxTapMove || didDragGizmo) return;
 
-      // Face Setup Mode: pick any of the 5 head-parented anchor gizmo spheres directly
-      if (cur.faceSetupMode && inst?.proceduralRig) {
+      // Face Setup Mode or Voice Pin Sculpt Mode: pick any visible procedural face pin sphere
+      if ((cur.faceSetupMode || cur.pinSculptGroup) && inst?.proceduralRig) {
         setNdcFromEvent(ev);
         _raycaster.setFromCamera(_ndc, camera);
         const pickables = inst.proceduralRig.getProceduralFaceRig().getPickableGizmoMeshes();
@@ -1175,7 +1298,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           if (hits.length > 0) {
             const anchorId = hits[0].object.userData.faceAnchorId as FaceAnchorId | undefined;
             if (anchorId) {
-              cur.onSelectFaceAnchor?.(anchorId);
+              if (cur.faceSetupMode) {
+                cur.onSelectFaceAnchor?.(anchorId);
+              } else {
+                cur.onSelectSculptPin?.(anchorId as FaceExpressionLandmarkId);
+              }
               return;
             }
           }
@@ -1352,7 +1479,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             inst.mixer.stopAllAction();
           }
           if (!cur.paused) {
-            if ((cur.holdBodyStill || cur.faceSetupMode) && inst.proceduralRig) {
+            if ((cur.holdBodyStill || cur.faceSetupMode || Boolean(cur.pinSculptGroup)) && inst.proceduralRig) {
               inst.proceduralRig.updateVoiceOnly(dt);
             } else {
               inst.update(dt, 1);
@@ -1364,7 +1491,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             cur.testOverride?.kind === 'logicChainPreview'
           ) {
             inst.update(0, 1);
-          } else if (cur.faceSetupMode && inst.proceduralRig) {
+          } else if ((cur.faceSetupMode || Boolean(cur.pinSculptGroup)) && inst.proceduralRig) {
             inst.proceduralRig.updateVoiceOnly(dt);
           }
 
@@ -1468,17 +1595,32 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             });
           }
 
-          // Update Face Setup visual anchor guides visibility
+          // Update Face Setup / Voice Pin Sculpt guide visibility & config
           if (inst.proceduralRig) {
             const pfr = inst.proceduralRig.getProceduralFaceRig();
-            pfr.setGuidesVisible(
-              Boolean(cur.faceSetupMode && cur.showFaceGuides && pfr.isEnabled()),
-              cur.selectedFaceAnchor ?? null
+            const activeSculptGroup = cur.faceSetupMode ? null : cur.pinSculptGroup ?? null;
+            const activeSculptLayer = cur.faceSetupMode ? null : cur.pinSculptLayer ?? null;
+            const sculptSig = `${activeSculptGroup ?? ''}|${activeSculptLayer ?? ''}|${pfr.isEnabled() ? 1 : 0}`;
+            if (sculptSig !== lastSculptConfigSig) {
+              lastSculptConfigSig = sculptSig;
+              pfr.setPinSculptConfig({
+                group: activeSculptGroup,
+                previewLayer: activeSculptLayer,
+              });
+            }
+            const showGuidesNow = Boolean(
+              pfr.isEnabled() && ((cur.faceSetupMode && cur.showFaceGuides) || Boolean(activeSculptGroup))
             );
+            const activeSel = cur.faceSetupMode
+              ? cur.selectedFaceAnchor ?? null
+              : activeSculptGroup
+              ? cur.selectedSculptPin ?? null
+              : null;
+            pfr.setGuidesVisible(showGuidesNow, activeSel);
           }
 
           const targetNode =
-            !cur.faceSetupMode && !cur.propEditMode && cur.highlightBoneName
+            !cur.faceSetupMode && !cur.pinSculptGroup && !cur.propEditMode && cur.highlightBoneName
               ? inst.proceduralRig?.getBoneNode(cur.highlightBoneName)
               : null;
           if (targetNode && (cur.poseMode || cur.allowJointPick) && !cur.motionPlaying) {
@@ -1496,10 +1638,28 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               ? inst.proceduralRig.getProceduralFaceRig().getGizmoObject(cur.selectedFaceAnchor)
               : null;
           const enableFaceGizmo = Boolean(cur.faceSetupMode && faceGizmoObj && cur.showFaceGuides);
+          const pinSculptGizmoObj =
+            !cur.faceSetupMode && cur.pinSculptGroup && cur.selectedSculptPin && inst.proceduralRig
+              ? inst.proceduralRig.getProceduralFaceRig().getGizmoObject(cur.selectedSculptPin)
+              : null;
+          const enablePinSculptGizmo = Boolean(
+            !enableFaceGizmo &&
+              cur.pinSculptGroup &&
+              pinSculptGizmoObj &&
+              inst.proceduralRig?.getProceduralFaceRig().isEnabled()
+          );
+          const desiredGizmoScale = enablePinSculptGizmo ? 0.78 : cur.gizmoSize;
+          if (Math.abs(desiredGizmoScale - lastGizmoScaleApplied) > 1e-3) {
+            lastGizmoScaleApplied = desiredGizmoScale;
+            refs.transformControls.setSize(desiredGizmoScale);
+          }
           const propPivot = refs.studioRuntime?.activePropPivot ?? null;
-          const enablePropGizmo = Boolean(!enableFaceGizmo && cur.propEditMode && !cur.motionPlaying && propPivot);
+          const enablePropGizmo = Boolean(
+            !enableFaceGizmo && !enablePinSculptGizmo && cur.propEditMode && !cur.motionPlaying && propPivot
+          );
           const enableBoneGizmo = Boolean(
             !enableFaceGizmo &&
+              !enablePinSculptGizmo &&
               !cur.propEditMode &&
               cur.poseMode &&
               !cur.motionPlaying &&
@@ -1521,6 +1681,19 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             }
             if (refs.transformControls.object !== faceGizmoObj) {
               refs.transformControls.attach(faceGizmoObj);
+            }
+          } else if (enablePinSculptGizmo && pinSculptGizmoObj) {
+            if (refs.transformControls.mode !== 'translate') {
+              refs.transformControls.setMode('translate');
+            }
+            if (refs.transformControls.space !== 'local') {
+              refs.transformControls.setSpace('local');
+            }
+            if (refs.detachedGizmoHandles.length > 0) {
+              applyAxisFilterToGizmo(refs.transformControls, 'all', refs.detachedGizmoHandles);
+            }
+            if (refs.transformControls.object !== pinSculptGizmoObj) {
+              refs.transformControls.attach(pinSculptGizmoObj);
             }
           } else if (enablePropGizmo && propPivot) {
             const desiredMode = cur.propGizmoMode ?? 'translate';
@@ -1562,7 +1735,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         }
 
         if (refs.camGoalPos && refs.camGoalTarget) {
-          const lambda = 7.5;
+          const lambda = refs.camGoalDist !== null ? 10.5 : 7.5;
           camera.position.x = THREE.MathUtils.damp(camera.position.x, refs.camGoalPos.x, lambda, dt);
           camera.position.y = THREE.MathUtils.damp(camera.position.y, refs.camGoalPos.y, lambda, dt);
           camera.position.z = THREE.MathUtils.damp(camera.position.z, refs.camGoalPos.z, lambda, dt);
@@ -1584,12 +1757,22 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             lambda,
             dt
           );
+          if (refs.camGoalDist !== null) {
+            _camArcDir.subVectors(camera.position, refs.controls.target);
+            if (_camArcDir.lengthSq() > 1e-8) {
+              _camArcDir.normalize().multiplyScalar(refs.camGoalDist);
+              camera.position.copy(refs.controls.target).add(_camArcDir);
+            }
+          }
           if (
-            camera.position.distanceTo(refs.camGoalPos) < 0.02 &&
-            refs.controls.target.distanceTo(refs.camGoalTarget) < 0.02
+            camera.position.distanceTo(refs.camGoalPos) < 0.015 &&
+            refs.controls.target.distanceTo(refs.camGoalTarget) < 0.015
           ) {
+            camera.position.copy(refs.camGoalPos);
+            refs.controls.target.copy(refs.camGoalTarget);
             refs.camGoalPos = null;
             refs.camGoalTarget = null;
+            refs.camGoalDist = null;
           }
         }
 
@@ -2051,6 +2234,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         );
         refs.camGoalPos = framed.pos;
         refs.camGoalTarget = framed.target;
+        refs.camGoalDist = null;
       }
 
       applyXrayToInstance(inst, cur.xrayMesh);
@@ -2594,6 +2778,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   useEffect(() => {
     const refs = stageRef.current;
     if (!refs || cameraResetNonce === 0) return;
+    refs.camGoalDist = null;
     const rt = refs.studioRuntime;
     if (rt) {
       refs.controls.minDistance =
@@ -2631,6 +2816,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         <span>
           {faceSetupMode
             ? 'Face Setup · Click any colored head pin · Drag 3D arrows to place or scale anchors & expression curves'
+            : pinSculptGroup
+            ? 'Edit Pins · Click any colored pin · Drag 3D arrows to sculpt mesh live for this pose'
             : propEditMode
             ? 'Prop Placement · Drag 3D arrows/rings to seat prop in hand · W Move · E Rotate · R Scale'
             : poseMode
@@ -2640,6 +2827,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         <span className="hidden sm:inline">
           {faceSetupMode
             ? 'Cyan Eyes · Amber/Rose Jaws · Violet Brows · Pink Mouth · Teal Nostrils · Sky Cheeks'
+            : pinSculptGroup
+            ? 'Move X/Y/Z arrows · Drag updates active viseme/expression mesh immediately'
             : poseMode && onionSkin?.enabled && !motionPlaying
             ? 'Rose = Prev Key · Green = Next Key'
             : poseMode && ghostStartPose

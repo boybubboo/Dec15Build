@@ -412,7 +412,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
 
   const exprGroups: { title: string; group: 'brow' | 'mouth' | 'noseCheek' }[] = [
     { title: 'Eyebrows (3 curve points per side)', group: 'brow' },
-    { title: 'Mouth Curve (8 lip & side-muzzle points)', group: 'mouth' },
+    { title: 'Mouth Curve (12 lip & side-muzzle points)', group: 'mouth' },
     { title: 'Nostrils & Cheeks', group: 'noseCheek' },
   ];
 

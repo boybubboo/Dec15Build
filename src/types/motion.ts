@@ -243,9 +243,13 @@ export type FaceExpressionLandmarkId =
   | 'browOuterR'
   | 'mouthCornerL'
   | 'mouthCornerR'
+  | 'upperLipBackL'
+  | 'upperLipBackR'
   | 'upperLipSideL'
   | 'upperLipSideR'
   | 'upperLipMid'
+  | 'lowerLipBackL'
+  | 'lowerLipBackR'
   | 'lowerLipSideL'
   | 'lowerLipSideR'
   | 'lowerLipMid'
@@ -255,6 +259,9 @@ export type FaceExpressionLandmarkId =
   | 'cheekR';
 
 export type FaceAnchorId = FaceCoreAnchorId | FaceExpressionLandmarkId;
+
+/** Per-pin 3D sculpted offsets in character-aligned Head-origin space (+X, +Y, +Z) in meters */
+export type FacePinOffsets = Partial<Record<FaceExpressionLandmarkId, [number, number, number]>>;
 
 export type FaceGazeMode = 'camera' | 'target' | 'manual';
 
@@ -285,11 +292,19 @@ export interface FaceExpressionLandmarks {
   browOuterR: FaceAnchorPoint;
   mouthCornerL: FaceAnchorPoint;
   mouthCornerR: FaceAnchorPoint;
+  /** Left mid-back lip point between mouth corner and center-left upper lip */
+  upperLipBackL?: FaceAnchorPoint;
+  /** Right mid-back lip point between mouth corner and center-right upper lip */
+  upperLipBackR?: FaceAnchorPoint;
   /** Left side lip edge between mouth corner and center upper lip (for curved/long muzzles) */
   upperLipSideL?: FaceAnchorPoint;
   /** Right side lip edge between mouth corner and center upper lip */
   upperLipSideR?: FaceAnchorPoint;
   upperLipMid: FaceAnchorPoint;
+  /** Left mid-back lip point between mouth corner and center-left lower lip */
+  lowerLipBackL?: FaceAnchorPoint;
+  /** Right mid-back lip point between mouth corner and center-right lower lip */
+  lowerLipBackR?: FaceAnchorPoint;
   /** Left side lip edge between mouth corner and center lower lip */
   lowerLipSideL?: FaceAnchorPoint;
   /** Right side lip edge between mouth corner and center lower lip */

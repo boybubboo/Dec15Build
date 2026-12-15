@@ -5,7 +5,7 @@ import {
   isEyelidBoneName,
   normalizeMorphKey,
 } from '../characterMaker/mouthAnimator';
-import type { JawHingeAxis, RigBoneRole } from '../../types/motion';
+import type { FaceExpressionLandmarkId, FacePinOffsets, JawHingeAxis, RigBoneRole } from '../../types/motion';
 
 /** Mouth shape described with the six morph channels the mouth animator understands. */
 export interface MouthShape {
@@ -77,6 +77,8 @@ export interface MouthShape {
   jawBoneAmount?: number;
   /** When true, only morphOverrides + jawBoneAmount drive external GLB mouth morphs (bypasses auto-mapped presets). */
   useDirectMorphs?: boolean;
+  /** Fine 3D facial pin offsets (in character Head-origin meters) sculpted for this viseme. */
+  pinOffsets?: FacePinOffsets;
 }
 
 export interface MouthSliderDef {
@@ -212,11 +214,79 @@ export function getPhoneme(id: string, library: Phoneme[] = PHONEME_LIBRARY): Ph
   return library.find((p) => p.id === id) ?? PHONEME_LIBRARY.find((p) => p.id === id) ?? PHONEME_LIBRARY[0];
 }
 
+export function cloneFacePinOffsets(raw?: FacePinOffsets | null): FacePinOffsets | undefined {
+  if (!raw) return undefined;
+  let out: FacePinOffsets | undefined;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!Array.isArray(v) || v.length < 3) continue;
+    const x = Number(v[0]);
+    const y = Number(v[1]);
+    const z = Number(v[2]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+    if (Math.abs(x) < 1e-5 && Math.abs(y) < 1e-5 && Math.abs(z) < 1e-5) continue;
+    if (!out) out = {};
+    out[k as FaceExpressionLandmarkId] = [
+      Math.round(THREE.MathUtils.clamp(x, -0.35, 0.35) * 10000) / 10000,
+      Math.round(THREE.MathUtils.clamp(y, -0.35, 0.35) * 10000) / 10000,
+      Math.round(THREE.MathUtils.clamp(z, -0.35, 0.35) * 10000) / 10000,
+    ];
+  }
+  return out;
+}
+
+export function lerpFacePinOffsets(
+  a?: FacePinOffsets | null,
+  b?: FacePinOffsets | null,
+  k = 0.5
+): FacePinOffsets | undefined {
+  if (!a && !b) return undefined;
+  const keys = new Set([
+    ...(a ? Object.keys(a) : []),
+    ...(b ? Object.keys(b) : []),
+  ]) as Set<FaceExpressionLandmarkId>;
+  let out: FacePinOffsets | undefined;
+  for (const id of keys) {
+    const va = a?.[id];
+    const vb = b?.[id];
+    const x = lerp(va?.[0] ?? 0, vb?.[0] ?? 0, k);
+    const y = lerp(va?.[1] ?? 0, vb?.[1] ?? 0, k);
+    const z = lerp(va?.[2] ?? 0, vb?.[2] ?? 0, k);
+    if (Math.abs(x) < 1e-5 && Math.abs(y) < 1e-5 && Math.abs(z) < 1e-5) continue;
+    if (!out) out = {};
+    out[id] = [x, y, z];
+  }
+  return out;
+}
+
+export function areFacePinOffsetsEqual(
+  a?: FacePinOffsets | null,
+  b?: FacePinOffsets | null,
+  eps = 0.0002
+): boolean {
+  const keys = new Set([
+    ...(a ? Object.keys(a) : []),
+    ...(b ? Object.keys(b) : []),
+  ]) as Set<FaceExpressionLandmarkId>;
+  for (const id of keys) {
+    const va = a?.[id];
+    const vb = b?.[id];
+    if (
+      Math.abs((va?.[0] ?? 0) - (vb?.[0] ?? 0)) > eps ||
+      Math.abs((va?.[1] ?? 0) - (vb?.[1] ?? 0)) > eps ||
+      Math.abs((va?.[2] ?? 0) - (vb?.[2] ?? 0)) > eps
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function withDefaults(shape: Partial<MouthShape>): MouthShape {
   return {
     ...NEUTRAL_MOUTH,
     ...shape,
     morphOverrides: shape.morphOverrides ? { ...shape.morphOverrides } : undefined,
+    pinOffsets: cloneFacePinOffsets(shape.pinOffsets),
   };
 }
 
@@ -496,6 +566,8 @@ export interface FaceParams {
   lowerTeethHeight?: number;
   /** When false ("Eyes & Brows Only"), mouth expression channels yield to speech lip-sync. Defaults to true. */
   attachMouth?: boolean;
+  /** Fine 3D facial pin offsets (in character Head-origin meters) sculpted for this expression. */
+  pinOffsets?: FacePinOffsets;
 }
 export interface HeadParams {
   nod: number;
@@ -539,6 +611,7 @@ export const DEFAULT_FACE: Required<FaceParams> = {
   lowerTeethDepth: 0,
   lowerTeethHeight: 0,
   attachMouth: true,
+  pinOffsets: {},
 };
 export const DEFAULT_HEAD: HeadParams = { nod: 1, turn: 0.6, tilt: 0.5, lookYaw: 0, lookPitch: 0, lean: 0 };
 
@@ -880,6 +953,7 @@ export function normalizeFaceParams(raw: Partial<FaceParams>): Required<FacePara
     lowerTeethDepth: THREE.MathUtils.clamp(raw.lowerTeethDepth ?? DEFAULT_FACE.lowerTeethDepth, -1, 1),
     lowerTeethHeight: THREE.MathUtils.clamp(raw.lowerTeethHeight ?? DEFAULT_FACE.lowerTeethHeight, -1, 1),
     attachMouth: raw.attachMouth !== false,
+    pinOffsets: cloneFacePinOffsets(raw.pinOffsets) ?? {},
   };
 }
 
@@ -924,6 +998,7 @@ export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; 
     lowerTeethDepth: lerp(fa.lowerTeethDepth ?? 0, fb.lowerTeethDepth ?? 0, k),
     lowerTeethHeight: lerp(fa.lowerTeethHeight ?? 0, fb.lowerTeethHeight ?? 0, k),
     attachMouth: k < 0.5 ? fa.attachMouth : fb.attachMouth,
+    pinOffsets: lerpFacePinOffsets(fa.pinOffsets, fb.pinOffsets, k) ?? {},
   };
   const head = {} as HeadParams;
   (Object.keys(a.head) as (keyof HeadParams)[]).forEach((f) => (head[f] = lerp(a.head[f], b.head[f], k)));
@@ -1027,6 +1102,10 @@ export function isMoodPresetCustomized(preset: MoodPreset): boolean {
   const b = normalizeFaceParams(factory.face);
   const keys = Object.keys(b) as (keyof Required<FaceParams>)[];
   for (const k of keys) {
+    if (k === 'pinOffsets') {
+      if (!areFacePinOffsetsEqual(a.pinOffsets, b.pinOffsets)) return true;
+      continue;
+    }
     if (a[k] !== b[k]) {
       if (typeof a[k] === 'number' && typeof b[k] === 'number') {
         if (Math.abs((a[k] as number) - (b[k] as number)) > 0.005) return true;

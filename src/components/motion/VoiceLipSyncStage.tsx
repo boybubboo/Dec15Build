@@ -34,13 +34,15 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
-import { RigPreviewStage, type StageCameraPreset } from './RigPreviewStage';
+import { RigPreviewStage, type StageCameraPreset, type StageViewAngle } from './RigPreviewStage';
 import { FaceSetupPanel } from './FaceSetupPanel';
 import { FaceExpressionChart } from './FaceExpressionChart';
 import type {
   CustomAssetMeta,
   CustomRigSettings,
   FaceAnchorId,
+  FaceExpressionLandmarkId,
+  FacePinOffsets,
   FaceRigTestPose,
   JawHingeAxis,
   MeshJawRigSettings,
@@ -52,9 +54,12 @@ import type {
 import {
   cloneProceduralFaceRigSettings,
   DEFAULT_FACE_RIG_TEST_POSE,
+  isLandmarkInSculptGroup,
   PROCEDURAL_TEETH_STYLE_OPTIONS,
+  type FacePinSculptGroup,
   type ProceduralFaceRigStats,
 } from '../../three/facialRig/proceduralFaceRig';
+import { EXPRESSION_LANDMARK_META } from '../../three/facialRig/proceduralExpressionMorphs';
 import { DEFAULT_MESH_JAW_RIG, type VoiceRigInspectionReport } from '../../three/characterMaker/mouthAnimator';
 import { getCachedAssetSync, resolveRigSettings, stripAssetEmbeddedAnimations } from '../../three/rendering/gltfAssetManager';
 import { deleteVoiceRecord, getVoiceBlobRecord, listVoiceMetas, saveVoiceRecord } from '../../utils/audio/voiceVault';
@@ -69,6 +74,7 @@ import {
   NEUTRAL_MOUTH,
   PHONEME_LIBRARY,
   autoTimeWords,
+  cloneFacePinOffsets,
   normalizeFaceParams,
   computeEnvelope,
   findVoicedSpans,
@@ -96,6 +102,20 @@ import {
   type Phoneme,
   type VoiceOverrideFrame,
 } from '../../three/animation/voiceDirector';
+
+function stripMouthPinOffsets(offsets?: FacePinOffsets): FacePinOffsets | undefined {
+  if (!offsets) return undefined;
+  const kept: FacePinOffsets = {};
+  let hasAny = false;
+  for (const [k, v] of Object.entries(offsets) as [FaceExpressionLandmarkId, [number, number, number]][]) {
+    if (!v || isLandmarkInSculptGroup(k, 'mouth')) continue;
+    if (Math.abs(v[0]) > 1e-5 || Math.abs(v[1]) > 1e-5 || Math.abs(v[2]) > 1e-5) {
+      kept[k] = [v[0], v[1], v[2]];
+      hasAny = true;
+    }
+  }
+  return hasAny ? kept : undefined;
+}
 
 const DEFAULT_RIG: CustomRigSettings = {
   mode: 'procedural',
@@ -395,7 +415,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const [linkSymmetry, setLinkSymmetry] = useState(true);
   const visemeImportRef = useRef<HTMLInputElement | null>(null);
 
-  // Procedural Face Rig ("Face Setup") state for imported GLB characters
+  // Procedural Face Rig ("Face Setup") & live Voice Pin Sculpting state
   const [faceSetupOpen, setFaceSetupOpen] = useState(false);
   const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId>('eyeL');
   const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
@@ -403,6 +423,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const [faceTestPose, setFaceTestPose] = useState<FaceRigTestPose>(DEFAULT_FACE_RIG_TEST_POSE);
   const [faceRigStats, setFaceRigStats] = useState<ProceduralFaceRigStats | null>(null);
   const autoFitFaceRigRef = useRef<(() => ProceduralFaceRigSettings | null) | null>(null);
+  type PinSculptSection = 'visemeMouth' | 'exprMouth' | 'exprBrows';
+  const [pinSculptSection, setPinSculptSection] = useState<PinSculptSection | null>(null);
+  const [selectedSculptPin, setSelectedSculptPin] = useState<FaceExpressionLandmarkId>('upperLipBackL');
+  const [pinSymmetryX, setPinSymmetryX] = useState(true);
 
   useEffect(() => {
     setRuntime(null);
@@ -412,6 +436,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     setTestJawWave(false);
     setTestEyeSweep(false);
     setFaceSetupOpen(false);
+    setPinSculptSection(null);
+    setActiveViewAngle(null);
     setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
     setFaceRigStats(null);
     setJawHingeAxis(asset?.rigSettings?.jawHingeAxis ?? 'auto');
@@ -545,6 +571,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   // Camera framing controls (defaults to close-up head portrait for lip-sync)
   const [cameraPreset, setCameraPreset] = useState<StageCameraPreset>('head');
   const [cameraResetNonce, setCameraResetNonce] = useState(0);
+  const [activeViewAngle, setActiveViewAngle] = useState<StageViewAngle | null>(null);
+  const snapViewAngleRef = useRef<((angle: StageViewAngle) => void) | null>(null);
 
   // Audio
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -896,6 +924,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
           lowerTeethSlide: 0,
           lowerTeethDepth: 0,
           lowerTeethHeight: 0,
+          pinOffsets: stripMouthPinOffsets(f.pinOffsets),
         };
       }
       const pitch = -h.lookPitch * 0.35 + Math.sin(t * 7.3) * energy * h.nod * 0.07 + energy * h.nod * 0.04;
@@ -1426,6 +1455,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                 lowerTeeth: 0,
                 lowerTeethDepth: 0,
                 lowerTeethThickness: 0,
+                pinOffsets: undefined,
               },
             }
           : p
@@ -1473,6 +1503,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
         shape: {
           ...selShape,
           morphOverrides: selShape.morphOverrides ? { ...selShape.morphOverrides } : undefined,
+          pinOffsets: cloneFacePinOffsets(selShape.pinOffsets),
         },
         custom: true,
       },
@@ -1534,6 +1565,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                   ...NEUTRAL_MOUTH,
                   ...hit.shape,
                   morphOverrides: hit.shape?.morphOverrides ? { ...hit.shape.morphOverrides } : undefined,
+                  pinOffsets: cloneFacePinOffsets(hit.shape?.pinOffsets),
                 }
               : { ...p.shape },
           };
@@ -1549,6 +1581,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                 ...NEUTRAL_MOUTH,
                 ...s.shape,
                 morphOverrides: s.shape?.morphOverrides ? { ...s.shape.morphOverrides } : undefined,
+                pinOffsets: cloneFacePinOffsets(s.shape?.pinOffsets),
               },
               custom: true,
             })
@@ -1616,6 +1649,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             lowerTeethSlide: 0,
             lowerTeethDepth: 0,
             lowerTeethHeight: 0,
+            pinOffsets: stripMouthPinOffsets(nf.pinOffsets),
           };
     });
     setHead({ ...DEFAULT_HEAD, ...m.head });
@@ -1720,6 +1754,200 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     [activeMoodPreset, nfLive, head]
   );
 
+  const activePinSculptSection: PinSculptSection | null =
+    !faceSetupOpen && rigReport?.proceduralFaceRigActive && pinSculptSection
+      ? leftTab === 'visemes' && pinSculptSection === 'visemeMouth'
+        ? 'visemeMouth'
+        : leftTab === 'expressions' && (pinSculptSection === 'exprMouth' || pinSculptSection === 'exprBrows')
+        ? pinSculptSection
+        : null
+      : null;
+
+  const activePinSculptGroup: FacePinSculptGroup | null =
+    activePinSculptSection === 'visemeMouth'
+      ? 'mouth'
+      : activePinSculptSection === 'exprMouth'
+      ? 'mouthAndCheek'
+      : activePinSculptSection === 'exprBrows'
+      ? 'brow'
+      : null;
+
+  const activePinSculptLayer: 'viseme' | 'face' | null =
+    activePinSculptSection === 'visemeMouth'
+      ? 'viseme'
+      : activePinSculptSection === 'exprMouth' || activePinSculptSection === 'exprBrows'
+      ? 'face'
+      : null;
+
+  const activeSculptPinOffsets: FacePinOffsets | undefined =
+    activePinSculptLayer === 'viseme'
+      ? selShape.pinOffsets
+      : activePinSculptLayer === 'face'
+      ? nfLive.pinOffsets
+      : undefined;
+
+  const togglePinSculptSection = (sec: PinSculptSection, group: FacePinSculptGroup) => {
+    if (!rigReport?.proceduralFaceRigActive) {
+      if (asset) {
+        setPinSculptSection(null);
+        setFaceSetupOpen(true);
+        setCameraPreset('head');
+        setCameraResetNonce((n) => n + 1);
+      }
+      return;
+    }
+    setPinSculptSection((cur) => {
+      if (cur === sec) return null;
+      setFaceSetupOpen(false);
+      setTestJawWave(false);
+      previewSourceRef.current = 'phoneme';
+      setSelectedSculptPin((prevPin) => {
+        if (isLandmarkInSculptGroup(prevPin, group)) return prevPin;
+        return group === 'brow' ? 'browMidL' : 'upperLipBackL';
+      });
+      return sec;
+    });
+  };
+
+  const handleChangeSculptPinOffsets = (next: FacePinOffsets | undefined) => {
+    previewSourceRef.current = 'phoneme';
+    const clean = cloneFacePinOffsets(next);
+    if (activePinSculptLayer === 'viseme') {
+      setLibrary((lib) =>
+        lib.map((p) =>
+          p.id === activePhonemeId ? { ...p, shape: { ...p.shape, pinOffsets: clean } } : p
+        )
+      );
+    } else if (activePinSculptLayer === 'face') {
+      setFace((cur) => ({
+        ...normalizeFaceParams(cur),
+        ...(activePinSculptGroup === 'mouthAndCheek' ? { attachMouth: true } : {}),
+        pinOffsets: clean,
+      }));
+    }
+  };
+
+  const resetSculptPinGroup = (group: FacePinSculptGroup, layer: 'viseme' | 'face') => {
+    previewSourceRef.current = 'phoneme';
+    const src = layer === 'viseme' ? selShape.pinOffsets : nfLive.pinOffsets;
+    const kept: FacePinOffsets = {};
+    if (src) {
+      for (const [k, v] of Object.entries(src) as [FaceExpressionLandmarkId, [number, number, number]][]) {
+        if (!v || isLandmarkInSculptGroup(k, group)) continue;
+        kept[k] = [v[0], v[1], v[2]];
+      }
+    }
+    const clean = cloneFacePinOffsets(kept);
+    if (layer === 'viseme') {
+      setLibrary((lib) =>
+        lib.map((p) =>
+          p.id === activePhonemeId ? { ...p, shape: { ...p.shape, pinOffsets: clean } } : p
+        )
+      );
+    } else {
+      setFace((cur) => ({
+        ...normalizeFaceParams(cur),
+        pinOffsets: clean,
+      }));
+    }
+  };
+
+  const renderPinSculptPanel = (sec: PinSculptSection, group: FacePinSculptGroup) => {
+    if (activePinSculptSection !== sec) return null;
+    const layer: 'viseme' | 'face' = sec === 'visemeMouth' ? 'viseme' : 'face';
+    const pins = EXPRESSION_LANDMARK_META.filter((m) => isLandmarkInSculptGroup(m.id, group));
+    const offsets = layer === 'viseme' ? selShape.pinOffsets : nfLive.pinOffsets;
+    const selOff = offsets?.[selectedSculptPin];
+    const fmtMm = (v: number) => `${v >= 0 ? '+' : ''}${(v * 1000).toFixed(1)}mm`;
+    return (
+      <div className="rounded-xl bg-[#0e1d18] p-2.5 border border-[#4fb59a]/70 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="text-[11px] font-black text-[#9be4cb]">
+            Drag 3D pins in viewport
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setPinSymmetryX((v) => !v)}
+              aria-pressed={pinSymmetryX}
+              title="Mirror left and right pin adjustments across center"
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold border ${
+                pinSymmetryX
+                  ? 'bg-[#22473e] border-[#4fb59a] text-[#9be4cb]'
+                  : 'bg-[#16302a] border-[#2d584b] text-[#f3ead3]/75'
+              }`}
+            >
+              {pinSymmetryX ? <Link2 className="size-3" aria-hidden="true" /> : <Unlink2 className="size-3" aria-hidden="true" />}
+              L/R
+            </button>
+            <button
+              type="button"
+              onClick={() => resetSculptPinGroup(group, layer)}
+              title="Reset pins in this section for this pose"
+              className="inline-flex items-center gap-1 rounded-md bg-[#16302a] border border-[#2d584b] px-1.5 py-0.5 text-[10px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+            >
+              <RotateCcw className="size-3" aria-hidden="true" />
+              Reset Pins
+            </button>
+            <button
+              type="button"
+              onClick={() => setPinSculptSection(null)}
+              className="rounded-md bg-[#4fb59a] px-2 py-0.5 text-[10px] font-black text-[#0e1d18]"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {pins.map((m) => {
+            const off = offsets?.[m.id];
+            const edited = Boolean(off && (Math.abs(off[0]) > 1e-4 || Math.abs(off[1]) > 1e-4 || Math.abs(off[2]) > 1e-4));
+            const selected = selectedSculptPin === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setSelectedSculptPin(m.id)}
+                title={m.label}
+                className={`relative flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10px] font-bold truncate border ${
+                  selected
+                    ? 'bg-[#22473e] border-[#f2b84b] text-[#f3ead3]'
+                    : 'bg-[#16302a] border-[#2d584b]/80 text-[#f3ead3]/80 hover:border-[#4fb59a]'
+                }`}
+              >
+                <span
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: m.colorHex }}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{m.shortLabel}</span>
+                {edited && (
+                  <span
+                    className="ml-auto size-1.5 shrink-0 rounded-full bg-[#f2b84b]"
+                    title="Pin adjusted for this pose"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex items-center justify-between text-[10px] text-[#f3ead3]/70">
+          <span>
+            Selected:{' '}
+            <strong className="text-[#f3ead3]">
+              {EXPRESSION_LANDMARK_META.find((m) => m.id === selectedSculptPin)?.label ?? selectedSculptPin}
+            </strong>
+          </span>
+          <span className="tabular-nums text-[#f2b84b]">
+            {selOff
+              ? `${fmtMm(selOff[0])} · ${fmtMm(selOff[1])} · ${fmtMm(selOff[2])}`
+              : '0.0 · 0.0 · 0.0'}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="flex flex-1 min-h-0 flex-col gap-2 bg-[#0e1d18] p-3 text-[#f3ead3] overflow-hidden">
       {/* Clean Contextual Top Bar: Character & Setup (Left) · Voice & Clips (Right) */}
@@ -1756,6 +1984,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                 setFaceSetupOpen((cur) => {
                   const next = !cur;
                   if (next) {
+                    setPinSculptSection(null);
                     setRigInspectorOpen(false);
                     setCameraPreset('head');
                     setCameraResetNonce((n) => n + 1);
@@ -1991,9 +2220,13 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                   {library.map((p) => {
                     const isCustomSculpted = Boolean(p.shape.useDirectMorphs);
                     const factory = PHONEME_LIBRARY.find((f) => f.id === p.id);
+                    const hasPinEdits = Boolean(
+                      p.shape.pinOffsets && Object.keys(p.shape.pinOffsets).length > 0
+                    );
                     const isEdited =
                       p.custom ||
                       isCustomSculpted ||
+                      hasPinEdits ||
                       Boolean(
                         factory &&
                           (Math.abs(p.shape.openAh - factory.shape.openAh) > 0.01 ||
@@ -2157,6 +2390,15 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             onChangeFaceRig={(next) => updateAssetFacialRig({ proceduralFaceRig: next })}
             onFaceRigStatsChange={setFaceRigStats}
             autoFitFaceRigRef={autoFitFaceRigRef}
+            pinSculptGroup={activePinSculptGroup}
+            pinSculptLayer={activePinSculptLayer}
+            selectedSculptPin={activePinSculptGroup ? selectedSculptPin : null}
+            sculptPinSymmetry={pinSymmetryX}
+            sculptPinOffsets={activeSculptPinOffsets ?? null}
+            onSelectSculptPin={setSelectedSculptPin}
+            onChangeSculptPinOffsets={handleChangeSculptPinOffsets}
+            snapViewAngleRef={snapViewAngleRef}
+            onUserOrbit={() => setActiveViewAngle(null)}
           />
           {/* Rig & Blendshape Inspector Drawer */}
           {rigInspectorOpen && (
@@ -2465,11 +2707,46 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
               </button>
             </div>
           )}
+          {/* Tiny upper-left F / L / R / T view switcher (preserves current zoom magnification) */}
+          <div
+            role="group"
+            aria-label="Camera angle switcher"
+            className="absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-0.5 rounded-lg bg-[#0e1d18]/75 backdrop-blur-sm p-0.5 border border-[#2d584b]/80"
+          >
+            {(
+              [
+                ['F', 'Front view (keeps current zoom)'],
+                ['L', 'Left view (keeps current zoom)'],
+                ['R', 'Right view (keeps current zoom)'],
+                ['T', 'Top view (keeps current zoom)'],
+              ] as const
+            ).map(([code, tip]) => (
+              <button
+                key={code}
+                type="button"
+                title={tip}
+                aria-label={tip}
+                aria-pressed={activeViewAngle === code}
+                onClick={() => {
+                  setActiveViewAngle(code);
+                  snapViewAngleRef.current?.(code);
+                }}
+                className={`size-5 inline-flex items-center justify-center rounded-md text-[10px] font-black tracking-tight transition-colors ${
+                  activeViewAngle === code
+                    ? 'bg-[#f2b84b] text-[#0e1d18]'
+                    : 'text-[#f3ead3]/80 hover:text-[#f3ead3] hover:bg-[#16302a]/90'
+                }`}
+              >
+                {code}
+              </button>
+            ))}
+          </div>
           {/* Compact camera & eye quick-action overlay */}
           <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-xl bg-[#0e1d18]/85 p-1 border border-[#2d584b]">
             <button
               type="button"
               onClick={() => {
+                setActiveViewAngle(null);
                 setCameraPreset('head');
                 setCameraResetNonce((n) => n + 1);
               }}
@@ -2484,6 +2761,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             <button
               type="button"
               onClick={() => {
+                setActiveViewAngle(null);
                 setCameraPreset('threeQuarter');
                 setCameraResetNonce((n) => n + 1);
               }}
@@ -2533,7 +2811,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             </button>
             <button
               type="button"
-              onClick={() => setCameraResetNonce((n) => n + 1)}
+              onClick={() => {
+                setActiveViewAngle(null);
+                setCameraResetNonce((n) => n + 1);
+              }}
               className="inline-flex items-center justify-center rounded-lg p-1 text-[#f3ead3] hover:bg-[#16302a]"
               title="Recenter camera"
               aria-label="Recenter camera"
@@ -3085,7 +3366,32 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                       .filter(([id]) => visemePartTab === 'all' || visemePartTab === id)
                       .map(([partId, groupName]) => (
                         <div key={groupName} className="flex flex-col gap-2">
-                          <h4 className="text-xs font-black uppercase tracking-wider text-[#f2b84b]">{groupName}</h4>
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-xs font-black uppercase tracking-wider text-[#f2b84b]">{groupName}</h4>
+                            {partId === 'lips' && asset && (
+                              <button
+                                type="button"
+                                onClick={() => togglePinSculptSection('visemeMouth', 'mouth')}
+                                aria-pressed={activePinSculptSection === 'visemeMouth'}
+                                title={
+                                  rigReport?.proceduralFaceRigActive
+                                    ? 'Reveal 3D mouth pins in the viewport to fine-tune lip shape & side overlap'
+                                    : 'Set up Face Pins first to sculpt mouth pins directly in 3D'
+                                }
+                                className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-black border ${
+                                  activePinSculptSection === 'visemeMouth'
+                                    ? 'bg-[#4fb59a] border-[#4fb59a] text-[#0e1d18]'
+                                    : rigReport?.proceduralFaceRigActive
+                                    ? 'bg-[#22473e] border-[#4fb59a]/60 text-[#9be4cb] hover:border-[#f2b84b]'
+                                    : 'bg-[#0e1d18] border-[#2d584b] text-[#f3ead3]/70 hover:border-[#f2b84b]'
+                                }`}
+                              >
+                                <Sparkles className="size-3" aria-hidden="true" />
+                                {activePinSculptSection === 'visemeMouth' ? 'Hide Pins' : 'Edit Pins'}
+                              </button>
+                            )}
+                          </div>
+                          {partId === 'lips' && renderPinSculptPanel('visemeMouth', 'mouth')}
                           {MOUTH_SHAPE_KEYS.filter((k) => k.group === groupName).map((k) => (
                             <Slider
                               key={k.key}
@@ -3621,8 +3927,31 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                               />
                               Pose mouth
                             </label>
+                            {asset && (
+                              <button
+                                type="button"
+                                onClick={() => togglePinSculptSection('exprMouth', 'mouthAndCheek')}
+                                aria-pressed={activePinSculptSection === 'exprMouth'}
+                                title={
+                                  rigReport?.proceduralFaceRigActive
+                                    ? 'Reveal 3D mouth, nostril & cheek pins in the viewport for this expression'
+                                    : 'Set up Face Pins first to sculpt pins directly in 3D'
+                                }
+                                className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-black border ${
+                                  activePinSculptSection === 'exprMouth'
+                                    ? 'bg-[#4fb59a] border-[#4fb59a] text-[#0e1d18]'
+                                    : rigReport?.proceduralFaceRigActive
+                                    ? 'bg-[#22473e] border-[#4fb59a]/60 text-[#9be4cb] hover:border-[#f2b84b]'
+                                    : 'bg-[#0e1d18] border-[#2d584b] text-[#f3ead3]/70 hover:border-[#f2b84b]'
+                                }`}
+                              >
+                                <Sparkles className="size-3" aria-hidden="true" />
+                                {activePinSculptSection === 'exprMouth' ? 'Hide Pins' : 'Edit Pins'}
+                              </button>
+                            )}
                           </div>
                         </div>
+                        {renderPinSculptPanel('exprMouth', 'mouthAndCheek')}
 
                         {FACE_SLIDERS.filter((s) => s.group === 'Mouth' || s.group === 'Cheeks & Nose').map((s) => (
                           <Slider
@@ -3676,8 +4005,31 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                                 {lbl}
                               </button>
                             ))}
+                            {asset && (
+                              <button
+                                type="button"
+                                onClick={() => togglePinSculptSection('exprBrows', 'brow')}
+                                aria-pressed={activePinSculptSection === 'exprBrows'}
+                                title={
+                                  rigReport?.proceduralFaceRigActive
+                                    ? 'Reveal 3D eyebrow pins in the viewport for this expression'
+                                    : 'Set up Face Pins first to sculpt brow pins directly in 3D'
+                                }
+                                className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-black border ${
+                                  activePinSculptSection === 'exprBrows'
+                                    ? 'bg-[#4fb59a] border-[#4fb59a] text-[#0e1d18]'
+                                    : rigReport?.proceduralFaceRigActive
+                                    ? 'bg-[#22473e] border-[#4fb59a]/60 text-[#9be4cb] hover:border-[#f2b84b]'
+                                    : 'bg-[#0e1d18] border-[#2d584b] text-[#f3ead3]/70 hover:border-[#f2b84b]'
+                                }`}
+                              >
+                                <Sparkles className="size-3" aria-hidden="true" />
+                                {activePinSculptSection === 'exprBrows' ? 'Hide Pins' : 'Edit Pins'}
+                              </button>
+                            )}
                           </div>
                         </div>
+                        {renderPinSculptPanel('exprBrows', 'brow')}
                         {FACE_SLIDERS.filter((s) => s.group === 'Eyes' || s.group === 'Brows').map((s) => (
                           <Slider
                             key={s.key}

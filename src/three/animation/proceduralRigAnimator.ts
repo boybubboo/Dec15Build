@@ -2796,6 +2796,7 @@ export class ProceduralRigController {
       this.speechVisemeFrame.morphOverrides = m.morphOverrides;
       this.speechVisemeFrame.jawBoneAmount = m.jawBoneAmount;
       this.speechVisemeFrame.useDirectMorphs = Boolean(m.useDirectMorphs);
+      this.speechVisemeFrame.pinOffsets = m.pinOffsets;
       this.speechVisemeFrame.mouthIntensity = vf.mouthIntensity ?? 1;
       this.speechVisemeFrame.energy = vf.speaking ? 1 : 0;
       this.speechVisemeFrame.headBob = 0;
@@ -2870,6 +2871,7 @@ export class ProceduralRigController {
         this.speechVisemeFrame.morphOverrides = undefined;
         this.speechVisemeFrame.jawBoneAmount = undefined;
         this.speechVisemeFrame.useDirectMorphs = false;
+        this.speechVisemeFrame.pinOffsets = undefined;
         this.speechVisemeFrame.mouthIntensity = 1;
       }
 
@@ -2896,6 +2898,7 @@ export class ProceduralRigController {
         this.speechVisemeFrame.cheekPuff = 0;
         this.speechVisemeFrame.upperTeethPitch = 0;
         this.speechVisemeFrame.lowerTeethPitch = 0;
+        this.speechVisemeFrame.pinOffsets = undefined;
         this.speechVisemeFrame.energy = 0;
         this.speechVisemeFrame.headBob = 0;
         this.speechVisemeFrame.headTilt = 0;

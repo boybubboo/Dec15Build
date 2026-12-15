@@ -5,6 +5,7 @@ import type {
   GibberishVoiceArchetype,
   GibberishVoiceMood,
 } from '../../types/maker';
+import type { FacePinOffsets } from '../../types/motion';
 
 export type ResolvedVoiceArchetype = Exclude<GibberishVoiceArchetype, 'auto'>;
 export type ResolvedVoiceMood = Exclude<GibberishVoiceMood, 'auto'>;
@@ -51,6 +52,8 @@ export interface SpeechVisemeFrame {
   jawBoneAmount?: number;
   /** When true, morphOverrides + jawBoneAmount replace auto-mapped mouth channels cleanly. */
   useDirectMorphs?: boolean;
+  /** Optional sculpted 3D pin offsets in Head-origin meters for this viseme frame. */
+  pinOffsets?: FacePinOffsets;
   /** Multiplier for auto-mapped external mouth channels (default 1.0; does not scale direct morphOverrides). */
   mouthIntensity?: number;
   energy: number;
@@ -1085,12 +1088,15 @@ class SpeechVisemeBusImpl {
       out.cheekPuff = 0;
       out.upperTeethPitch = 0;
       out.lowerTeethPitch = 0;
+      out.pinOffsets = undefined;
       out.energy = 0;
       out.headBob = 0;
       out.headTilt = 0;
       out.isSpeaking = false;
       return false;
     }
+
+    out.pinOffsets = undefined;
 
     const expr = track.expressiveness;
     out.mood = track.mood;

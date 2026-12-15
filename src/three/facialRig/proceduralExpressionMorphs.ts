@@ -119,49 +119,81 @@ export const EXPRESSION_LANDMARK_META: ExpressionLandmarkVisualMeta[] = [
     mirrorPair: 'mouthCornerL',
   },
   {
+    id: 'upperLipBackL',
+    label: 'Top Lip Left',
+    shortLabel: 'Top Left',
+    group: 'mouth',
+    colorHex: '#F97316',
+    mirrorPair: 'upperLipBackR',
+  },
+  {
+    id: 'upperLipBackR',
+    label: 'Top Lip Right',
+    shortLabel: 'Top Right',
+    group: 'mouth',
+    colorHex: '#EA580C',
+    mirrorPair: 'upperLipBackL',
+  },
+  {
     id: 'upperLipSideL',
-    label: 'Upper Lip Side L',
-    shortLabel: 'Up Side L',
+    label: 'Top Lip Center Left',
+    shortLabel: 'Top Ctr L',
     group: 'mouth',
     colorHex: '#F59E0B',
     mirrorPair: 'upperLipSideR',
   },
   {
     id: 'upperLipSideR',
-    label: 'Upper Lip Side R',
-    shortLabel: 'Up Side R',
+    label: 'Top Lip Center Right',
+    shortLabel: 'Top Ctr R',
     group: 'mouth',
     colorHex: '#D97706',
     mirrorPair: 'upperLipSideL',
   },
   {
     id: 'upperLipMid',
-    label: 'Upper Lip Mid',
-    shortLabel: 'Upper Lip',
+    label: 'Top Lip Middle',
+    shortLabel: 'Top Middle',
     group: 'mouth',
     colorHex: '#FBBF24',
     midline: true,
   },
   {
+    id: 'lowerLipBackL',
+    label: 'Bottom Lip Left',
+    shortLabel: 'Bot Left',
+    group: 'mouth',
+    colorHex: '#F43F5E',
+    mirrorPair: 'lowerLipBackR',
+  },
+  {
+    id: 'lowerLipBackR',
+    label: 'Bottom Lip Right',
+    shortLabel: 'Bot Right',
+    group: 'mouth',
+    colorHex: '#E11D48',
+    mirrorPair: 'lowerLipBackL',
+  },
+  {
     id: 'lowerLipSideL',
-    label: 'Lower Lip Side L',
-    shortLabel: 'Lo Side L',
+    label: 'Bottom Lip Center Left',
+    shortLabel: 'Bot Ctr L',
     group: 'mouth',
     colorHex: '#FB923C',
     mirrorPair: 'lowerLipSideR',
   },
   {
     id: 'lowerLipSideR',
-    label: 'Lower Lip Side R',
-    shortLabel: 'Lo Side R',
+    label: 'Bottom Lip Center Right',
+    shortLabel: 'Bot Ctr R',
     group: 'mouth',
-    colorHex: '#EA580C',
+    colorHex: '#C2410C',
     mirrorPair: 'lowerLipSideL',
   },
   {
     id: 'lowerLipMid',
-    label: 'Lower Lip Mid',
-    shortLabel: 'Lower Lip',
+    label: 'Bottom Lip Center',
+    shortLabel: 'Bot Center',
     group: 'mouth',
     colorHex: '#F97316',
     midline: true,
@@ -226,9 +258,13 @@ export function cloneExpressionLandmarks(
     browOuterR: cloneAnchor(src.browOuterR),
     mouthCornerL: cloneAnchor(src.mouthCornerL),
     mouthCornerR: cloneAnchor(src.mouthCornerR),
+    ...(src.upperLipBackL ? { upperLipBackL: cloneAnchor(src.upperLipBackL) } : {}),
+    ...(src.upperLipBackR ? { upperLipBackR: cloneAnchor(src.upperLipBackR) } : {}),
     ...(src.upperLipSideL ? { upperLipSideL: cloneAnchor(src.upperLipSideL) } : {}),
     ...(src.upperLipSideR ? { upperLipSideR: cloneAnchor(src.upperLipSideR) } : {}),
     upperLipMid: cloneAnchor(src.upperLipMid),
+    ...(src.lowerLipBackL ? { lowerLipBackL: cloneAnchor(src.lowerLipBackL) } : {}),
+    ...(src.lowerLipBackR ? { lowerLipBackR: cloneAnchor(src.lowerLipBackR) } : {}),
     ...(src.lowerLipSideL ? { lowerLipSideL: cloneAnchor(src.lowerLipSideL) } : {}),
     ...(src.lowerLipSideR ? { lowerLipSideR: cloneAnchor(src.lowerLipSideR) } : {}),
     lowerLipMid: cloneAnchor(src.lowerLipMid),
@@ -268,6 +304,8 @@ export function deriveLandmarksFromCoreAnchors(
   const lipFrontZ = round4(mZ + mD * 0.62);
   const lipSideX = round4(cornerX * 0.56);
   const lipSideZ = round4((cornerZ + lipFrontZ * 1.35) / 2.35);
+  const lipBackX = round4(cornerX * 0.78);
+  const lipBackZ = round4((cornerZ + lipSideZ) * 0.52);
   const lipRad = round4(Math.max(0.028, mW * 0.72));
 
   // Nostril sits between eyes and upper lip (forward on snout if snouted)
@@ -296,8 +334,10 @@ export function deriveLandmarksFromCoreAnchors(
   const browOuterL = makeL(eyeX * 1.52, browY - eyeR * 0.06, browZ - eyeR * 0.22, browRad);
 
   const mouthCornerL = makeL(cornerX, cornerY, cornerZ, lipRad);
+  const upperLipBackL = makeL(lipBackX, mY + mH * 0.22, lipBackZ, round4(lipRad * 0.9));
   const upperLipSideL = makeL(lipSideX, mY + mH * 0.36, lipSideZ, round4(lipRad * 0.92));
   const upperLipMid = makeL(mX, mY + mH * 0.48, lipFrontZ, lipRad);
+  const lowerLipBackL = makeL(lipBackX, mY - mH * 0.22, lipBackZ - mD * 0.02, round4(lipRad * 0.9));
   const lowerLipSideL = makeL(lipSideX, mY - mH * 0.36, lipSideZ - mD * 0.04, round4(lipRad * 0.92));
   const lowerLipMid = makeL(mX, mY - mH * 0.48, lipFrontZ - mD * 0.06, lipRad);
   const nostrilL = makeL(noseX, noseY, noseZ, noseRad);
@@ -312,9 +352,13 @@ export function deriveLandmarksFromCoreAnchors(
     browOuterR: makeR(browOuterL),
     mouthCornerL,
     mouthCornerR: makeR(mouthCornerL),
+    upperLipBackL,
+    upperLipBackR: makeR(upperLipBackL),
     upperLipSideL,
     upperLipSideR: makeR(upperLipSideL),
     upperLipMid,
+    lowerLipBackL,
+    lowerLipBackR: makeR(lowerLipBackL),
     lowerLipSideL,
     lowerLipSideR: makeR(lowerLipSideL),
     lowerLipMid,
@@ -339,6 +383,17 @@ function interpLipSideFromArch(
   };
 }
 
+function interpAnchorMid(a: FaceAnchorPoint, b: FaceAnchorPoint): FaceAnchorPoint {
+  return {
+    position: [
+      round4((a.position[0] + b.position[0]) * 0.5),
+      round4((a.position[1] + b.position[1]) * 0.5),
+      round4((a.position[2] + b.position[2]) * 0.5),
+    ],
+    radius: round4((a.radius + b.radius) * 0.5),
+  };
+}
+
 export function ensureExpressionLandmarks(
   cfg: Pick<ProceduralFaceRigSettings, 'eyeL' | 'eyeR' | 'mouthCavity' | 'landmarks'>
 ): Required<FaceExpressionLandmarks> {
@@ -356,6 +411,18 @@ export function ensureExpressionLandmarks(
   const lowerLipMid = cfg.landmarks.lowerLipMid
     ? cloneAnchor(cfg.landmarks.lowerLipMid)
     : fallback.lowerLipMid;
+  const upperLipSideL = cfg.landmarks.upperLipSideL
+    ? cloneAnchor(cfg.landmarks.upperLipSideL)
+    : interpLipSideFromArch(mouthCornerL, upperLipMid, mouthCornerR, 0.25);
+  const upperLipSideR = cfg.landmarks.upperLipSideR
+    ? cloneAnchor(cfg.landmarks.upperLipSideR)
+    : interpLipSideFromArch(mouthCornerR, upperLipMid, mouthCornerL, 0.25);
+  const lowerLipSideL = cfg.landmarks.lowerLipSideL
+    ? cloneAnchor(cfg.landmarks.lowerLipSideL)
+    : interpLipSideFromArch(mouthCornerL, lowerLipMid, mouthCornerR, 0.25);
+  const lowerLipSideR = cfg.landmarks.lowerLipSideR
+    ? cloneAnchor(cfg.landmarks.lowerLipSideR)
+    : interpLipSideFromArch(mouthCornerR, lowerLipMid, mouthCornerL, 0.25);
 
   return {
     browInnerL: cfg.landmarks.browInnerL ? cloneAnchor(cfg.landmarks.browInnerL) : fallback.browInnerL,
@@ -366,19 +433,23 @@ export function ensureExpressionLandmarks(
     browOuterR: cfg.landmarks.browOuterR ? cloneAnchor(cfg.landmarks.browOuterR) : fallback.browOuterR,
     mouthCornerL,
     mouthCornerR,
-    upperLipSideL: cfg.landmarks.upperLipSideL
-      ? cloneAnchor(cfg.landmarks.upperLipSideL)
-      : interpLipSideFromArch(mouthCornerL, upperLipMid, mouthCornerR, 0.25),
-    upperLipSideR: cfg.landmarks.upperLipSideR
-      ? cloneAnchor(cfg.landmarks.upperLipSideR)
-      : interpLipSideFromArch(mouthCornerR, upperLipMid, mouthCornerL, 0.25),
+    upperLipBackL: cfg.landmarks.upperLipBackL
+      ? cloneAnchor(cfg.landmarks.upperLipBackL)
+      : interpAnchorMid(mouthCornerL, upperLipSideL),
+    upperLipBackR: cfg.landmarks.upperLipBackR
+      ? cloneAnchor(cfg.landmarks.upperLipBackR)
+      : interpAnchorMid(mouthCornerR, upperLipSideR),
+    upperLipSideL,
+    upperLipSideR,
     upperLipMid,
-    lowerLipSideL: cfg.landmarks.lowerLipSideL
-      ? cloneAnchor(cfg.landmarks.lowerLipSideL)
-      : interpLipSideFromArch(mouthCornerL, lowerLipMid, mouthCornerR, 0.25),
-    lowerLipSideR: cfg.landmarks.lowerLipSideR
-      ? cloneAnchor(cfg.landmarks.lowerLipSideR)
-      : interpLipSideFromArch(mouthCornerR, lowerLipMid, mouthCornerL, 0.25),
+    lowerLipBackL: cfg.landmarks.lowerLipBackL
+      ? cloneAnchor(cfg.landmarks.lowerLipBackL)
+      : interpAnchorMid(mouthCornerL, lowerLipSideL),
+    lowerLipBackR: cfg.landmarks.lowerLipBackR
+      ? cloneAnchor(cfg.landmarks.lowerLipBackR)
+      : interpAnchorMid(mouthCornerR, lowerLipSideR),
+    lowerLipSideL,
+    lowerLipSideR,
     lowerLipMid,
     nostrilL: cfg.landmarks.nostrilL ? cloneAnchor(cfg.landmarks.nostrilL) : fallback.nostrilL,
     nostrilR: cfg.landmarks.nostrilR ? cloneAnchor(cfg.landmarks.nostrilR) : fallback.nostrilR,
@@ -444,11 +515,17 @@ export function snapLandmarksToHeadVertices(
     landmarks.upperLipSideL ??
       interpLipSideFromArch(landmarks.mouthCornerL, landmarks.upperLipMid, landmarks.mouthCornerR, 0.25)
   );
+  const upperLipBackL = snapSingle(
+    landmarks.upperLipBackL ?? interpAnchorMid(mouthCornerL, upperLipSideL)
+  );
   const upperLipMid = snapSingle(landmarks.upperLipMid);
   upperLipMid.position[0] = 0;
   const lowerLipSideL = snapSingle(
     landmarks.lowerLipSideL ??
       interpLipSideFromArch(landmarks.mouthCornerL, landmarks.lowerLipMid, landmarks.mouthCornerR, 0.25)
+  );
+  const lowerLipBackL = snapSingle(
+    landmarks.lowerLipBackL ?? interpAnchorMid(mouthCornerL, lowerLipSideL)
   );
   const lowerLipMid = snapSingle(landmarks.lowerLipMid);
   lowerLipMid.position[0] = 0;
@@ -464,9 +541,13 @@ export function snapLandmarksToHeadVertices(
     browOuterR: mirrorR(browOuterL),
     mouthCornerL,
     mouthCornerR: mirrorR(mouthCornerL),
+    upperLipBackL,
+    upperLipBackR: mirrorR(upperLipBackL),
     upperLipSideL,
     upperLipSideR: mirrorR(upperLipSideL),
     upperLipMid,
+    lowerLipBackL,
+    lowerLipBackR: mirrorR(lowerLipBackL),
     lowerLipSideL,
     lowerLipSideR: mirrorR(lowerLipSideL),
     lowerLipMid,
@@ -532,30 +613,36 @@ function sampleCurve3(
 }
 
 /**
- * Samples a smooth 5-point Catmull-Rom lip contour (cornerR -> sideR -> mid -> sideL -> cornerL)
+ * Samples a smooth N-point Catmull-Rom lip contour (e.g. 5-point or 7-point with mid-back pins)
  * so long/U-shaped muzzles trace accurately from back corners all the way to front teeth.
  */
-export function sampleLipCurve5(
-  pts: [FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint],
-  steps = 24
-): CurveSample[] {
+export function sampleLipCurve(pts: FaceAnchorPoint[], steps = 24): CurveSample[] {
+  if (pts.length < 2) return [];
   const curve = new THREE.CatmullRomCurve3(
     pts.map((p) => new THREE.Vector3(p.position[0], p.position[1], p.position[2])),
     false,
     'centripetal',
     0.5
   );
+  const segCount = pts.length - 1;
   const out: CurveSample[] = [];
   for (let i = 0; i <= steps; i++) {
     const u = i / steps;
     const pos = curve.getPoint(u);
-    const segF = u * 4;
-    const idx0 = Math.min(3, Math.floor(segF));
+    const segF = u * segCount;
+    const idx0 = Math.min(segCount - 1, Math.floor(segF));
     const frac = segF - idx0;
     const r = pts[idx0].radius + (pts[idx0 + 1].radius - pts[idx0].radius) * frac;
     out.push({ x: pos.x, y: pos.y, z: pos.z, u, r: Math.max(0.015, r) });
   }
   return out;
+}
+
+export function sampleLipCurve5(
+  pts: [FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint],
+  steps = 24
+): CurveSample[] {
+  return sampleLipCurve(pts, steps);
 }
 
 function evalCurveAtU(samples: CurveSample[], u: number): CurveSample {
@@ -656,10 +743,51 @@ export interface BakedExpressionMorphBinding {
   indices: Partial<Record<ProcMorphName, number>>;
 }
 
+export interface PinInfluenceEntry {
+  vertIndices: Uint32Array;
+  weights: Float32Array;
+  /** Closest head vertex index in this mesh for posed gizmo tracking (-1 if none) */
+  refVertIdx: number;
+  /** Constant rest offset from refVert anchor position to landmark rest position */
+  refOffsetAnchor: [number, number, number];
+}
+
+export interface PinDeformMeshBinding {
+  mesh: THREE.SkinnedMesh;
+  restPositions: Float32Array;
+  deltaAnchorToMesh: THREE.Matrix3;
+  meshToAnchor: THREE.Matrix4;
+  pins: Partial<Record<FaceExpressionLandmarkId, PinInfluenceEntry>>;
+}
+
+const UPPER_LIP_PIN_SET = new Set<FaceExpressionLandmarkId>([
+  'upperLipBackL',
+  'upperLipBackR',
+  'upperLipSideL',
+  'upperLipSideR',
+  'upperLipMid',
+]);
+
+const LOWER_LIP_PIN_SET = new Set<FaceExpressionLandmarkId>([
+  'lowerLipBackL',
+  'lowerLipBackR',
+  'lowerLipSideL',
+  'lowerLipSideR',
+  'lowerLipMid',
+]);
+
+const BROW_PIN_SET = new Set<FaceExpressionLandmarkId>([
+  'browInnerL',
+  'browMidL',
+  'browOuterL',
+  'browInnerR',
+  'browMidR',
+  'browOuterR',
+]);
+
 /**
- * Bakes 14 smooth, curve-coupled procedural expression blendshapes onto a head SkinnedMesh's cloned geometry.
- * Every eyebrow knot blends smoothly along its 3-point quadratic brow curve, and mouth corners couple
- * smoothly along both lip arches and into the lower cheeks so expressions never pinch or mangle vertices.
+ * Bakes smooth, curve-coupled procedural expression blendshapes onto a head SkinnedMesh's cloned geometry
+ * and precomputes sparse Voronoi-isolated pin weight bindings for zero-rebake live pin sculpting.
  */
 export function bakeProceduralExpressionMorphsOnMesh(
   sm: THREE.SkinnedMesh,
@@ -668,12 +796,16 @@ export function bakeProceduralExpressionMorphsOnMesh(
   anchorWorldMatrix: THREE.Matrix4,
   anchorWorldInv: THREE.Matrix4,
   cfg: ProceduralFaceRigSettings
-): { binding: BakedExpressionMorphBinding | null; activeVertexCount: number } {
+): {
+  binding: BakedExpressionMorphBinding | null;
+  pinBinding: PinDeformMeshBinding | null;
+  activeVertexCount: number;
+} {
   const posAttr = clonedGeo.attributes.position;
   const idxAttr = clonedGeo.attributes.skinIndex;
   const wtAttr = clonedGeo.attributes.skinWeight;
   if (!posAttr || !idxAttr || !wtAttr) {
-    return { binding: null, activeVertexCount: 0 };
+    return { binding: null, pinBinding: null, activeVertexCount: 0 };
   }
 
   // Ensure vertex normals exist for normal-aware cheek puff & nostril flare
@@ -684,6 +816,8 @@ export function bakeProceduralExpressionMorphsOnMesh(
 
   const landmarks = ensureExpressionLandmarks(cfg);
   const vertCount = posAttr.count;
+  const restPositions = new Float32Array((posAttr.array as Float32Array).length);
+  restPositions.set(posAttr.array as Float32Array);
 
   // Matrices to move between mesh-local space and character-aligned Head-origin (anchor) space
   const meshToAnchor = anchorWorldInv.clone().multiply(sm.matrixWorld);
@@ -692,28 +826,32 @@ export function bakeProceduralExpressionMorphsOnMesh(
   const deltaAnchorToMesh = new THREE.Matrix3().setFromMatrix4(anchorToMesh);
   const normalMeshToAnchor = new THREE.Matrix3().getNormalMatrix(meshToAnchor);
 
-  // Sample smooth 3-point brow curves and 5-point Catmull-Rom upper/lower lip contours
+  // Sample smooth 3-point brow curves and 7-point Catmull-Rom upper/lower lip contours
   const browCurveL = sampleCurve3(landmarks.browInnerL, landmarks.browMidL, landmarks.browOuterL, 12);
   const browCurveR = sampleCurve3(landmarks.browInnerR, landmarks.browMidR, landmarks.browOuterR, 12);
-  const upperLipCurve = sampleLipCurve5(
+  const upperLipCurve = sampleLipCurve(
     [
       landmarks.mouthCornerL,
+      landmarks.upperLipBackL!,
       landmarks.upperLipSideL!,
       landmarks.upperLipMid,
       landmarks.upperLipSideR!,
+      landmarks.upperLipBackR!,
       landmarks.mouthCornerR,
     ],
-    22
+    26
   );
-  const lowerLipCurve = sampleLipCurve5(
+  const lowerLipCurve = sampleLipCurve(
     [
       landmarks.mouthCornerL,
+      landmarks.lowerLipBackL!,
       landmarks.lowerLipSideL!,
       landmarks.lowerLipMid,
       landmarks.lowerLipSideR!,
+      landmarks.lowerLipBackR!,
       landmarks.mouthCornerR,
     ],
-    22
+    26
   );
 
   // Proportional displacement amplitudes derived from character head dimensions (scales automatically to any GLB!)
@@ -789,6 +927,35 @@ export function bakeProceduralExpressionMorphsOnMesh(
   const nostrilRPos = landmarks.nostrilR.position;
   const nostrilRad = Math.max(0.018, (landmarks.nostrilL.radius + landmarks.nostrilR.radius) * 0.5);
 
+  // Sparse collectors & closest reference vertex trackers for live posed pin sculpting
+  const pinVertLists: Record<FaceExpressionLandmarkId, number[]> = {} as Record<
+    FaceExpressionLandmarkId,
+    number[]
+  >;
+  const pinWeightLists: Record<FaceExpressionLandmarkId, number[]> = {} as Record<
+    FaceExpressionLandmarkId,
+    number[]
+  >;
+  const pinRefBestIdx: Record<FaceExpressionLandmarkId, number> = {} as Record<
+    FaceExpressionLandmarkId,
+    number
+  >;
+  const pinRefBestScore: Record<FaceExpressionLandmarkId, number> = {} as Record<
+    FaceExpressionLandmarkId,
+    number
+  >;
+  const pinRefBestAnchor: Record<FaceExpressionLandmarkId, [number, number, number]> = {} as Record<
+    FaceExpressionLandmarkId,
+    [number, number, number]
+  >;
+  for (const id of EXPRESSION_LANDMARK_IDS) {
+    pinVertLists[id] = [];
+    pinWeightLists[id] = [];
+    pinRefBestIdx[id] = -1;
+    pinRefBestScore[id] = Infinity;
+    pinRefBestAnchor[id] = [0, 0, 0];
+  }
+
   for (let v = 0; v < vertCount; v++) {
     // Only deform vertices weighted to the Head region (never torso/neck/arms!)
     let headWeight = 0;
@@ -823,13 +990,16 @@ export function bakeProceduralExpressionMorphsOnMesh(
     // ---------------------------------------------------------
     // 1. CONNECTED 3-POINT EYEBROW CURVES (Inner / Mid / Outer)
     // ---------------------------------------------------------
-    if (vy > eyeMinY - eyeScale * 0.15 && vz > eyeCenterZ) {
+    const eyeGuardBrow =
+      vy > eyeMinY - eyeScale * 0.15 && vz > eyeCenterZ
+        ? THREE.MathUtils.smoothstep(vy, eyeMinY - eyeScale * 0.1, eyeMinY + eyeScale * 0.65)
+        : 0;
+    if (eyeGuardBrow > 0) {
       const sideSign = vx >= 0 ? 1 : -1;
       const curve = vx >= 0 ? browCurveL : browCurveR;
       const hit = closestOnCurve(vx, vy, vz, curve);
       // Soft radial envelope + guard against pulling below eye center
-      const eyeGuard = THREE.MathUtils.smoothstep(vy, eyeMinY - eyeScale * 0.1, eyeMinY + eyeScale * 0.65);
-      const env = smoothFalloff(hit.dist / (hit.r * 1.35)) * eyeGuard * hw;
+      const env = smoothFalloff(hit.dist / (hit.r * 1.35)) * eyeGuardBrow * hw;
 
       if (env > 1e-4) {
         touched = true;
@@ -907,6 +1077,11 @@ export function bakeProceduralExpressionMorphsOnMesh(
     const cheekDist = Math.min(dCheekL, dCheekR);
     const cheekSide = dCheekL <= dCheekR ? 1 : -1;
     const cheekEnv = smoothFalloff(cheekDist / (cheekRad * 1.25)) * hw;
+
+    let vertexUpPinMask = 0;
+    let vertexLoPinMask = 0;
+    let vertexUpVoronoi = 0;
+    let vertexLoVoronoi = 0;
 
     if (lipEnv > 1e-4) {
       touched = true;
@@ -1033,6 +1208,12 @@ export function bakeProceduralExpressionMorphsOnMesh(
       const upEnv = smoothFalloff(hitUp.dist / (hitUp.r * 1.38)) * upEnvRegion * hw;
       const upCloseEnv =
         smoothFalloff(upRadialDist / (hitUp.r * closeReach)) * upVoronoiClear * hw;
+
+      // Record per-pin Voronoi separation masks for live pin sculpting below
+      vertexUpPinMask = upVoronoiClear * upEnvRegion;
+      vertexLoPinMask = loVoronoiClear * loEnvRegion;
+      vertexUpVoronoi = upVoronoiClear;
+      vertexLoVoronoi = loVoronoiClear;
 
       if (upEnv > 1e-4) {
         const upCornerT = Math.abs(hitUp.u * 2 - 1);
@@ -1298,8 +1479,84 @@ export function bakeProceduralExpressionMorphsOnMesh(
       );
     }
 
+    // ---------------------------------------------------------
+    // 5. SPARSE PER-PIN LIVE SCULPT WEIGHTS & REFERENCE VERTEX
+    // ---------------------------------------------------------
+    const upPinMask = lipEnv > 1e-4 ? vertexUpPinMask : 0;
+    const loPinMask = lipEnv > 1e-4 ? vertexLoPinMask : 0;
+    const upVoronoiRef = lipEnv > 1e-4 ? vertexUpVoronoi : 0;
+    const loVoronoiRef = lipEnv > 1e-4 ? vertexLoVoronoi : 0;
+
+    for (let p = 0; p < EXPRESSION_LANDMARK_IDS.length; p++) {
+      const pid = EXPRESSION_LANDMARK_IDS[p];
+      const lmPt = landmarks[pid];
+      const dPin = Math.hypot(
+        vx - lmPt.position[0],
+        vy - lmPt.position[1],
+        vz - lmPt.position[2]
+      );
+      const isUpperLipPin = UPPER_LIP_PIN_SET.has(pid);
+      const isLowerLipPin = LOWER_LIP_PIN_SET.has(pid);
+
+      // Track closest head vertex (preferring upper-side vertices for upper lip pins & lower-side for lower lip pins)
+      let refScore = dPin;
+      if (isUpperLipPin && upVoronoiRef <= 0.2) refScore += 10;
+      else if (isLowerLipPin && loVoronoiRef <= 0.2) refScore += 10;
+      if (refScore < pinRefBestScore[pid]) {
+        pinRefBestScore[pid] = refScore;
+        pinRefBestIdx[pid] = v;
+        pinRefBestAnchor[pid][0] = vx;
+        pinRefBestAnchor[pid][1] = vy;
+        pinRefBestAnchor[pid][2] = vz;
+      }
+
+      const pinRad = Math.max(0.014, lmPt.radius * 1.15);
+      if (dPin < pinRad) {
+        let w = smoothFalloff(dPin / pinRad) * hw;
+        if (BROW_PIN_SET.has(pid)) {
+          w *= eyeGuardBrow;
+        } else if (isUpperLipPin) {
+          w *= upPinMask;
+        } else if (isLowerLipPin) {
+          w *= loPinMask;
+        }
+        if (w > 1e-4) {
+          pinVertLists[pid].push(v);
+          pinWeightLists[pid].push(w);
+        }
+      }
+    }
+
     if (touched) activeVertexCount++;
   }
+
+  // Package sparse PinDeformMeshBinding
+  const pinMap: Partial<Record<FaceExpressionLandmarkId, PinInfluenceEntry>> = {};
+  for (const id of EXPRESSION_LANDMARK_IDS) {
+    const vList = pinVertLists[id];
+    const wList = pinWeightLists[id];
+    const refIdx = pinRefBestIdx[id];
+    const refAnc = pinRefBestAnchor[id];
+    const lmPos = landmarks[id].position;
+    if (vList.length > 0 || refIdx >= 0) {
+      pinMap[id] = {
+        vertIndices: new Uint32Array(vList),
+        weights: new Float32Array(wList),
+        refVertIdx: refIdx,
+        refOffsetAnchor:
+          refIdx >= 0
+            ? [lmPos[0] - refAnc[0], lmPos[1] - refAnc[1], lmPos[2] - refAnc[2]]
+            : [0, 0, 0],
+      };
+    }
+  }
+  const pinBinding: PinDeformMeshBinding = {
+    mesh: sm,
+    restPositions,
+    deltaAnchorToMesh,
+    meshToAnchor,
+    pins: pinMap,
+  };
 
   // Attach baked morph buffers onto clonedGeo (preserving any existing native morphs!)
   if (!clonedGeo.morphAttributes.position) {
@@ -1332,6 +1589,7 @@ export function bakeProceduralExpressionMorphsOnMesh(
 
   return {
     binding: { mesh: sm, indices },
+    pinBinding,
     activeVertexCount,
   };
 }
