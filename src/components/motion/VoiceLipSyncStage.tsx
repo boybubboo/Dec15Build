@@ -28,9 +28,24 @@ import {
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
 import { RigPreviewStage, type StageCameraPreset } from './RigPreviewStage';
-import type { CustomAssetMeta, CustomRigSettings, VoiceClipMeta } from '../../types/maker';
-import type { VoiceRigInspectionReport } from '../../three/characterMaker/mouthAnimator';
-import { stripAssetEmbeddedAnimations } from '../../three/rendering/gltfAssetManager';
+import { FaceSetupPanel } from './FaceSetupPanel';
+import type {
+  CustomAssetMeta,
+  CustomRigSettings,
+  FaceAnchorId,
+  FaceRigTestPose,
+  JawHingeAxis,
+  MeshJawRigSettings,
+  ProceduralFaceRigSettings,
+  RigBoneRole,
+  VoiceClipMeta,
+} from '../../types/maker';
+import {
+  DEFAULT_FACE_RIG_TEST_POSE,
+  type ProceduralFaceRigStats,
+} from '../../three/facialRig/proceduralFaceRig';
+import { DEFAULT_MESH_JAW_RIG, type VoiceRigInspectionReport } from '../../three/characterMaker/mouthAnimator';
+import { getCachedAssetSync, resolveRigSettings, stripAssetEmbeddedAnimations } from '../../three/rendering/gltfAssetManager';
 import { deleteVoiceRecord, getVoiceBlobRecord, listVoiceMetas, saveVoiceRecord } from '../../utils/audio/voiceVault';
 import { listStudioActors } from '../../three/animation/universalMotionAdapter';
 import {
@@ -274,6 +289,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const [rigInspectorOpen, setRigInspectorOpen] = useState(false);
   const [forceDriveJawBone, setForceDriveJawBone] = useState<boolean | null>(null);
   const [flipJawAxis, setFlipJawAxis] = useState(false);
+  const [jawHingeAxis, setJawHingeAxis] = useState<JawHingeAxis>(() => asset?.rigSettings?.jawHingeAxis ?? 'auto');
+  const [testJawWave, setTestJawWave] = useState(false);
+  const [testEyeSweep, setTestEyeSweep] = useState(false);
   const [autoBlink, setAutoBlink] = useState(true);
   const [holdBodyStill, setHoldBodyStill] = useState(true);
   const [strippingAnims, setStrippingAnims] = useState(false);
@@ -289,20 +307,129 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const [linkSymmetry, setLinkSymmetry] = useState(true);
   const visemeImportRef = useRef<HTMLInputElement | null>(null);
 
+  // Procedural Face Rig ("Face Setup") state for imported GLB characters
+  const [faceSetupOpen, setFaceSetupOpen] = useState(false);
+  const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId>('eyeL');
+  const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'scale'>('translate');
+  const [showFaceGuides, setShowFaceGuides] = useState(true);
+  const [faceTestPose, setFaceTestPose] = useState<FaceRigTestPose>(DEFAULT_FACE_RIG_TEST_POSE);
+  const [faceRigStats, setFaceRigStats] = useState<ProceduralFaceRigStats | null>(null);
+  const autoFitFaceRigRef = useRef<(() => ProceduralFaceRigSettings | null) | null>(null);
+
   useEffect(() => {
     setRuntime(null);
     setRigReport(null);
     setForceDriveJawBone(null);
     setFlipJawAxis(false);
+    setTestJawWave(false);
+    setTestEyeSweep(false);
+    setFaceSetupOpen(false);
+    setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
+    setFaceRigStats(null);
+    setJawHingeAxis(asset?.rigSettings?.jawHingeAxis ?? 'auto');
     setLibrary(loadSavedLibrary(actor?.id, actor?.label));
     setMouthIntensity(loadCharacterMouthIntensity(actor?.id, actor?.label, Boolean(actor && actor.target.kind === 'customAsset')));
   }, [actor?.id, actor?.label, actor?.target.kind]);
 
   const embeddedClipNames = asset?.animationClips ?? [];
   const voiceRigSettings = useMemo<CustomRigSettings>(() => {
-    const base = runtime?.rigSettings ?? asset?.rigSettings ?? DEFAULT_RIG;
+    let base: CustomRigSettings;
+    if (runtime?.rigSettings) {
+      base = runtime.rigSettings;
+    } else if (asset) {
+      const cached = getCachedAssetSync(asset.id);
+      base = cached ? resolveRigSettings(cached, asset) : (asset.rigSettings ?? DEFAULT_RIG);
+    } else {
+      base = DEFAULT_RIG;
+    }
     return base.mode === 'procedural' ? base : { ...base, mode: 'procedural' };
-  }, [runtime?.rigSettings, asset?.rigSettings]);
+  }, [runtime?.rigSettings, asset]);
+
+  const availableBoneNames = useMemo(() => {
+    const raw =
+      (rigReport?.allBoneNames.length ? rigReport.allBoneNames : undefined) ??
+      (runtime?.boneNames.length ? runtime.boneNames : undefined) ??
+      asset?.boneNames ??
+      [];
+    return Array.from(new Set(raw));
+  }, [rigReport?.allBoneNames, runtime?.boneNames, asset?.boneNames]);
+
+  const effectiveJawFlipped = asset
+    ? Boolean(voiceRigSettings.invertedRoles?.jaw)
+    : flipJawAxis;
+
+  const effectiveMeshJaw: Required<MeshJawRigSettings> = useMemo(
+    () => ({
+      mode: voiceRigSettings.meshJawRig?.mode ?? DEFAULT_MESH_JAW_RIG.mode,
+      pivotY: voiceRigSettings.meshJawRig?.pivotY ?? DEFAULT_MESH_JAW_RIG.pivotY,
+      pivotZ: voiceRigSettings.meshJawRig?.pivotZ ?? DEFAULT_MESH_JAW_RIG.pivotZ,
+      splitY: voiceRigSettings.meshJawRig?.splitY ?? DEFAULT_MESH_JAW_RIG.splitY,
+    }),
+    [voiceRigSettings.meshJawRig]
+  );
+
+  const updateAssetFacialRig = useCallback(
+    (patch: {
+      boneRole?: { role: RigBoneRole; boneName: string };
+      jawHingeAxis?: JawHingeAxis;
+      toggleFlipJaw?: boolean;
+      meshJawRig?: Partial<MeshJawRigSettings>;
+      proceduralFaceRig?: ProceduralFaceRigSettings;
+    }) => {
+      if (patch.jawHingeAxis !== undefined) {
+        setJawHingeAxis(patch.jawHingeAxis);
+      }
+      if (!asset && patch.toggleFlipJaw) {
+        setFlipJawAxis((v) => !v);
+      }
+      const base = voiceRigSettings;
+      const nextBoneMap: Partial<Record<RigBoneRole, string>> = { ...base.boneMap };
+      if (patch.boneRole) {
+        if (patch.boneRole.boneName) {
+          nextBoneMap[patch.boneRole.role] = patch.boneRole.boneName;
+        } else {
+          delete nextBoneMap[patch.boneRole.role];
+        }
+      }
+      const nextInverted = { ...(base.invertedRoles ?? {}) };
+      if (asset && patch.toggleFlipJaw) {
+        if (nextInverted.jaw) delete nextInverted.jaw;
+        else nextInverted.jaw = true;
+      }
+      const nextMeshJawRig: MeshJawRigSettings | undefined = patch.meshJawRig
+        ? {
+            mode: patch.meshJawRig.mode ?? base.meshJawRig?.mode ?? DEFAULT_MESH_JAW_RIG.mode,
+            pivotY: patch.meshJawRig.pivotY ?? base.meshJawRig?.pivotY ?? DEFAULT_MESH_JAW_RIG.pivotY,
+            pivotZ: patch.meshJawRig.pivotZ ?? base.meshJawRig?.pivotZ ?? DEFAULT_MESH_JAW_RIG.pivotZ,
+            splitY: patch.meshJawRig.splitY ?? base.meshJawRig?.splitY ?? DEFAULT_MESH_JAW_RIG.splitY,
+          }
+        : base.meshJawRig;
+      const nextRig: CustomRigSettings = {
+        ...base,
+        boneMap: nextBoneMap,
+        facialAutoMapVersion: base.facialAutoMapVersion ?? 1,
+        jawHingeAxis: patch.jawHingeAxis ?? base.jawHingeAxis ?? jawHingeAxis,
+        meshJawRig: nextMeshJawRig,
+        proceduralFaceRig:
+          patch.proceduralFaceRig !== undefined
+            ? patch.proceduralFaceRig
+            : base.proceduralFaceRig,
+        invertedRoles: Object.keys(nextInverted).length > 0 ? nextInverted : undefined,
+      };
+      setRuntime((cur) => ({
+        boneNames: cur?.boneNames ?? availableBoneNames,
+        rigSettings: nextRig,
+      }));
+      if (asset) {
+        void store.updateCustomAssetMeta({
+          ...asset,
+          boneNames: availableBoneNames.length > 0 ? availableBoneNames : asset.boneNames,
+          rigSettings: nextRig,
+        });
+      }
+    },
+    [asset, availableBoneNames, jawHingeAxis, store, voiceRigSettings]
+  );
 
   const handleStripEmbeddedAnimations = useCallback(async () => {
     if (!asset || strippingAnims) return;
@@ -370,7 +497,12 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const selShape: MouthShape = activePhoneme?.shape ?? NEUTRAL_MOUTH;
 
   const hasExternalMorphs = Boolean(
-    rigReport && rigReport.mode !== 'characterMaker' && (rigReport.allMorphNames.length > 0 || rigReport.jawBoneName)
+    rigReport && rigReport.mode !== 'characterMaker' && rigReport.allMorphNames.length > 0
+  );
+  const showExternalFacialRigPanel = Boolean(
+    isExternalActor &&
+      rigReport?.mode !== 'characterMaker' &&
+      (availableBoneNames.length > 0 || Boolean(rigReport?.meshJawActive))
   );
   const directMorphSliders = useMemo(
     () => buildDirectMorphSliders(rigReport?.allMorphNames ?? [], linkSymmetry),
@@ -392,7 +524,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     autoBlink,
     forceDriveJawBone,
     flipJawAxis,
+    jawHingeAxis,
     mouthIntensity,
+    testJawWave,
+    testEyeSweep,
   });
   live.current = {
     words,
@@ -407,7 +542,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     autoBlink,
     forceDriveJawBone,
     flipJawAxis,
+    jawHingeAxis,
     mouthIntensity,
+    testJawWave,
+    testEyeSweep,
   };
 
   const pcmRef = useRef<{ data: Float32Array; rate: number } | null>(null);
@@ -611,9 +749,27 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
               }
             : NEUTRAL_MOUTH;
         }
+      } else if (L.testJawWave) {
+        const nowSec = performance.now() / 1000;
+        const wave = 0.5 + 0.5 * Math.sin(nowSec * 5.2);
+        mouth = {
+          ...NEUTRAL_MOUTH,
+          openAh: wave * 0.95,
+          roundOo: (1 - wave) * 0.2,
+          useDirectMorphs: false,
+        };
+        speaking = true;
       } else if (L.selChipShape) {
         mouth = L.selChipShape;
         speaking = true;
+      }
+      if (L.testEyeSweep) {
+        const nowSec = performance.now() / 1000;
+        f = {
+          ...f,
+          eyeYaw: Math.sin(nowSec * 2.8) * 0.95,
+          eyePitch: Math.sin(nowSec * 1.4) * 0.45,
+        };
       }
       const pitch = -h.lookPitch * 0.35 + Math.sin(t * 7.3) * energy * h.nod * 0.07 + energy * h.nod * 0.04;
       const yaw = h.lookYaw * 0.5 + Math.sin(t * 1.9) * energy * h.turn * 0.12;
@@ -653,6 +809,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
         blinkPulse,
         forceDriveJawBone: L.forceDriveJawBone,
         flipJawAxis: L.flipJawAxis,
+        jawHingeAxis: L.jawHingeAxis,
         mouthIntensity: L.mouthIntensity,
       };
       raf = requestAnimationFrame(tick);
@@ -666,6 +823,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
 
   useEffect(() => {
     const a = audioRef.current;
+    if (playing) {
+      setFaceTestPose((cur) => (cur.active ? DEFAULT_FACE_RIG_TEST_POSE : cur));
+    }
     if (!a) return;
     if (playing) void a.play().catch(() => setPlaying(false));
     else a.pause();
@@ -684,6 +844,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   // Jump to a time and let a short burst of audio play so the user hears where they are
   const scrubTo = (t: number) => {
     previewSourceRef.current = 'timeline';
+    setFaceTestPose((cur) => (cur.active ? DEFAULT_FACE_RIG_TEST_POSE : cur));
     seek(t);
     const a = audioRef.current;
     if (!a || live.current.playing) return;
@@ -931,6 +1092,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
 
   const lastAssignRef = useRef<{ wordId: string; chipId: string; prev: string } | null>(null);
   const pickPhoneme = (id: string) => {
+    setTestJawWave(false);
+    setFaceTestPose((cur) => (cur.active ? DEFAULT_FACE_RIG_TEST_POSE : cur));
     previewSourceRef.current = 'phoneme';
     setActivePhonemeId(id);
     if (selWord && selChip) {
@@ -987,6 +1150,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   };
 
   const setLibShape = (key: keyof MouthShape, v: number) => {
+    setTestJawWave(false);
     previewSourceRef.current = 'phoneme';
     setLibrary((lib) =>
       lib.map((p) =>
@@ -1371,6 +1535,36 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                 : `Strip Animations (${embeddedClipNames.length})`}
             </button>
           )}
+          {asset && (
+            <button
+              type="button"
+              className={`${btn} ${
+                faceSetupOpen
+                  ? '!bg-[#4fb59a] !text-[#0e1d18] !border-[#4fb59a]'
+                  : voiceRigSettings.proceduralFaceRig?.enabled
+                  ? 'border-[#4fb59a]/70 text-[#9be4cb]'
+                  : ''
+              }`}
+              aria-pressed={faceSetupOpen}
+              onClick={() => {
+                setFaceSetupOpen((cur) => {
+                  const next = !cur;
+                  if (next) {
+                    setRigInspectorOpen(false);
+                    setCameraPreset('head');
+                    setCameraResetNonce((n) => n + 1);
+                  } else {
+                    setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
+                  }
+                  return next;
+                });
+              }}
+              title="Place Eye sockets, Upper/Lower Jaw pivots, and Mouth Cavity anchors to skin a procedural facial rig onto this GLB"
+            >
+              <Sparkles className="size-3.5" aria-hidden="true" />
+              {voiceRigSettings.proceduralFaceRig?.enabled ? 'Face Setup ✓' : 'Face Setup'}
+            </button>
+          )}
           <button
             type="button"
             className={`${btn} ${rigInspectorOpen ? '!bg-[#f2b84b] !text-[#0e1d18]' : ''}`}
@@ -1474,6 +1668,15 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             holdBodyStill={holdBodyStill}
             onVoiceRigInspected={(report) => setRigReport(report)}
             onRuntimeReady={(info) => setRuntime({ boneNames: info.boneNames, rigSettings: info.rigSettings })}
+            faceSetupMode={Boolean(faceSetupOpen && asset)}
+            selectedFaceAnchor={selectedFaceAnchor}
+            faceGizmoMode={faceGizmoMode}
+            showFaceGuides={showFaceGuides}
+            faceTestPose={faceSetupOpen && asset ? faceTestPose : null}
+            onSelectFaceAnchor={setSelectedFaceAnchor}
+            onChangeFaceRig={(next) => updateAssetFacialRig({ proceduralFaceRig: next })}
+            onFaceRigStatsChange={setFaceRigStats}
+            autoFitFaceRigRef={autoFitFaceRigRef}
           />
           {/* Rig & Blendshape Inspector Drawer */}
           {rigInspectorOpen && (
@@ -1488,6 +1691,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                   <p className="text-[11px] text-[#f3ead3]/75">
                     {!rigReport
                       ? 'Loading character rig...'
+                      : rigReport.mode === 'proceduralFaceRig'
+                      ? 'Procedural Face Rig (Skinned Upper/Lower Jaw + Eyes & Tongue)'
                       : rigReport.mode === 'characterMaker'
                       ? 'Character Maker Recessed Mouth'
                       : rigReport.mode === 'hybrid'
@@ -1496,6 +1701,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                       ? 'CC5 / ARKit / VRM Blendshapes'
                       : rigReport.mode === 'jawBone'
                       ? 'Jaw Bone Rig (no lip shape keys)'
+                      : rigReport.mode === 'meshJaw'
+                      ? 'Mesh-Jaw Lip-Sync (auto lower-jaw hinge)'
                       : rigReport.mode === 'fallbackFlat'
                       ? 'Legacy Flat Mouth'
                       : 'No facial morphs or jaw bone detected'}
@@ -1553,9 +1760,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                   {rigReport.jawBoneName && rigReport.mode !== 'characterMaker' && (
                     <div className="space-y-1.5 rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
                       <div className="text-[11px] font-black text-[#f2b84b]">
-                        CC5 / External Jaw Controls
+                        Jaw Bone Controls
                         {rigReport.isCCBaseHybrid && (
-                          <span className="ml-1.5 font-normal text-[#4fb59a]">(CC_Base Hybrid Auto-ON)</span>
+                          <span className="ml-1.5 font-normal text-[#4fb59a]">(Hybrid Auto-ON)</span>
                         )}
                       </div>
                       {rigReport.totalMorphTargets > 0 && (
@@ -1573,12 +1780,31 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                           />
                         </label>
                       )}
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                        <span>Jaw hinge axis</span>
+                        <div className="flex items-center gap-1">
+                          {(['auto', 'x', 'y', 'z'] as const).map((ax) => (
+                            <button
+                              key={ax}
+                              type="button"
+                              onClick={() => updateAssetFacialRig({ jawHingeAxis: ax })}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-black uppercase ${
+                                jawHingeAxis === ax
+                                  ? 'bg-[#f2b84b] text-[#0e1d18]'
+                                  : 'bg-[#16302a] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                              }`}
+                            >
+                              {ax}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       <label className="flex items-center justify-between gap-2 text-[11px] font-semibold cursor-pointer">
                         <span>Flip jaw open direction</span>
                         <input
                           type="checkbox"
-                          checked={flipJawAxis}
-                          onChange={(e) => setFlipJawAxis(e.target.checked)}
+                          checked={effectiveJawFlipped}
+                          onChange={() => updateAssetFacialRig({ toggleFlipJaw: true })}
                           className="accent-[#f2b84b]"
                         />
                       </label>
@@ -1586,17 +1812,56 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                   )}
 
                   {rigReport.totalMorphTargets === 0 && rigReport.mode !== 'characterMaker' && (
-                    <div className="rounded-xl bg-[#3a2415] p-2 text-[11px] text-[#ffd79a] border border-[#f2b84b]/40">
-                      No Shape Keys found in this GLB. In Blender&apos;s glTF/GLB export, check <strong>Data &gt; Shape Keys</strong> (and avoid Apply Modifiers) to include CC5/ARKit lip blendshapes.
-                    </div>
+                    rigReport.meshJawActive ? (
+                      <div className="rounded-xl bg-[#113127] p-2 text-[11px] text-[#9be4cb] border border-[#4fb59a]/50">
+                        <strong>Mesh-Jaw Lip-Sync active</strong> ({rigReport.meshJawVertexCount} lower-jaw verts).
+                        {rigReport.jawBoneName && rigReport.jawBoneVertexCount === 0
+                          ? ` ${rigReport.jawBoneName} has 0 mesh weights in this GLB, so the lower jaw mesh is driven automatically.`
+                          : ' Adjust Jaw Height / Depth / Split on the right to fit the mouth.'}
+                      </div>
+                    ) : rigReport.jawBoneName || rigReport.eyeBoneNames.length > 0 ? (
+                      <div className="rounded-xl bg-[#113127] p-2 text-[11px] text-[#9be4cb] border border-[#4fb59a]/50">
+                        <strong>Bone-driven facial rig active</strong> ({[
+                          rigReport.jawBoneName ? `Jaw (${rigReport.jawBoneVertexCount} verts)` : null,
+                          rigReport.eyeBoneNames.length > 0 ? `${rigReport.eyeBoneNames.length} Eye${rigReport.eyeBoneNames.length === 1 ? '' : 's'}` : null,
+                          rigReport.eyelidBoneNames.length > 0 ? 'Eyelids' : null,
+                          rigReport.browBoneNames.length > 0 ? 'Brows' : null,
+                        ].filter(Boolean).join(', ')}).
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-[#3a2415] p-2 text-[11px] text-[#ffd79a] border border-[#f2b84b]/40">
+                        No Shape Keys or auto-named facial bones matched yet. Enable <strong>Mesh-Jaw</strong> or assign bones in the Facial Rig panel on the right.
+                      </div>
+                    )
                   )}
 
                   <div className="rounded-xl bg-[#0e1d18] p-2 space-y-1">
-                    <div className="text-[11px] font-black text-[#f2b84b]">Detected Facial Bones</div>
+                    <div className="text-[11px] font-black text-[#f2b84b]">Detected Facial Bones &amp; Weights</div>
                     <div className="text-[11px] space-y-0.5 text-[#f3ead3]/85">
-                      <div>Head: <span className="font-mono text-[#4fb59a]">{rigReport.headBoneName ?? '—'}</span></div>
-                      <div>Jaw: <span className="font-mono text-[#4fb59a]">{rigReport.jawBoneName ?? '—'}</span></div>
-                      <div>Eyes: <span className="font-mono text-[#4fb59a]">{rigReport.eyeBoneNames.join(', ') || '—'}</span></div>
+                      <div>
+                        Head: <span className="font-mono text-[#4fb59a]">{rigReport.headBoneName ?? '—'}</span>
+                        {rigReport.headBoneName ? ` (${rigReport.boneVertexCounts[rigReport.headBoneName] ?? 0} verts)` : ''}
+                      </div>
+                      <div>
+                        Jaw: <span className="font-mono text-[#4fb59a]">{rigReport.jawBoneName ?? '—'}</span>
+                        {rigReport.jawBoneName ? (
+                          <span className={rigReport.jawBoneVertexCount > 0 ? ' text-[#4fb59a]' : ' text-[#f2b84b]'}>
+                            {` (${rigReport.jawBoneVertexCount} verts)`}
+                          </span>
+                        ) : ''}
+                      </div>
+                      <div>
+                        Eyes:{' '}
+                        <span className="font-mono text-[#4fb59a]">
+                          {rigReport.eyeBoneNames.length > 0
+                            ? rigReport.eyeBoneNames
+                                .map((en) => `${en} (${rigReport.eyeBoneVertexCounts[en] ?? 0}v)`)
+                                .join(', ')
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>Eyelids: <span className="font-mono text-[#4fb59a]">{rigReport.eyelidBoneNames.join(', ') || '—'}</span></div>
+                      <div>Brows: <span className="font-mono text-[#4fb59a]">{rigReport.browBoneNames.join(', ') || '—'}</span></div>
                       <div>Tongue: <span className="font-mono text-[#4fb59a]">{rigReport.tongueBoneNames.join(', ') || '—'}</span></div>
                       <div>Teeth: <span className="font-mono text-[#4fb59a]">{rigReport.teethBoneNames.join(', ') || '—'}</span></div>
                     </div>
@@ -1688,7 +1953,13 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                       isCCBaseHybrid: rigReport.isCCBaseHybrid,
                       headBone: rigReport.headBoneName,
                       jawBone: rigReport.jawBoneName,
+                      jawBoneVertexCount: rigReport.jawBoneVertexCount,
+                      meshJawActive: rigReport.meshJawActive,
+                      meshJawVertexCount: rigReport.meshJawVertexCount,
                       eyeBones: rigReport.eyeBoneNames,
+                      eyeBoneVertexCounts: rigReport.eyeBoneVertexCounts,
+                      eyelidBones: rigReport.eyelidBoneNames,
+                      browBones: rigReport.browBoneNames,
                       tongueBones: rigReport.tongueBoneNames,
                       teethBones: rigReport.teethBoneNames,
                       matchedMouthChannels: rigReport.matchedMouthChannels,
@@ -1697,6 +1968,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                       materials: rigReport.materials,
                       allMorphNames: rigReport.allMorphNames,
                       allBoneNames: rigReport.allBoneNames,
+                      boneVertexCounts: rigReport.boneVertexCounts,
                     },
                     null,
                     2
@@ -1773,7 +2045,54 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
           )}
         </div>
 
-        <aside className={panel} aria-label="Face and head controls">
+        <aside className={panel} aria-label={faceSetupOpen && asset ? 'Procedural face rig setup' : 'Face and head controls'}>
+          {faceSetupOpen && asset ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-black tracking-tight text-[#4fb59a] truncate">Face Setup</h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFaceSetupOpen(false);
+                    setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
+                  }}
+                  className="rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-0.5 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                >
+                  Done
+                </button>
+              </div>
+              <FaceSetupPanel
+                variant="voice"
+                settings={voiceRigSettings.proceduralFaceRig}
+                stats={faceRigStats}
+                selectedAnchor={selectedFaceAnchor}
+                gizmoMode={faceGizmoMode}
+                showGuides={showFaceGuides}
+                testPose={faceTestPose}
+                onSelectAnchor={setSelectedFaceAnchor}
+                onChangeGizmoMode={setFaceGizmoMode}
+                onToggleGuides={() => setShowFaceGuides((v) => !v)}
+                onChangeSettings={(next) => updateAssetFacialRig({ proceduralFaceRig: next })}
+                onAutoFit={() => {
+                  const est = autoFitFaceRigRef.current?.();
+                  if (est) {
+                    updateAssetFacialRig({
+                      proceduralFaceRig: {
+                        ...est,
+                        enabled: true,
+                      },
+                    });
+                  }
+                }}
+                onFrameHead={() => {
+                  setCameraPreset('head');
+                  setCameraResetNonce((n) => n + 1);
+                }}
+                onChangeTestPose={setFaceTestPose}
+              />
+            </div>
+          ) : (
+            <>
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-black tracking-tight truncate">Shape: {activePhoneme?.label}</h3>
             {selShape.useDirectMorphs && (
@@ -1876,6 +2195,307 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             <p role="status" className="text-xs font-bold text-[#f2b84b]">
               {libMsg}
             </p>
+          )}
+
+          {showExternalFacialRigPanel && (
+            <div className="flex flex-col gap-2 rounded-xl bg-[#0e1d18] p-2.5 border border-[#2d584b]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-[#f2b84b]">Facial Rig</span>
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-black ${
+                    rigReport?.proceduralFaceRigActive ||
+                    rigReport?.meshJawActive ||
+                    (rigReport?.jawBoneName && (rigReport?.jawBoneVertexCount ?? 0) > 0)
+                      ? 'bg-[#4fb59a]/20 text-[#4fb59a]'
+                      : 'bg-[#f2b84b]/20 text-[#f2b84b]'
+                  }`}
+                >
+                  {rigReport?.proceduralFaceRigActive
+                    ? 'Procedural Face'
+                    : rigReport?.meshJawActive
+                    ? `Mesh-Jaw (${rigReport.meshJawVertexCount}v)`
+                    : rigReport?.jawBoneName && (rigReport?.jawBoneVertexCount ?? 0) > 0
+                    ? `Jaw Bone (${rigReport.jawBoneVertexCount}v)`
+                    : rigReport?.jawBoneName
+                    ? 'Jaw 0 weights'
+                    : 'Assign Bones'}
+                </span>
+              </div>
+
+              {asset && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFaceSetupOpen(true);
+                    setRigInspectorOpen(false);
+                    setCameraPreset('head');
+                    setCameraResetNonce((n) => n + 1);
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#4fb59a]/20 border border-[#4fb59a]/60 px-2.5 py-1.5 text-[11px] font-black text-[#9be4cb] hover:bg-[#4fb59a]/30"
+                >
+                  <Sparkles className="size-3.5" aria-hidden="true" />
+                  {voiceRigSettings.proceduralFaceRig?.enabled
+                    ? 'Edit Procedural Face Setup'
+                    : 'Build Procedural Face Rig (Eyes, Jaw & Tongue)'}
+                </button>
+              )}
+
+              {/* 1-click Live Test Buttons */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={testJawWave}
+                  onClick={() => {
+                    previewSourceRef.current = 'phoneme';
+                    setTestJawWave((v) => !v);
+                  }}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-black border transition-colors ${
+                    testJawWave
+                      ? 'bg-[#f2b84b] text-[#0e1d18] border-[#f2b84b]'
+                      : 'bg-[#16302a] text-[#f3ead3] border-[#2d584b] hover:border-[#f2b84b]'
+                  }`}
+                >
+                  {testJawWave ? 'Stop Jaw Test' : 'Test Jaw'}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={testEyeSweep}
+                  onClick={() => setTestEyeSweep((v) => !v)}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-black border transition-colors ${
+                    testEyeSweep
+                      ? 'bg-[#4fb59a] text-[#0e1d18] border-[#4fb59a]'
+                      : 'bg-[#16302a] text-[#f3ead3] border-[#2d584b] hover:border-[#4fb59a]'
+                  }`}
+                >
+                  {testEyeSweep ? 'Stop Eye Test' : 'Test Eyes'}
+                </button>
+              </div>
+
+              {rigReport && !hasExternalMorphs && (
+                <>
+                  {rigReport.meshJawActive && (
+                    <p className="rounded-lg bg-[#113127] px-2 py-1.5 text-[10px] leading-snug text-[#9be4cb] border border-[#4fb59a]/35">
+                      {rigReport.jawBoneName && rigReport.jawBoneVertexCount === 0
+                        ? `${rigReport.jawBoneName} has 0 mesh weights in this GLB — Mesh-Jaw is driving the lower jaw automatically.`
+                        : 'No weighted jaw bone found in this GLB — Mesh-Jaw is driving the lower jaw automatically.'}
+                    </p>
+                  )}
+                  {rigReport.eyeBoneNames.length > 0 &&
+                    rigReport.eyeBoneNames.every((en) => (rigReport.eyeBoneVertexCounts[en] ?? 0) === 0) && (
+                      <p className="rounded-lg bg-[#3a2415] px-2 py-1 text-[10px] leading-snug text-[#ffd79a] border border-[#f2b84b]/35">
+                        Eye bones ({rigReport.eyeBoneNames.join(', ')}) have 0 skinned mesh weights in this GLB.
+                      </p>
+                    )}
+                </>
+              )}
+
+              {/* Mesh-Jaw Fallback Toggle & Hinge Alignment Sliders (for unweighted / boneless GLBs) */}
+              {!hasExternalMorphs && (
+                <div className="flex flex-col gap-1.5 rounded-lg bg-[#16302a]/70 p-2 border border-[#2d584b]/70">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                    <span className="text-[#f3ead3]/90">Mesh-Jaw Mode</span>
+                    <div className="flex items-center gap-1">
+                      {(['auto', 'on', 'off'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => updateAssetFacialRig({ meshJawRig: { mode: m } })}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-black uppercase ${
+                            effectiveMeshJaw.mode === m
+                              ? 'bg-[#f2b84b] text-[#0e1d18]'
+                              : 'bg-[#0e1d18] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {(rigReport?.meshJawActive || effectiveMeshJaw.mode === 'on') && (
+                    <>
+                      <label className="block">
+                        <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
+                          <span>Mouth Split Height</span>
+                          <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.splitY * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.12}
+                          max={0.82}
+                          step={0.02}
+                          value={effectiveMeshJaw.splitY}
+                          onChange={(e) =>
+                            updateAssetFacialRig({ meshJawRig: { splitY: Number(e.target.value) } })
+                          }
+                          className="w-full accent-[#f2b84b]"
+                        />
+                      </label>
+                      <label className="block">
+                        <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
+                          <span>Jaw Hinge Depth</span>
+                          <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.pivotZ * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.05}
+                          max={0.88}
+                          step={0.02}
+                          value={effectiveMeshJaw.pivotZ}
+                          onChange={(e) =>
+                            updateAssetFacialRig({ meshJawRig: { pivotZ: Number(e.target.value) } })
+                          }
+                          className="w-full accent-[#f2b84b]"
+                        />
+                      </label>
+                      <label className="block">
+                        <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
+                          <span>Jaw Hinge Height</span>
+                          <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.pivotY * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.08}
+                          max={0.8}
+                          step={0.02}
+                          value={effectiveMeshJaw.pivotY}
+                          onChange={(e) =>
+                            updateAssetFacialRig({ meshJawRig: { pivotY: Number(e.target.value) } })
+                          }
+                          className="w-full accent-[#f2b84b]"
+                        />
+                      </label>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {(
+                [
+                  ['jaw', 'Jaw / Mouth'],
+                  ['leftEye', 'Left Eye'],
+                  ['rightEye', 'Right Eye'],
+                ] as const
+              ).map(([role, label]) => {
+                const currentVal = voiceRigSettings.boneMap[role] ?? '';
+                return (
+                  <label key={role} className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                    <span className="shrink-0 text-[#f3ead3]/85 w-20">{label}</span>
+                    <select
+                      value={currentVal}
+                      onChange={(e) =>
+                        updateAssetFacialRig({ boneRole: { role, boneName: e.target.value } })
+                      }
+                      className="min-w-0 flex-1 rounded-lg bg-[#16302a] border border-[#2d584b] px-2 py-1 text-[11px] font-semibold text-[#f3ead3]"
+                    >
+                      <option value="">Auto / None</option>
+                      {availableBoneNames.map((bn) => {
+                        const vc = rigReport?.boneVertexCounts?.[bn];
+                        return (
+                          <option key={bn} value={bn}>
+                            {vc !== undefined ? `${bn} (${vc}v)` : bn}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+                );
+              })}
+
+              <details className="rounded-lg bg-[#16302a]/70 px-2 py-1.5 border border-[#2d584b]/70">
+                <summary className="cursor-pointer text-[11px] font-bold text-[#f3ead3]/85">
+                  More face bones (Eyelids, Brows, Teeth, Tongue)
+                </summary>
+                <div className="mt-2 flex flex-col gap-1.5">
+                  {(
+                    [
+                      ['leftUpperEyelid', 'L Upper Lid'],
+                      ['rightUpperEyelid', 'R Upper Lid'],
+                      ['leftLowerEyelid', 'L Lower Lid'],
+                      ['rightLowerEyelid', 'R Lower Lid'],
+                      ['leftBrow', 'Left Brow'],
+                      ['rightBrow', 'Right Brow'],
+                      ['upperTeeth', 'Upper Teeth'],
+                      ['lowerTeeth', 'Lower Teeth'],
+                      ['tongue', 'Tongue'],
+                    ] as const
+                  ).map(([role, label]) => {
+                    const currentVal = voiceRigSettings.boneMap[role] ?? '';
+                    return (
+                      <label key={role} className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                        <span className="shrink-0 text-[#f3ead3]/75 w-20">{label}</span>
+                        <select
+                          value={currentVal}
+                          onChange={(e) =>
+                            updateAssetFacialRig({ boneRole: { role, boneName: e.target.value } })
+                          }
+                          className="min-w-0 flex-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-1.5 py-0.5 text-[11px] font-semibold text-[#f3ead3]"
+                        >
+                          <option value="">Auto / None</option>
+                          {availableBoneNames.map((bn) => {
+                            const vc = rigReport?.boneVertexCounts?.[bn];
+                            return (
+                              <option key={bn} value={bn}>
+                                {vc !== undefined ? `${bn} (${vc}v)` : bn}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </label>
+                    );
+                  })}
+                </div>
+              </details>
+
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                <span className="text-[#f3ead3]/85">Jaw hinge axis</span>
+                <div className="flex items-center gap-1">
+                  {(['auto', 'x', 'y', 'z'] as const).map((ax) => (
+                    <button
+                      key={ax}
+                      type="button"
+                      onClick={() => updateAssetFacialRig({ jawHingeAxis: ax })}
+                      className={`rounded px-2 py-0.5 text-[10px] font-black uppercase ${
+                        jawHingeAxis === ax
+                          ? 'bg-[#f2b84b] text-[#0e1d18]'
+                          : 'bg-[#16302a] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                      }`}
+                    >
+                      {ax}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between gap-2 text-[11px] font-bold cursor-pointer">
+                <span className="text-[#f3ead3]/85">Flip jaw direction</span>
+                <input
+                  type="checkbox"
+                  checked={effectiveJawFlipped}
+                  onChange={() => updateAssetFacialRig({ toggleFlipJaw: true })}
+                  className="accent-[#f2b84b]"
+                />
+              </label>
+
+              <label className="block">
+                <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]/85">
+                  <span>Jaw open strength</span>
+                  <span className="tabular-nums text-[#f2b84b]">{Math.round(mouthIntensity * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.15}
+                  max={1.4}
+                  step={0.05}
+                  value={mouthIntensity}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setMouthIntensity(next);
+                    saveCharacterMouthIntensity(next, actor?.id, actor?.label);
+                  }}
+                  className="w-full accent-[#f2b84b]"
+                />
+              </label>
+            </div>
           )}
 
           {hasExternalMorphs && (
@@ -2339,7 +2959,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
               max={s.max}
               lo={s.lo}
               hi={s.hi}
-              value={face[s.key]}
+              value={face[s.key] ?? 0}
               onChange={(v) => setFace((f) => ({ ...f, [s.key]: v }))}
             />
           ))}
@@ -2361,6 +2981,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             <Plus className="size-3.5" aria-hidden="true" />
             Set mood and head here
           </button>
+            </>
+          )}
         </aside>
       </div>
 

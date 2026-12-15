@@ -47,14 +47,22 @@ import type {
   CustomMotionPreset,
   CustomPoseKeyframe,
   CustomRigSettings,
+  FaceAnchorId,
+  FaceRigTestPose,
+  ProceduralFaceRigSettings,
   RigAnimationMode,
   RigBoneRole,
   RigSwingAxis,
 } from '../../types/maker';
+import {
+  DEFAULT_FACE_RIG_TEST_POSE,
+  type ProceduralFaceRigStats,
+} from '../../three/facialRig/proceduralFaceRig';
 import { formatBytes } from '../../utils/vaults/assetVault';
 import { uid } from '../../utils/terrain';
 import { FieldLabel } from '../ui/MakerUI';
 import { MotionEditorPanel } from '../motion/MotionEditorPanel';
+import { FaceSetupPanel } from '../motion/FaceSetupPanel';
 import { RigPreviewStage, type StageCameraPreset } from '../motion/RigPreviewStage';
 
 const CLIP_SLOTS: { slot: CustomClipSlot; label: string; short: string }[] = [
@@ -88,7 +96,7 @@ const SWING_AXIS_OPTIONS: { value: RigSwingAxis; label: string }[] = [
   { value: '-y', label: 'Bone Local -Y' },
 ];
 
-type InspectorTab = 'animation' | 'motion' | 'rig' | 'assign';
+type InspectorTab = 'animation' | 'motion' | 'rig' | 'face' | 'assign';
 type CameraPreset = StageCameraPreset;
 
 function createBlankMotionDraft(slot: CustomClipSlot): CustomMotionPreset {
@@ -171,6 +179,14 @@ export const AssetVaultModal: React.FC<{
     ) => { bones: Record<string, BonePoseAngles>; hipsOffsetY: number } | null) | null
   >(null);
 
+  // Procedural Face Rig ("Face Setup") state
+  const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId>('eyeL');
+  const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'scale'>('translate');
+  const [showFaceGuides, setShowFaceGuides] = useState<boolean>(true);
+  const [faceTestPose, setFaceTestPose] = useState<FaceRigTestPose>(DEFAULT_FACE_RIG_TEST_POSE);
+  const [faceRigStats, setFaceRigStats] = useState<ProceduralFaceRigStats | null>(null);
+  const autoFitFaceRigRef = useRef<(() => ProceduralFaceRigSettings | null) | null>(null);
+
   const filteredAssets = useMemo(() => {
     if (filterCat === 'all') return store.customAssets;
     return store.customAssets.filter((a) => a.category === filterCat);
@@ -204,6 +220,8 @@ export const AssetVaultModal: React.FC<{
     setMotionPlaying(false);
     setMotionPlayhead(0);
     setIsDirtyPose(false);
+    setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
+    setFaceRigStats(null);
     const existing = selectedAsset.customAnimations?.[0];
     if (existing) {
       const cloned: CustomMotionPreset = JSON.parse(JSON.stringify(existing));
@@ -681,7 +699,10 @@ export const AssetVaultModal: React.FC<{
     const nextRig: CustomRigSettings = {
       ...effectiveRig,
       ...patch,
+      facialAutoMapVersion: patch.facialAutoMapVersion ?? effectiveRig.facialAutoMapVersion ?? 1,
       boneMap: patch.boneMap ? { ...patch.boneMap } : { ...effectiveRig.boneMap },
+      proceduralFaceRig:
+        'proceduralFaceRig' in patch ? patch.proceduralFaceRig : effectiveRig.proceduralFaceRig,
       invertedRoles:
         'invertedRoles' in patch
           ? patch.invertedRoles
@@ -798,43 +819,39 @@ export const AssetVaultModal: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2.5 sm:p-5"
-      onClick={onClose}
+      className="fixed inset-0 z-50 w-screen h-[100dvh] flex flex-col bg-slate-50 dark:bg-[#12151E] text-slate-900 dark:text-[#F3F5FA] overflow-hidden"
     >
-      <div
-        className="w-full max-w-6xl max-h-[92dvh] flex flex-col bg-slate-50 dark:bg-[#12151E] text-slate-900 dark:text-[#F3F5FA] rounded-3xl shadow-2xl border border-slate-200/80 dark:border-white/[0.1] overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-5 sm:px-6 py-3.5 bg-white dark:bg-[#171A23] border-b border-slate-200/80 dark:border-white/[0.08]">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#7C5CFF]/15 text-[#7C5CFF] flex items-center justify-center">
-              <Box size={19} />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-black tracking-tight leading-tight">
-                3D Asset Vault &amp; Rig Maker
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-[#949BB0]">
-                Import GLB / GLTF models, inspect skeletons, test limb animations, and fine-tune rigging.
-              </p>
-            </div>
+      {/* Header */}
+      <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2.5 bg-white dark:bg-[#171A23] border-b border-slate-200/80 dark:border-white/[0.08]">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-xl bg-[#7C5CFF]/15 text-[#7C5CFF] flex items-center justify-center">
+            <Box size={18} />
           </div>
+          <div>
+            <h2 className="text-sm sm:text-base font-black tracking-tight leading-tight">
+              3D Asset Vault &amp; Rig Maker
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-[#949BB0]">
+              Import GLB / GLTF models, inspect skeletons, set up procedural faces, and fine-tune rigging.
+            </p>
+          </div>
+        </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Asset Vault"
-            className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-[#1F2430] flex items-center justify-center text-slate-500 dark:text-[#949BB0] hover:text-slate-900 dark:hover:text-white transition-colors"
-          >
-            <X size={16} />
-          </button>
-        </header>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close Asset Vault"
+          className="px-3 h-8 rounded-xl bg-slate-100 dark:bg-[#1F2430] inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-[#A5AEC4] hover:text-slate-900 dark:hover:text-white transition-colors"
+        >
+          <X size={15} />
+          <span>Close</span>
+        </button>
+      </header>
 
-        {/* Body */}
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden maker-scroll">
-          {/* Left Column: Upload + Library */}
-          <div className="w-full lg:w-[340px] xl:w-[360px] shrink-0 lg:h-full lg:overflow-y-auto maker-scroll p-4 sm:p-5 space-y-4 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-white/[0.08]">
+      {/* Body: Full-height 3-column workspace on desktop */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden maker-scroll">
+        {/* Left Column: Upload + Library */}
+        <div className="w-full lg:w-[270px] xl:w-[290px] shrink-0 lg:h-full lg:overflow-y-auto maker-scroll p-3.5 sm:p-4 pb-8 space-y-3.5 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-white/[0.08]">
             {/* Upload zone */}
             <div
               onDragOver={(e) => {
@@ -1029,10 +1046,11 @@ export const AssetVaultModal: React.FC<{
             )}
           </div>
 
-          {/* Right Main Stage: Visual Rig Tester + Tabbed Inspector */}
-          <div className="flex-1 min-w-0 lg:h-full lg:overflow-y-auto maker-scroll bg-white dark:bg-[#171A23] p-4 sm:p-5 space-y-4">
+          {/* Main Workspace: Center 3D Stage + Right Tabbed Inspector */}
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col xl:flex-row lg:h-full overflow-y-auto xl:overflow-hidden maker-scroll bg-white dark:bg-[#171A23]">
             {selectedAsset && effectiveRig ? (
               <>
+                <div className="flex-1 min-w-0 flex flex-col xl:h-full xl:overflow-y-auto maker-scroll p-4 pb-8 space-y-3">
                 {/* Top Identity Row */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -1136,12 +1154,12 @@ export const AssetVaultModal: React.FC<{
                   rigSettings={effectiveRig}
                   boneNames={boneNames}
                   previewSlot={previewSlot}
-                  paused={isMotionMode ? false : paused}
+                  paused={isMotionMode || inspectorTab === 'face' ? false : paused}
                   showSkeleton={showSkeleton}
                   xrayMesh={xrayMesh}
                   cameraPreset={cameraPreset}
                   cameraResetNonce={cameraResetNonce}
-                  testOverride={effectiveTestOverride}
+                  testOverride={inspectorTab === 'face' ? null : effectiveTestOverride}
                   highlightBoneName={highlightBoneName}
                   poseMode={isMotionMode}
                   allowJointPick={inspectorTab === 'rig' && boneNames.length > 0}
@@ -1154,6 +1172,16 @@ export const AssetVaultModal: React.FC<{
                   captureLivePoseRef={captureLivePoseRef}
                   onDriverChange={setActiveDriverLabel}
                   onTestStatusChange={setLiveTestStatus}
+                  faceSetupMode={inspectorTab === 'face'}
+                  selectedFaceAnchor={selectedFaceAnchor}
+                  faceGizmoMode={faceGizmoMode}
+                  showFaceGuides={showFaceGuides}
+                  faceTestPose={inspectorTab === 'face' ? faceTestPose : null}
+                  onSelectFaceAnchor={setSelectedFaceAnchor}
+                  onChangeFaceRig={(next) => updateRig({ proceduralFaceRig: next })}
+                  onFaceRigStatsChange={setFaceRigStats}
+                  autoFitFaceRigRef={autoFitFaceRigRef}
+                  containerClassName="w-full h-72 sm:h-80 xl:flex-1 xl:min-h-[380px] rounded-2xl border border-slate-200 dark:border-white/[0.1]"
                 />
 
                 {/* Stage Controls Row: Camera, Bone View, Play/Pause */}
@@ -1208,6 +1236,7 @@ export const AssetVaultModal: React.FC<{
                   <div className="flex items-center gap-1">
                     {(
                       [
+                        ['head', 'Head'],
                         ['front', 'Front'],
                         ['side', 'Side'],
                         ['back', 'Back'],
@@ -1226,8 +1255,8 @@ export const AssetVaultModal: React.FC<{
                   </div>
                 </div>
 
-                {/* Action Test Strip (hidden while inside Motion Editor so timeline sits cleanly under viewport) */}
-                {!isMotionMode && (
+                {/* Action Test Strip (hidden while inside Motion Editor or Face Setup) */}
+                {!isMotionMode && inspectorTab !== 'face' && (
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#949BB0]">
                       <span className="font-semibold text-slate-700 dark:text-[#D7DDF0]">
@@ -1392,7 +1421,10 @@ export const AssetVaultModal: React.FC<{
                     </button>
                   </div>
                 ) : null}
+                </div>
 
+                {/* Right Column: Full-Height Scrollable Inspector & Tools */}
+                <div className="w-full xl:w-[460px] 2xl:w-[520px] shrink-0 xl:h-full xl:overflow-y-auto maker-scroll p-4 pb-12 space-y-4 border-t xl:border-t-0 xl:border-l border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#141722]">
                 {/* Inspector Section Tabs */}
                 <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#12151E] border border-slate-200/80 dark:border-white/[0.08]">
                   {(
@@ -1406,6 +1438,11 @@ export const AssetVaultModal: React.FC<{
                         KeyRound,
                       ],
                       ['rig', `Rig & Bones (${boneNames.length})`, Bone],
+                      [
+                        'face',
+                        effectiveRig.proceduralFaceRig?.enabled ? 'Face Setup ✓' : 'Face Setup',
+                        Sparkles,
+                      ],
                       ['assign', 'Scale & Assign', Sliders],
                     ] as const
                   ).map(([tabId, label, Icon]) => {
@@ -1418,6 +1455,13 @@ export const AssetVaultModal: React.FC<{
                           setInspectorTab(tabId);
                           if (tabId !== 'motion') {
                             setMotionPlaying(false);
+                          }
+                          if (tabId === 'face') {
+                            setTestOverride(null);
+                            setPaused(false);
+                            triggerCamera('head');
+                          } else {
+                            setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
                           }
                         }}
                         className={`flex-1 px-2.5 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
@@ -1432,6 +1476,36 @@ export const AssetVaultModal: React.FC<{
                     );
                   })}
                 </div>
+
+                {/* TAB 1C: PROCEDURAL FACE RIG & ATTACHMENT SETUP */}
+                {inspectorTab === 'face' && (
+                  <FaceSetupPanel
+                    variant="vault"
+                    settings={effectiveRig.proceduralFaceRig}
+                    stats={faceRigStats}
+                    selectedAnchor={selectedFaceAnchor}
+                    gizmoMode={faceGizmoMode}
+                    showGuides={showFaceGuides}
+                    testPose={faceTestPose}
+                    onSelectAnchor={setSelectedFaceAnchor}
+                    onChangeGizmoMode={setFaceGizmoMode}
+                    onToggleGuides={() => setShowFaceGuides((v) => !v)}
+                    onChangeSettings={(next) => updateRig({ proceduralFaceRig: next })}
+                    onAutoFit={() => {
+                      const est = autoFitFaceRigRef.current?.();
+                      if (est) {
+                        updateRig({
+                          proceduralFaceRig: {
+                            ...est,
+                            enabled: true,
+                          },
+                        });
+                      }
+                    }}
+                    onFrameHead={() => triggerCamera('head')}
+                    onChangeTestPose={setFaceTestPose}
+                  />
+                )}
 
                 {/* TAB 1B: CUSTOM MOTION & KEYFRAME EDITOR */}
                 {inspectorTab === 'motion' && (
@@ -2047,6 +2121,7 @@ export const AssetVaultModal: React.FC<{
                         {(
                           [
                             ['core', 'Head & Torso'],
+                            ['face', 'Face & Lip-Sync'],
                             ['arms', 'Arms'],
                             ['legs', 'Legs'],
                           ] as const
@@ -2403,9 +2478,10 @@ export const AssetVaultModal: React.FC<{
                     )}
                   </div>
                 )}
+                </div>
               </>
             ) : (
-              <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 py-12 space-y-2">
+              <div className="flex-1 h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 py-12 space-y-2">
                 <div className="w-12 h-12 rounded-2xl bg-[#7C5CFF]/15 text-[#7C5CFF] flex items-center justify-center">
                   <Bone size={22} />
                 </div>
@@ -2418,7 +2494,6 @@ export const AssetVaultModal: React.FC<{
             )}
           </div>
         </div>
-      </div>
     </div>
   );
 };

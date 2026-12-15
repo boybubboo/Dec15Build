@@ -77,6 +77,16 @@ export interface CharacterMuzzleConfig {
   splitCleft: number;
   /** Lower chin cushion scale cradling lower mouth/lip (0.5..1.6, default 1.0) */
   chinSize?: number;
+  /** Nose-tip color patch depth back along the snout (0.15..3.0, default 1.0) */
+  patchDepth?: number;
+  /** Nose-tip color patch vertical height over nose dome, lip & chin (0.2..3.0, default 1.0) */
+  patchHeight?: number;
+  /** Nose-tip color patch high/low placement offset in meters (-0.12..0.12, default 0) */
+  patchOffsetY?: number;
+  /** Nose-tip color patch front/back placement offset in meters (-0.14..0.10, default 0) */
+  patchOffsetZ?: number;
+  /** Nose-tip color patch side-view border tilt angle in degrees (-45..45, default 0) */
+  patchTiltDeg?: number;
   /** 5 segments from head root -> upper bridge -> mid -> pre-tip -> nose/lip tip */
   segments: [
     CharacterMuzzleSegment,

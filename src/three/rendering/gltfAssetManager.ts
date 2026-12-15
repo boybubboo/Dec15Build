@@ -23,10 +23,12 @@ import type {
   ObjectMakerDoc,
   ObjectMechanism,
   ObjectAttachBodyPart,
+  RigBoneRole,
   StylizedCanopyConfig,
   VertexPaintStroke,
   VisualStyleId,
 } from '../../types/maker';
+import { cloneProceduralFaceRigSettings } from '../facialRig/proceduralFaceRig';
 import { getAssetBlob, saveAssetRecord } from '../../utils/vaults/assetVault';
 import { uid } from '../../utils/terrain';
 import { getTerrainTextureAtlas } from './proceduralTextures';
@@ -1004,6 +1006,21 @@ export function getCachedAssetSync(assetId?: string): CachedGLTF | null {
   return parsedCache.get(assetId) ?? null;
 }
 
+const FACIAL_BONE_ROLES: RigBoneRole[] = [
+  'jaw',
+  'leftEye',
+  'rightEye',
+  'leftUpperEyelid',
+  'rightUpperEyelid',
+  'leftLowerEyelid',
+  'rightLowerEyelid',
+  'leftBrow',
+  'rightBrow',
+  'upperTeeth',
+  'lowerTeeth',
+  'tongue',
+];
+
 export function resolveRigSettings(
   cached: CachedGLTF,
   meta?: CustomAssetMeta
@@ -1040,18 +1057,32 @@ export function resolveRigSettings(
     !saved.armRelaxAutoVersion &&
     saved.armRelaxAngle === 0 &&
     defaults.armRelaxAngle >= 15;
+  const resolvedBoneMap: Partial<Record<RigBoneRole, string>> =
+    saved.boneMap && Object.keys(saved.boneMap).length > 0
+      ? { ...saved.boneMap }
+      : { ...defaults.boneMap };
+  // One-time auto-backfill of newly supported facial roles (jaw, eyes, eyelids, brows, teeth, tongue)
+  // for previously imported GLBs without overwriting any user-edited role assignments.
+  if (!saved.facialAutoMapVersion && saved.boneMap && Object.keys(saved.boneMap).length > 0) {
+    for (const role of FACIAL_BONE_ROLES) {
+      if (!resolvedBoneMap[role] && defaults.boneMap[role]) {
+        resolvedBoneMap[role] = defaults.boneMap[role];
+      }
+    }
+  }
   return {
     mode: saved.mode ?? defaults.mode,
-    boneMap:
-      saved.boneMap && Object.keys(saved.boneMap).length > 0
-        ? { ...saved.boneMap }
-        : { ...defaults.boneMap },
+    boneMap: resolvedBoneMap,
     invertedRoles: saved.invertedRoles ? { ...saved.invertedRoles } : undefined,
     limbSwingAxis: saved.limbSwingAxis ?? defaults.limbSwingAxis,
+    jawHingeAxis: saved.jawHingeAxis ?? defaults.jawHingeAxis,
+    meshJawRig: saved.meshJawRig ? { ...saved.meshJawRig } : defaults.meshJawRig ? { ...defaults.meshJawRig } : undefined,
+    proceduralFaceRig: cloneProceduralFaceRigSettings(saved.proceduralFaceRig ?? defaults.proceduralFaceRig),
     armRelaxAngle: upgradeLegacyArmRelax
       ? defaults.armRelaxAngle
       : (saved.armRelaxAngle ?? defaults.armRelaxAngle),
     armRelaxAutoVersion: saved.armRelaxAutoVersion ?? defaults.armRelaxAutoVersion ?? 2,
+    facialAutoMapVersion: saved.facialAutoMapVersion ?? defaults.facialAutoMapVersion ?? 1,
     armSpreadAngle: saved.armSpreadAngle ?? defaults.armSpreadAngle,
     idleArmSpreadAngle: saved.idleArmSpreadAngle ?? defaults.idleArmSpreadAngle,
     mirrorArmRelax: saved.mirrorArmRelax ?? defaults.mirrorArmRelax,
@@ -1604,6 +1635,8 @@ function instantiateFromCached(
         ...next,
         boneMap: { ...next.boneMap },
         invertedRoles: next.invertedRoles ? { ...next.invertedRoles } : undefined,
+        meshJawRig: next.meshJawRig ? { ...next.meshJawRig } : undefined,
+        proceduralFaceRig: cloneProceduralFaceRigSettings(next.proceduralFaceRig),
         slotTuning: next.slotTuning ? { ...next.slotTuning } : undefined,
       };
       if (facingChanged) {

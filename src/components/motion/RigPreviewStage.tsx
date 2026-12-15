@@ -35,13 +35,17 @@ import type {
   CustomAssetMeta,
   CustomClipSlot,
   CustomRigSettings,
+  FaceAnchorId,
+  FaceRigTestPose,
   GameLevel,
   GameProject,
   LogicChainStep,
   MotionActorTarget,
   MotionRigArchetype,
+  ProceduralFaceRigSettings,
   VisualStyleId,
 } from '../../types/maker';
+import type { ProceduralFaceRigStats } from '../../three/facialRig/proceduralFaceRig';
 import {
   applyContextPropsToHeroRig,
   describeTargetKey,
@@ -69,6 +73,7 @@ import { buildQuickJointList } from './MotionEditorPanel';
 import type { VoiceOverrideFrame } from '../../three/animation/voiceDirector';
 import {
   inspectCharacterVoiceRig,
+  isJawBoneName,
   type VoiceRigInspectionReport,
 } from '../../three/characterMaker/mouthAnimator';
 
@@ -342,6 +347,16 @@ export interface RigPreviewStageProps {
   /** Holds body in calm rest pose while animating Voice mouth, blinking, eyebrows, and head. */
   holdBodyStill?: boolean;
   onVoiceRigInspected?: (report: VoiceRigInspectionReport | null) => void;
+  /** Interactive Face Setup mode: shows draggable/scalable 3D head-parented anchor gizmos */
+  faceSetupMode?: boolean;
+  selectedFaceAnchor?: FaceAnchorId | null;
+  faceGizmoMode?: 'translate' | 'scale';
+  showFaceGuides?: boolean;
+  faceTestPose?: FaceRigTestPose | null;
+  onSelectFaceAnchor?: (id: FaceAnchorId) => void;
+  onChangeFaceRig?: (next: ProceduralFaceRigSettings) => void;
+  onFaceRigStatsChange?: (stats: ProceduralFaceRigStats | null) => void;
+  autoFitFaceRigRef?: React.MutableRefObject<(() => ProceduralFaceRigSettings | null) | null>;
   onRuntimeReady?: (info: {
     boneNames: string[];
     rigSettings: CustomRigSettings;
@@ -399,6 +414,15 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   suppressEmbeddedClips = false,
   holdBodyStill = false,
   onVoiceRigInspected,
+  faceSetupMode = false,
+  selectedFaceAnchor = null,
+  faceGizmoMode = 'translate',
+  showFaceGuides = true,
+  faceTestPose = null,
+  onSelectFaceAnchor,
+  onChangeFaceRig,
+  onFaceRigStatsChange,
+  autoFitFaceRigRef,
   onRuntimeReady,
   onDriverChange,
   onTestStatusChange,
@@ -440,6 +464,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     suppressEmbeddedClips,
     holdBodyStill,
     onVoiceRigInspected,
+    faceSetupMode,
+    selectedFaceAnchor,
+    faceGizmoMode,
+    showFaceGuides,
+    faceTestPose,
+    onSelectFaceAnchor,
+    onChangeFaceRig,
+    onFaceRigStatsChange,
     onRuntimeReady,
     onDriverChange,
     onTestStatusChange,
@@ -480,10 +512,30 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     suppressEmbeddedClips,
     holdBodyStill,
     onVoiceRigInspected,
+    faceSetupMode,
+    selectedFaceAnchor,
+    faceGizmoMode,
+    showFaceGuides,
+    faceTestPose,
+    onSelectFaceAnchor,
+    onChangeFaceRig,
+    onFaceRigStatsChange,
     onRuntimeReady,
     onDriverChange,
     onTestStatusChange,
   };
+
+  useEffect(() => {
+    if (!autoFitFaceRigRef) return;
+    autoFitFaceRigRef.current = () => {
+      const inst = stageRef.current?.instance;
+      if (!inst?.proceduralRig) return null;
+      return inst.proceduralRig.estimateProceduralFaceRigDefaults();
+    };
+    return () => {
+      autoFitFaceRigRef.current = null;
+    };
+  }, [autoFitFaceRigRef]);
 
   // Expose live pose capture function so "Grab Live Pose" & "Snap 0% to Idle" capture crisp canonical poses
   useEffect(() => {
@@ -934,12 +986,18 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     let gizmoDragMoved = false;
     let lastHoverTime = 0;
     let hoveredBone: string | null = null;
+    let pendingFaceDragSettings: ProceduralFaceRigSettings | null = null;
 
     const onGizmoDraggingChanged = (e: { value: unknown }) => {
       const dragging = Boolean(e.value);
       refs.gizmoDragging = dragging;
       if (!dragging) {
         refs.lastGizmoDragEndMs = performance.now();
+        if (pendingFaceDragSettings) {
+          const committed = pendingFaceDragSettings;
+          pendingFaceDragSettings = null;
+          stateRef.current.onChangeFaceRig?.(committed);
+        }
       }
       refs.controls.enabled = !dragging && !stateRef.current.lockCameraOrbit;
     };
@@ -947,6 +1005,16 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const onGizmoObjectChange = () => {
       if (!refs.gizmoDragging || !gizmoDragMoved) return;
       const cur = stateRef.current;
+      // Face Setup Mode: drag/scale procedural face anchor gizmos live (commit full re-skin on drag end)
+      if (cur.faceSetupMode && cur.selectedFaceAnchor && refs.instance?.proceduralRig) {
+        const pfr = refs.instance.proceduralRig.getProceduralFaceRig();
+        const symmetryX = cur.rigSettings.proceduralFaceRig?.symmetryX !== false;
+        const nextFace = pfr.readSettingsFromGizmoDrag(cur.selectedFaceAnchor, symmetryX);
+        if (nextFace) {
+          pendingFaceDragSettings = nextFace;
+        }
+        return;
+      }
       // Prop Placement Mode: transform the held prop's grip pivot directly
       if (cur.propEditMode && !cur.motionPlaying) {
         const pivot = refs.studioRuntime?.activePropPivot;
@@ -1093,13 +1161,31 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       downJointBone = null;
       gizmoDragMoved = false;
 
-      const canPickJoint = cur.poseMode || cur.allowJointPick;
-      if (!canPickJoint || cur.motionPlaying || !inst?.proceduralRig) return;
-      if (ev.pointerType !== 'touch' && downButton !== 0 && ev.button !== 0) return;
-
       const maxTapMove = ev.pointerType === 'touch' ? 16 : 6;
       const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
       if (moved > maxTapMove || didDragGizmo) return;
+
+      // Face Setup Mode: pick any of the 5 head-parented anchor gizmo spheres directly
+      if (cur.faceSetupMode && inst?.proceduralRig) {
+        setNdcFromEvent(ev);
+        _raycaster.setFromCamera(_ndc, camera);
+        const pickables = inst.proceduralRig.getProceduralFaceRig().getPickableGizmoMeshes();
+        if (pickables.length > 0) {
+          const hits = _raycaster.intersectObjects(pickables, false);
+          if (hits.length > 0) {
+            const anchorId = hits[0].object.userData.faceAnchorId as FaceAnchorId | undefined;
+            if (anchorId) {
+              cur.onSelectFaceAnchor?.(anchorId);
+              return;
+            }
+          }
+        }
+        return;
+      }
+
+      const canPickJoint = cur.poseMode || cur.allowJointPick;
+      if (!canPickJoint || cur.motionPlaying || !inst?.proceduralRig) return;
+      if (ev.pointerType !== 'touch' && downButton !== 0 && ev.button !== 0) return;
 
       setNdcFromEvent(ev);
       _raycaster.setFromCamera(_ndc, camera);
@@ -1259,12 +1345,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
 
       try {
         if (inst) {
+          inst.proceduralRig?.setFaceCameraWorldPosition(camera.position);
+          inst.proceduralRig?.setFaceTestPose(cur.faceTestPose ?? null);
           inst.proceduralRig?.setVoiceOverride(cur.voiceFrameRef?.current ?? null);
           if (cur.suppressEmbeddedClips && inst.mixer) {
             inst.mixer.stopAllAction();
           }
           if (!cur.paused) {
-            if (cur.holdBodyStill && inst.proceduralRig) {
+            if ((cur.holdBodyStill || cur.faceSetupMode) && inst.proceduralRig) {
               inst.proceduralRig.updateVoiceOnly(dt);
             } else {
               inst.update(dt, 1);
@@ -1276,6 +1364,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             cur.testOverride?.kind === 'logicChainPreview'
           ) {
             inst.update(0, 1);
+          } else if (cur.faceSetupMode && inst.proceduralRig) {
+            inst.proceduralRig.updateVoiceOnly(dt);
           }
 
           if (refs.drinkCupGroup) {
@@ -1334,6 +1424,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           }
 
           const showHandles =
+            !cur.faceSetupMode &&
             !cur.propEditMode &&
             (cur.poseMode || cur.allowJointPick) &&
             !cur.motionPlaying &&
@@ -1377,8 +1468,17 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             });
           }
 
+          // Update Face Setup visual anchor guides visibility
+          if (inst.proceduralRig) {
+            const pfr = inst.proceduralRig.getProceduralFaceRig();
+            pfr.setGuidesVisible(
+              Boolean(cur.faceSetupMode && cur.showFaceGuides && pfr.isEnabled()),
+              cur.selectedFaceAnchor ?? null
+            );
+          }
+
           const targetNode =
-            !cur.propEditMode && cur.highlightBoneName
+            !cur.faceSetupMode && !cur.propEditMode && cur.highlightBoneName
               ? inst.proceduralRig?.getBoneNode(cur.highlightBoneName)
               : null;
           if (targetNode && (cur.poseMode || cur.allowJointPick) && !cur.motionPlaying) {
@@ -1391,10 +1491,16 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             refs.jointMarker.visible = false;
           }
 
+          const faceGizmoObj =
+            cur.faceSetupMode && cur.selectedFaceAnchor && inst.proceduralRig
+              ? inst.proceduralRig.getProceduralFaceRig().getGizmoObject(cur.selectedFaceAnchor)
+              : null;
+          const enableFaceGizmo = Boolean(cur.faceSetupMode && faceGizmoObj && cur.showFaceGuides);
           const propPivot = refs.studioRuntime?.activePropPivot ?? null;
-          const enablePropGizmo = Boolean(cur.propEditMode && !cur.motionPlaying && propPivot);
+          const enablePropGizmo = Boolean(!enableFaceGizmo && cur.propEditMode && !cur.motionPlaying && propPivot);
           const enableBoneGizmo = Boolean(
-            !cur.propEditMode &&
+            !enableFaceGizmo &&
+              !cur.propEditMode &&
               cur.poseMode &&
               !cur.motionPlaying &&
               cur.showGizmo &&
@@ -1402,7 +1508,21 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               inst.proceduralRig
           );
 
-          if (enablePropGizmo && propPivot) {
+          if (enableFaceGizmo && faceGizmoObj) {
+            const desiredMode = cur.faceGizmoMode ?? 'translate';
+            if (refs.transformControls.mode !== desiredMode) {
+              refs.transformControls.setMode(desiredMode);
+            }
+            if (refs.transformControls.space !== 'local') {
+              refs.transformControls.setSpace('local');
+            }
+            if (refs.detachedGizmoHandles.length > 0) {
+              applyAxisFilterToGizmo(refs.transformControls, 'all', refs.detachedGizmoHandles);
+            }
+            if (refs.transformControls.object !== faceGizmoObj) {
+              refs.transformControls.attach(faceGizmoObj);
+            }
+          } else if (enablePropGizmo && propPivot) {
             const desiredMode = cur.propGizmoMode ?? 'translate';
             if (refs.transformControls.mode !== desiredMode) {
               refs.transformControls.setMode(desiredMode);
@@ -1784,7 +1904,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       if (inst) {
         inst.group.updateWorldMatrix(true, true);
         let focusObj: THREE.Object3D | null = null;
-        let jawBoneObj: THREE.Object3D | null = null;
+        let jawBoneObj: THREE.Object3D | null = inst.proceduralRig?.getRoleBoneNode('jaw') ?? null;
         let fallbackHeadBone: THREE.Object3D | null = null;
         inst.group.traverse((obj) => {
           if (obj.name === 'Mouth3DCavityContents') {
@@ -1794,7 +1914,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           }
           if ((obj as THREE.Bone).isBone) {
             const low = obj.name.toLowerCase();
-            if (!jawBoneObj && (low === 'jaw' || low.includes('jawroot') || low.includes('jaw_root') || low.endsWith('_jaw'))) {
+            if (!jawBoneObj && isJawBoneName(obj.name)) {
               jawBoneObj = obj;
             }
             if (!fallbackHeadBone && low.includes('head') && !low.includes('end') && !low.includes('top') && !low.includes('nub')) {
@@ -2068,7 +2188,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         }
         refs.modelContainer.position.y =
           ctx?.interactedObjectId === 'ridingHorse' ? 0.79 * charScale : 0;
-        cur.onVoiceRigInspected?.(inspectCharacterVoiceRig(inst.modelRoot));
+        const mountBoneMap =
+          Object.keys(inst.rigSettings.boneMap).length > 0
+            ? inst.rigSettings.boneMap
+            : cur.rigSettings.boneMap;
+        cur.onVoiceRigInspected?.(inspectCharacterVoiceRig(inst.modelRoot, mountBoneMap));
+        cur.onFaceRigStatsChange?.(inst.proceduralRig?.getProceduralFaceRig().getStats() ?? null);
         cur.onRuntimeReady?.({
           boneNames: loadedBones,
           rigSettings: {
@@ -2089,7 +2214,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           ),
         });
       } else {
-        cur.onVoiceRigInspected?.(inspectCharacterVoiceRig(inst.modelRoot));
+        const mountBoneMap =
+          Object.keys(inst.rigSettings.boneMap).length > 0
+            ? inst.rigSettings.boneMap
+            : cur.rigSettings.boneMap;
+        cur.onVoiceRigInspected?.(inspectCharacterVoiceRig(inst.modelRoot, mountBoneMap));
+        cur.onFaceRigStatsChange?.(inst.proceduralRig?.getProceduralFaceRig().getStats() ?? null);
       }
     };
 
@@ -2209,9 +2339,31 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         typeof radius === 'number' && Number.isFinite(radius)
           ? THREE.MathUtils.clamp(radius * 0.85, 1.0, 2.4)
           : 1.0;
-      const sig = `${loadedBones.join(',')}|${JSON.stringify(handleRig.boneMap)}|${handleScale.toFixed(2)}`;
+      const sig = `${loadedBones.join(',')}|${JSON.stringify(handleRig.boneMap)}|${JSON.stringify(handleRig.meshJawRig ?? null)}|${JSON.stringify(handleRig.proceduralFaceRig ?? null)}|${handleScale.toFixed(2)}`;
       if (sig !== refs.jointHandleSignature) {
         rebuildJointHandles(refs, loadedBones, handleRig, radius);
+        // Rebuild SkeletonHelper so newly injected Upper_Jaw / Lower_Jaw bones display cleanly
+        if (refs.skeletonHelper) {
+          const wasVis = refs.skeletonHelper.visible;
+          refs.scene.remove(refs.skeletonHelper);
+          refs.skeletonHelper.dispose();
+          const freshHelper = new THREE.SkeletonHelper(refs.instance.modelRoot);
+          const helperMat = freshHelper.material as THREE.LineBasicMaterial;
+          helperMat.color.set('#22D3EE');
+          helperMat.depthTest = false;
+          helperMat.transparent = true;
+          helperMat.opacity = 0.9;
+          freshHelper.renderOrder = 998;
+          freshHelper.visible = wasVis;
+          refs.skeletonHelper = freshHelper;
+          refs.scene.add(freshHelper);
+        }
+        stateRef.current.onVoiceRigInspected?.(
+          inspectCharacterVoiceRig(refs.instance.modelRoot, handleRig.boneMap)
+        );
+        stateRef.current.onFaceRigStatsChange?.(
+          refs.instance.proceduralRig.getProceduralFaceRig().getStats()
+        );
       }
     }
     if (stateRef.current.paused) {
@@ -2477,14 +2629,18 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       <div ref={mountRef} className="w-full h-full touch-none" />
       <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-medium text-white/75">
         <span>
-          {propEditMode
+          {faceSetupMode
+            ? 'Face Setup · Click any colored head marker · Drag arrows to place or scale anchors'
+            : propEditMode
             ? 'Prop Placement · Drag 3D arrows/rings to seat prop in hand · W Move · E Rotate · R Scale'
             : poseMode
             ? 'Tap any body part or joint · Drag large rings to rotate'
             : 'Drag to orbit · Pinch or scroll to zoom'}
         </span>
         <span className="hidden sm:inline">
-          {poseMode && onionSkin?.enabled && !motionPlaying
+          {faceSetupMode
+            ? 'Cyan = Eyes · Amber = Upper Jaw · Rose = Lower Jaw · Green = Mouth Cavity'
+            : poseMode && onionSkin?.enabled && !motionPlaying
             ? 'Rose = Prev Key · Green = Next Key'
             : poseMode && ghostStartPose
             ? 'Cyan skeleton = 0% Start Pose'

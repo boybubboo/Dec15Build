@@ -228,26 +228,59 @@ test('storyHorse has crisp localized beige muzzle pad, furry chestnut bridge, an
   );
 
   // 2. Crisp separation: chestnut nasal bridge (zone 98) retains fur & chestnut coat, while front muzzle tip (zone 103) is bare beige skin
+  const padAllow = built.skinnedMesh.geometry.getAttribute('aMuzzlePadAllow') as THREE.BufferAttribute | undefined;
+  assert.ok(padAllow, 'storyHorse must include aMuzzlePadAllow attribute for per-pixel muzzle pad border');
   let bridgeFurSum = 0;
   let bridgeCnt = 0;
   let padFurSum = 0;
   let padCnt = 0;
+  let padTopMinZ = Infinity;
+  let padLipMinZ = Infinity;
+  let nostMinZ = Infinity;
+  let nostMinY = Infinity;
+  let mouthMinY = Infinity;
+  let mouthMinZ = Infinity;
+  let cavityAllowBad = 0;
   let tipBeigeCnt = 0;
   let tipTotalCnt = 0;
   for (let i = 0; i < built.vertexCount; i++) {
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    if (zones[i] === 98 && y > 1.45 && z > 0.16 && z < 0.25) {
+    const zn = zones[i];
+    if (zn === NOSTRIL_CAVITY_SEAM_ZONE) {
+      nostMinZ = Math.min(nostMinZ, z);
+      nostMinY = Math.min(nostMinY, y);
+      if (padAllow.getX(i) > 0.01) cavityAllowBad++;
+    }
+    if (zn === MOUTH_CAVITY_SEAM_ZONE) {
+      mouthMinY = Math.min(mouthMinY, y);
+      mouthMinZ = Math.min(mouthMinZ, z);
+      if (padAllow.getX(i) > 0.01) cavityAllowBad++;
+    }
+    if (zn === 98 && y > 1.45 && z > 0.16 && z < 0.25) {
       bridgeCnt++;
       bridgeFurSum += fur.getX(i);
     }
-    if (zones[i] === 103) {
-      padCnt++;
-      padFurSum += fur.getX(i);
-    }
-    if (z > 0.334 && zones[i] !== MOUTH_CAVITY_SEAM_ZONE && zones[i] !== NOSTRIL_CAVITY_SEAM_ZONE && y > 1.38) {
+    if (z > 0.334 && zn !== MOUTH_CAVITY_SEAM_ZONE && zn !== NOSTRIL_CAVITY_SEAM_ZONE && y > 1.38) {
       tipTotalCnt++;
       if (col.getY(i) > 0.25) tipBeigeCnt++;
+    }
+  }
+  let chinBrownCnt = 0;
+  let chinBeigeCnt = 0;
+  for (let i = 0; i < built.vertexCount; i++) {
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const zn = zones[i];
+    if (zn === 103) {
+      padCnt++;
+      padFurSum += fur.getX(i);
+      if (y >= nostMinY) padTopMinZ = Math.min(padTopMinZ, z);
+      else padLipMinZ = Math.min(padLipMinZ, z);
+    }
+    if (zn !== MOUTH_CAVITY_SEAM_ZONE && zn !== NOSTRIL_CAVITY_SEAM_ZONE && y < mouthMinY + 0.005 && y > mouthMinY - 0.05 && z > mouthMinZ) {
+      if (col.getY(i) > 0.25) chinBeigeCnt++;
+      else chinBrownCnt++;
     }
   }
   assert.ok(bridgeCnt >= 10, `Expected chestnut bridge vertices, got ${bridgeCnt}`);
@@ -255,6 +288,67 @@ test('storyHorse has crisp localized beige muzzle pad, furry chestnut bridge, an
   assert.ok(padCnt >= 150, `Expected bare beige muzzle pad vertices, got ${padCnt}`);
   assert.ok(padFurSum / padCnt < 0.05, 'Expected beige muzzle pad to stay bare skin');
   assert.ok(tipTotalCnt >= 5 && tipBeigeCnt === tipTotalCnt, `Expected 100% of front muzzle tip (${tipBeigeCnt}/${tipTotalCnt}) to be beige`);
+  assert.equal(cavityAllowBad, 0, 'Mouth and nostril cavity vertices must have aMuzzlePadAllow === 0');
+  assert.ok(
+    nostMinZ - padTopMinZ >= 0.015 && nostMinZ - padTopMinZ <= 0.040,
+    `Expected top nose-tip beige dome 1.5-4.0cm behind nostrils, got ${((nostMinZ - padTopMinZ) * 100).toFixed(2)}cm`
+  );
+  assert.ok(
+    padLipMinZ < padTopMinZ - 0.010,
+    `Expected beige nose pad to sweep diagonally backward along upper lip toward smile corner (top=${padTopMinZ.toFixed(4)}, lip=${padLipMinZ.toFixed(4)})`
+  );
+  assert.ok(
+    chinBrownCnt >= 50 && chinBeigeCnt / (chinBrownCnt + chinBeigeCnt) < 0.05,
+    `Expected lower chin underside to stay chestnut coat (${chinBrownCnt} brown vs ${chinBeigeCnt} beige)`
+  );
+
+  // Verify patchDepth & patchHeight sliders respond cleanly on the nose color patch
+  const shallowBuilt = buildCharacterRigAndMesh(
+    { ...doc, muzzle: { ...doc.muzzle!, patchDepth: 0.5 } },
+    32,
+    true
+  );
+  const deepBuilt = buildCharacterRigAndMesh(
+    { ...doc, muzzle: { ...doc.muzzle!, patchDepth: 1.5 } },
+    32,
+    true
+  );
+  const compactBuilt = buildCharacterRigAndMesh(
+    { ...doc, muzzle: { ...doc.muzzle!, patchHeight: 0.55 } },
+    32,
+    true
+  );
+  const tallBuilt = buildCharacterRigAndMesh(
+    { ...doc, muzzle: { ...doc.muzzle!, patchHeight: 1.45 } },
+    32,
+    true
+  );
+  const getPadBounds = (b: ReturnType<typeof buildCharacterRigAndMesh>) => {
+    const p = b.skinnedMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const zArr = b.seamZones!;
+    let minZ = Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < b.vertexCount; i++) {
+      if (zArr[i] !== 103) continue;
+      minZ = Math.min(minZ, p.getZ(i));
+      minY = Math.min(minY, p.getY(i));
+      maxY = Math.max(maxY, p.getY(i));
+    }
+    return { minZ, spanY: maxY - minY };
+  };
+  const shallowBounds = getPadBounds(shallowBuilt);
+  const deepBounds = getPadBounds(deepBuilt);
+  const compactBounds = getPadBounds(compactBuilt);
+  const tallBounds = getPadBounds(tallBuilt);
+  assert.ok(
+    deepBounds.minZ < shallowBounds.minZ - 0.02,
+    `Expected deeper patchDepth to extend further back along snout (shallow=${shallowBounds.minZ.toFixed(4)}, deep=${deepBounds.minZ.toFixed(4)})`
+  );
+  assert.ok(
+    tallBounds.spanY > compactBounds.spanY + 0.025,
+    `Expected taller patchHeight to expand vertical nose patch span (compact=${compactBounds.spanY.toFixed(4)}, tall=${tallBounds.spanY.toFixed(4)})`
+  );
 
   // 3. Wrapped upper & lower teeth must carry synchronized lip-sync morph targets
   const upperTeeth = built.bonesByName.Head.getObjectByName('Mouth3DUpperTeeth') as THREE.Mesh | undefined;

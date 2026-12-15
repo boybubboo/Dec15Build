@@ -185,11 +185,107 @@ export type RigBoneRole =
   | 'leftFoot'
   | 'rightUpperLeg'
   | 'rightLowerLeg'
-  | 'rightFoot';
+  | 'rightFoot'
+  | 'jaw'
+  | 'leftEye'
+  | 'rightEye'
+  | 'leftUpperEyelid'
+  | 'rightUpperEyelid'
+  | 'leftLowerEyelid'
+  | 'rightLowerEyelid'
+  | 'leftBrow'
+  | 'rightBrow'
+  | 'upperTeeth'
+  | 'lowerTeeth'
+  | 'tongue';
 
 export type RigAnimationMode = 'auto' | 'clips' | 'procedural';
 
 export type RigSwingAxis = 'auto' | 'x' | '-x' | 'y' | '-y' | 'z' | '-z';
+
+export type JawHingeAxis = 'auto' | 'x' | 'y' | 'z';
+
+export interface MeshJawRigSettings {
+  /** 'auto' activates automatically when GLB has 0 mouth morphs and jaw bone is missing or has 0 mesh weights */
+  mode?: 'auto' | 'on' | 'off';
+  /** Normalized jaw hinge pivot height within head bounds (0.05..0.85, default 0.34) */
+  pivotY?: number;
+  /** Normalized jaw hinge pivot depth from back to front of head (0.0..0.95, default 0.44) */
+  pivotZ?: number;
+  /** Normalized mouth split line height within head bounds (0.1..0.85, default 0.42) */
+  splitY?: number;
+}
+
+export type FaceAnchorId =
+  | 'eyeL'
+  | 'eyeR'
+  | 'upperJawPivot'
+  | 'lowerJawPivot'
+  | 'mouthCavity';
+
+export type FaceGazeMode = 'camera' | 'target' | 'manual';
+
+export interface FaceAnchorPoint {
+  /** Offset in character-aligned Head-origin space (+X left/right, +Y up, +Z forward) in character meters */
+  position: [number, number, number];
+  /** Radius in character meters (eye radius or jaw skinning influence radius) */
+  radius: number;
+}
+
+export interface MouthCavityAnchor {
+  /** Offset in character-aligned Head-origin space (+X, +Y, +Z) in character meters */
+  position: [number, number, number];
+  /** Non-uniform scale [width, height, depth] in character meters */
+  scale: [number, number, number];
+}
+
+export interface ProceduralFaceRigSettings {
+  enabled: boolean;
+  /** Mirror left/right eye placement across X=0 and keep midline pivots centered */
+  symmetryX: boolean;
+  eyeL: FaceAnchorPoint;
+  eyeR: FaceAnchorPoint;
+  upperJawPivot: FaceAnchorPoint;
+  lowerJawPivot: FaceAnchorPoint;
+  mouthCavity: MouthCavityAnchor;
+  /** Spawn procedural Eye_L / Eye_R spheres + upper/lower eyelid hemispheres */
+  showEyes: boolean;
+  /** Spawn dark mouth cavity dome, upper/lower teeth, and procedural tongue */
+  showMouthInternals: boolean;
+  /** Inject Upper_Jaw and Lower_Jaw THREE.Bone nodes into head SkinnedMesh */
+  enableJawSkinning: boolean;
+  /** Iris color hex (e.g. '#3B82F6', '#7C4A22', '#22C55E') */
+  irisColor: string;
+  /** Pupil radius fraction relative to iris (0.18..0.65) */
+  pupilSize: number;
+  /** Upper/lower eyelid shell color hex */
+  eyelidColor: string;
+  /** Runtime eye gaze mode ('camera' tracks viewport/player camera, 'target' tracks speaker, 'manual' uses sliders) */
+  gazeMode: FaceGazeMode;
+  /** Automatic periodic blink every 2–5 seconds */
+  autoBlink: boolean;
+  /** Max lower jaw open rotation in degrees (default 28) */
+  lowerJawMaxDeg?: number;
+  /** Max subtle upper jaw lift rotation in degrees (default 8) */
+  upperJawMaxDeg?: number;
+}
+
+export interface FaceRigTestPose {
+  /** When true, manual sliders below override live speech/voice channels for direct rig testing */
+  active: boolean;
+  lowerJawOpen: number; // 0..1
+  upperJawLift: number; // 0..1
+  eyeOpen: number; // 0..1.5
+  eyeYaw: number; // -1..1
+  eyePitch: number; // -1..1
+  tongueTip: number; // -1..1
+  tongueLift: number; // -1..1
+  tongueOut: number; // -1..1
+  /** Automated talking demo wave (lower jaw + upper jaw + tongue + blink + gaze) */
+  talkWave?: boolean;
+  /** Incrementing nonce to trigger an immediate blink pulse */
+  blinkNonce?: number;
+}
 
 export interface SlotMotionTuning {
   speedMultiplier: number;
@@ -215,6 +311,14 @@ export interface CustomRigSettings {
   headMotion: number;
   facingOffsetDeg: number;
   armRelaxAutoVersion?: number;
+  /** Tracks auto-backfilling of facial bone roles onto previously imported GLBs */
+  facialAutoMapVersion?: number;
+  /** Hinge axis for bone-driven jaw opening ('auto' = character +X pitch, or bone-local x/y/z) */
+  jawHingeAxis?: JawHingeAxis;
+  /** Procedural mesh-jaw morph fallback for external GLBs lacking mouth shape keys and weighted jaw bones */
+  meshJawRig?: MeshJawRigSettings;
+  /** Procedural Facial Rigging & Face Attachment module (eyes, eyelids, skinned Upper/Lower Jaw bones, teeth, tongue) */
+  proceduralFaceRig?: ProceduralFaceRigSettings;
   /** Default hand grip curl (0 = open .. 1 = closed) when not actively holding a prop or swinging */
   defaultHandGrip?: number;
   slotTuning?: Partial<Record<CustomClipSlot, Partial<SlotMotionTuning>>>;

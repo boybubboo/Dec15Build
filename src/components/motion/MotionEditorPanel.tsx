@@ -241,6 +241,9 @@ export function buildQuickJointList(
 
   // Humanoid / Critter / Procedural Baddie
   push(boneMap.head, 'Head', 'core');
+  push(boneMap.jaw, 'Jaw', 'core');
+  push(boneMap.leftEye, 'L Eye', 'core');
+  push(boneMap.rightEye, 'R Eye', 'core');
   push(boneMap.neck, 'Neck', 'core');
   push(boneMap.chest, 'Chest', 'core');
   push(boneMap.spine, 'Spine', 'core');
@@ -305,6 +308,10 @@ export function buildSymmetryMaps(
   const pairMap = new Map<string, string>();
   const sideMap = new Map<string, 'left' | 'right'>();
   const rolePairs: [RigBoneRole, RigBoneRole][] = [
+    ['leftEye', 'rightEye'],
+    ['leftUpperEyelid', 'rightUpperEyelid'],
+    ['leftLowerEyelid', 'rightLowerEyelid'],
+    ['leftBrow', 'rightBrow'],
     ['leftShoulder', 'rightShoulder'],
     ['leftUpperArm', 'rightUpperArm'],
     ['leftLowerArm', 'rightLowerArm'],

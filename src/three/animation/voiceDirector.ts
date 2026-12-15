@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { normalizeMorphKey } from '../characterMaker/mouthAnimator';
+import {
+  isBrowBoneName,
+  isEyeballBoneName,
+  isEyelidBoneName,
+  normalizeMorphKey,
+} from '../characterMaker/mouthAnimator';
+import type { JawHingeAxis, RigBoneRole } from '../../types/motion';
 
 /** Mouth shape described with the six morph channels the mouth animator understands. */
 export interface MouthShape {
@@ -376,6 +382,10 @@ export interface FaceParams {
   browAngle: number;
   eyeOpen: number;
   smile: number;
+  /** Independent eyeball horizontal gaze (-1 = left, +1 = right), added on top of head lookYaw. */
+  eyeYaw?: number;
+  /** Independent eyeball vertical gaze (-1 = down, +1 = up), added on top of head lookPitch. */
+  eyePitch?: number;
 }
 export interface HeadParams {
   nod: number;
@@ -392,7 +402,14 @@ export interface DirectorKey {
   head: HeadParams;
 }
 
-export const DEFAULT_FACE: FaceParams = { browRaise: 0, browAngle: 0, eyeOpen: 1, smile: 0 };
+export const DEFAULT_FACE: FaceParams = {
+  browRaise: 0,
+  browAngle: 0,
+  eyeOpen: 1,
+  smile: 0,
+  eyeYaw: 0,
+  eyePitch: 0,
+};
 export const DEFAULT_HEAD: HeadParams = { nod: 1, turn: 0.6, tilt: 0.5, lookYaw: 0, lookPitch: 0, lean: 0 };
 
 export interface MoodPreset {
@@ -414,9 +431,11 @@ export const MOOD_PRESETS: MoodPreset[] = [
 ];
 
 export const FACE_SLIDERS: { key: keyof FaceParams; label: string; min: number; max: number; lo: string; hi: string }[] = [
+  { key: 'eyeYaw', label: 'Eye look left / right', min: -1, max: 1, lo: 'Left', hi: 'Right' },
+  { key: 'eyePitch', label: 'Eye look down / up', min: -1, max: 1, lo: 'Down', hi: 'Up' },
+  { key: 'eyeOpen', label: 'Eyelids', min: 0, max: 1.5, lo: 'Closed', hi: 'Wide' },
   { key: 'browRaise', label: 'Eyebrow height', min: -1, max: 1, lo: 'Lowered', hi: 'Raised' },
   { key: 'browAngle', label: 'Eyebrow angle', min: -1, max: 1, lo: 'Sad', hi: 'Angry' },
-  { key: 'eyeOpen', label: 'Eyelids', min: 0, max: 1.5, lo: 'Closed', hi: 'Wide' },
   { key: 'smile', label: 'Held smile', min: 0, max: 1, lo: 'None', hi: 'Beaming' },
 ];
 
@@ -433,9 +452,9 @@ const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 
 export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; head: HeadParams } {
   if (keys.length === 0) return { face: { ...DEFAULT_FACE }, head: { ...DEFAULT_HEAD } };
-  if (t <= keys[0].t) return { face: keys[0].face, head: keys[0].head };
+  if (t <= keys[0].t) return { face: { ...DEFAULT_FACE, ...keys[0].face }, head: keys[0].head };
   const last = keys[keys.length - 1];
-  if (t >= last.t) return { face: last.face, head: last.head };
+  if (t >= last.t) return { face: { ...DEFAULT_FACE, ...last.face }, head: last.head };
   let i = 0;
   while (i < keys.length - 2 && keys[i + 1].t <= t) i++;
   const a = keys[i];
@@ -443,9 +462,15 @@ export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; 
   const span = Math.max(1e-4, b.t - a.t);
   const raw = THREE.MathUtils.clamp((t - a.t) / span, 0, 1);
   const k = THREE.MathUtils.smoothstep(Math.min(1, raw * (span / 0.35)), 0, 1);
-  const face = {} as FaceParams;
+  const face: FaceParams = {
+    browRaise: lerp(a.face.browRaise, b.face.browRaise, k),
+    browAngle: lerp(a.face.browAngle, b.face.browAngle, k),
+    eyeOpen: lerp(a.face.eyeOpen, b.face.eyeOpen, k),
+    smile: lerp(a.face.smile, b.face.smile, k),
+    eyeYaw: lerp(a.face.eyeYaw ?? 0, b.face.eyeYaw ?? 0, k),
+    eyePitch: lerp(a.face.eyePitch ?? 0, b.face.eyePitch ?? 0, k),
+  };
   const head = {} as HeadParams;
-  (Object.keys(a.face) as (keyof FaceParams)[]).forEach((f) => (face[f] = lerp(a.face[f], b.face[f], k)));
   (Object.keys(a.head) as (keyof HeadParams)[]).forEach((f) => (head[f] = lerp(a.head[f], b.head[f], k)));
   return { face, head };
 }
@@ -467,6 +492,7 @@ export interface VoiceOverrideFrame {
   /** null = auto (ON for CC_Base hybrid or bone-only rigs), boolean = explicit override. */
   forceDriveJawBone?: boolean | null;
   flipJawAxis?: boolean;
+  jawHingeAxis?: JawHingeAxis;
   /** Scales auto-mapped mouth presets for external rigs (0.15..1.5); direct sculpted morphs stay 1:1. */
   mouthIntensity?: number;
 }
@@ -496,7 +522,7 @@ interface ExternalFaceMorphBinding {
 }
 
 interface ExternalEyeBoneBinding {
-  bone: THREE.Bone;
+  bone: THREE.Object3D;
   restQuat: THREE.Quaternion;
   /** Character +Y axis in bone.parent local space (positive rotates gaze right/left). */
   yawAxisParent: THREE.Vector3;
@@ -504,70 +530,228 @@ interface ExternalEyeBoneBinding {
   pitchAxisParent: THREE.Vector3;
 }
 
+interface ExternalEyelidBoneBinding {
+  bone: THREE.Object3D;
+  isUpper: boolean;
+  restQuat: THREE.Quaternion;
+  /** Character +X axis in bone.parent local space (positive closes upper lid downward). */
+  pitchAxisParent: THREE.Vector3;
+}
+
+interface ExternalBrowBoneBinding {
+  bone: THREE.Object3D;
+  side: 1 | -1; // +1 = left (+X), -1 = right (-X)
+  restPos: THREE.Vector3;
+  restQuat: THREE.Quaternion;
+  upTravelParent: THREE.Vector3;
+  rollAxisParent: THREE.Vector3;
+}
+
 const _eyeQuatYaw = new THREE.Quaternion();
 const _eyeQuatPitch = new THREE.Quaternion();
 const _eyeQuatDelta = new THREE.Quaternion();
 const _eyeTmpRootQ = new THREE.Quaternion();
 const _eyeTmpParentQ = new THREE.Quaternion();
+const _eyeTmpParentScale = new THREE.Vector3();
+const _eyeTmpOffset = new THREE.Vector3();
 const _eyeCharY = new THREE.Vector3(0, 1, 0);
 const _eyeCharX = new THREE.Vector3(1, 0, 0);
+const _eyeCharZ = new THREE.Vector3(0, 0, 1);
 
-function isEyeballBoneName(name: string): boolean {
-  const low = name.toLowerCase();
-  if (/brow|lash|lid|socket|end|nub|target|ik/.test(low)) return false;
-  return /^(?:cc_base_[lr]_eye|eye_[lr]|[lr]_eye|lefteye|righteye|eye_left|eye_right)$/.test(low) ||
-    /(?:^|[_.\-\s])(?:l|r|left|right)[_.\-\s]?eye(?:$|[_.\-\s])/.test(low) ||
-    /(?:^|[_.\-\s])eye[_.\-\s]?(?:l|r|left|right)(?:$|[_.\-\s])/.test(low);
+function facialBoneMapSignature(boneMap?: Partial<Record<RigBoneRole, string>>): string {
+  if (!boneMap) return '';
+  return [
+    boneMap.leftEye ?? '',
+    boneMap.rightEye ?? '',
+    boneMap.leftUpperEyelid ?? '',
+    boneMap.rightUpperEyelid ?? '',
+    boneMap.leftLowerEyelid ?? '',
+    boneMap.rightLowerEyelid ?? '',
+    boneMap.leftBrow ?? '',
+    boneMap.rightBrow ?? '',
+  ].join('|');
 }
 
 const partCache = new WeakMap<
   THREE.Object3D,
   {
+    sig: string;
     brows: FacePart[];
     eyes: FacePart[];
     faceMorphs: ExternalFaceMorphBinding[];
     eyeBones: ExternalEyeBoneBinding[];
+    eyelidBones: ExternalEyelidBoneBinding[];
+    browBones: ExternalBrowBoneBinding[];
   }
 >();
 
-function collectFaceParts(root: THREE.Object3D) {
+export function invalidateFacePartsCache(root: THREE.Object3D): void {
+  partCache.delete(root);
+}
+
+function collectFaceParts(
+  root: THREE.Object3D,
+  boneMap?: Partial<Record<RigBoneRole, string>>
+) {
+  const sig = facialBoneMapSignature(boneMap);
   const cached = partCache.get(root);
-  if (cached) return cached;
+  if (cached && cached.sig === sig) return cached;
   const brows: FacePart[] = [];
   const eyes: FacePart[] = [];
   const faceMorphs: ExternalFaceMorphBinding[] = [];
   const eyeBones: ExternalEyeBoneBinding[] = [];
+  const eyelidBones: ExternalEyelidBoneBinding[] = [];
+  const browBones: ExternalBrowBoneBinding[] = [];
+  const seenEyeBones = new Set<THREE.Object3D>();
+  const seenLidBones = new Set<THREE.Object3D>();
+  const seenBrowBones = new Set<THREE.Object3D>();
+  const nodeByName = new Map<string, THREE.Object3D>();
+  const skeletonBoneSet = new Set<THREE.Object3D>();
   const box = new THREE.Box3();
   const size = new THREE.Vector3();
   const wp = new THREE.Vector3();
   const ws = new THREE.Vector3();
   root.updateWorldMatrix(true, true);
   root.getWorldQuaternion(_eyeTmpRootQ);
+  const rootBox = new THREE.Box3().setFromObject(root);
+  const charHeight = rootBox.isEmpty() ? 1.7 : THREE.MathUtils.clamp(rootBox.getSize(size).y, 0.3, 6.0);
+  const browTravelMeters = charHeight * 0.008;
   let eyeUnit = 0;
+
   root.traverse((o) => {
+    if (o.name && !nodeByName.has(o.name)) nodeByName.set(o.name, o);
+    const sm = o as THREE.SkinnedMesh;
+    if (sm.isSkinnedMesh && sm.skeleton) {
+      for (const b of sm.skeleton.bones) {
+        skeletonBoneSet.add(b);
+        if (b.name && !nodeByName.has(b.name)) nodeByName.set(b.name, b);
+      }
+    }
     if (/^CharEye_\d+$/.test(o.name)) {
       box.setFromObject(o).getSize(size);
       if (size.y > eyeUnit) eyeUnit = size.y;
     }
   });
+
+  const bindEyeBone = (bone: THREE.Object3D) => {
+    if (seenEyeBones.has(bone)) return;
+    seenEyeBones.add(bone);
+    if (!bone.userData._voiceEyeRestQuat) {
+      bone.userData._voiceEyeRestQuat = bone.quaternion.clone();
+    }
+    const restQuat = (bone.userData._voiceEyeRestQuat as THREE.Quaternion).clone();
+    const parent = bone.parent ?? root;
+    parent.getWorldQuaternion(_eyeTmpParentQ);
+    const qParentInv = _eyeTmpParentQ.clone().invert();
+    const yawAxisParent = _eyeCharY.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
+    const pitchAxisParent = _eyeCharX.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
+    eyeBones.push({ bone, restQuat, yawAxisParent, pitchAxisParent });
+  };
+
+  const bindEyelidBone = (bone: THREE.Object3D, isUpper: boolean) => {
+    if (seenLidBones.has(bone)) return;
+    seenLidBones.add(bone);
+    if (!bone.userData._voiceLidRestQuat) {
+      bone.userData._voiceLidRestQuat = bone.quaternion.clone();
+    }
+    const restQuat = (bone.userData._voiceLidRestQuat as THREE.Quaternion).clone();
+    const parent = bone.parent ?? root;
+    parent.getWorldQuaternion(_eyeTmpParentQ);
+    const qParentInv = _eyeTmpParentQ.clone().invert();
+    const pitchAxisParent = _eyeCharX.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
+    eyelidBones.push({ bone, isUpper, restQuat, pitchAxisParent });
+  };
+
+  const bindBrowBone = (bone: THREE.Object3D, sideOverride?: 1 | -1) => {
+    if (seenBrowBones.has(bone)) return;
+    seenBrowBones.add(bone);
+    if (!bone.userData._voiceBrowRestQuat) {
+      bone.userData._voiceBrowRestQuat = bone.quaternion.clone();
+      bone.userData._voiceBrowRestPos = bone.position.clone();
+    }
+    const restQuat = (bone.userData._voiceBrowRestQuat as THREE.Quaternion).clone();
+    const restPos = (bone.userData._voiceBrowRestPos as THREE.Vector3).clone();
+    const parent = bone.parent ?? root;
+    parent.getWorldQuaternion(_eyeTmpParentQ);
+    parent.getWorldScale(_eyeTmpParentScale);
+    const qParentInv = _eyeTmpParentQ.clone().invert();
+    const upAxisParent = _eyeCharY.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
+    const rollAxisParent = _eyeCharZ.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
+    const sx = Math.max(1e-4, Math.abs(_eyeTmpParentScale.x));
+    const sy = Math.max(1e-4, Math.abs(_eyeTmpParentScale.y));
+    const sz = Math.max(1e-4, Math.abs(_eyeTmpParentScale.z));
+    const upTravelParent = new THREE.Vector3(
+      (upAxisParent.x * browTravelMeters) / sx,
+      (upAxisParent.y * browTravelMeters) / sy,
+      (upAxisParent.z * browTravelMeters) / sz
+    );
+    let side: 1 | -1 = sideOverride ?? 1;
+    if (!sideOverride) {
+      bone.getWorldPosition(wp);
+      const local = root.worldToLocal(wp.clone());
+      side = local.x >= 0 ? 1 : -1;
+    }
+    browBones.push({ bone, side, restPos, restQuat, upTravelParent, rollAxisParent });
+  };
+
+  // Explicit user boneMap assignments take priority
+  if (boneMap?.leftEye) {
+    const b = nodeByName.get(boneMap.leftEye);
+    if (b) bindEyeBone(b);
+  }
+  if (boneMap?.rightEye) {
+    const b = nodeByName.get(boneMap.rightEye);
+    if (b) bindEyeBone(b);
+  }
+  if (boneMap?.leftUpperEyelid) {
+    const b = nodeByName.get(boneMap.leftUpperEyelid);
+    if (b) bindEyelidBone(b, true);
+  }
+  if (boneMap?.rightUpperEyelid) {
+    const b = nodeByName.get(boneMap.rightUpperEyelid);
+    if (b) bindEyelidBone(b, true);
+  }
+  if (boneMap?.leftLowerEyelid) {
+    const b = nodeByName.get(boneMap.leftLowerEyelid);
+    if (b) bindEyelidBone(b, false);
+  }
+  if (boneMap?.rightLowerEyelid) {
+    const b = nodeByName.get(boneMap.rightLowerEyelid);
+    if (b) bindEyelidBone(b, false);
+  }
+  if (boneMap?.leftBrow) {
+    const b = nodeByName.get(boneMap.leftBrow);
+    if (b) bindBrowBone(b, 1);
+  }
+  if (boneMap?.rightBrow) {
+    const b = nodeByName.get(boneMap.rightBrow);
+    if (b) bindBrowBone(b, -1);
+  }
+
   const unitFor = (o: THREE.Object3D) => {
     const parent = o.parent ?? root;
     parent.getWorldScale(ws);
     return (eyeUnit || 0.04) / Math.max(1e-4, ws.y);
   };
   root.traverse((o) => {
-    if ((o as THREE.Bone).isBone && isEyeballBoneName(o.name)) {
-      const bone = o as THREE.Bone;
-      if (!bone.userData._voiceEyeRestQuat) {
-        bone.userData._voiceEyeRestQuat = bone.quaternion.clone();
+    const isBoneLike = Boolean((o as THREE.Bone).isBone) || skeletonBoneSet.has(o);
+    const isStandaloneEyeMesh =
+      !isBoneLike &&
+      Boolean((o as THREE.Mesh).isMesh) &&
+      !(o as THREE.SkinnedMesh).isSkinnedMesh &&
+      isEyeballBoneName(o.name);
+    if (isBoneLike) {
+      if (isEyelidBoneName(o.name)) {
+        const low = o.name.toLowerCase();
+        const isLower = /(lower|bot|bottom|down|_d(?:$|_|\d)|_lwr)/.test(low) && !/(upper|top|up|_u(?:$|_|\d))/.test(low);
+        bindEyelidBone(o, !isLower);
+      } else if (isBrowBoneName(o.name)) {
+        bindBrowBone(o);
+      } else if (isEyeballBoneName(o.name)) {
+        bindEyeBone(o);
       }
-      const restQuat = (bone.userData._voiceEyeRestQuat as THREE.Quaternion).clone();
-      const parent = bone.parent ?? root;
-      parent.getWorldQuaternion(_eyeTmpParentQ);
-      const qParentInv = _eyeTmpParentQ.clone().invert();
-      const yawAxisParent = _eyeCharY.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
-      const pitchAxisParent = _eyeCharX.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
-      eyeBones.push({ bone, restQuat, yawAxisParent, pitchAxisParent });
+    } else if (isStandaloneEyeMesh) {
+      bindEyeBone(o);
     }
 
     const mesh = o as THREE.Mesh;
@@ -665,7 +849,7 @@ function collectFaceParts(root: THREE.Object3D) {
     };
     (isEye ? eyes : brows).push(part);
   });
-  const result = { brows, eyes, faceMorphs, eyeBones };
+  const result = { sig, brows, eyes, faceMorphs, eyeBones, eyelidBones, browBones };
   partCache.set(root, result);
   return result;
 }
@@ -673,9 +857,17 @@ function collectFaceParts(root: THREE.Object3D) {
 export function applyVoiceFace(
   root: THREE.Object3D,
   face: FaceParams,
-  extra?: { autoBlinkT?: number; lookYaw?: number; lookPitch?: number }
+  extra?: {
+    autoBlinkT?: number;
+    lookYaw?: number;
+    lookPitch?: number;
+    boneMap?: Partial<Record<RigBoneRole, string>>;
+  }
 ): void {
-  const { brows, eyes, faceMorphs, eyeBones } = collectFaceParts(root);
+  const { brows, eyes, faceMorphs, eyeBones, eyelidBones, browBones } = collectFaceParts(
+    root,
+    extra?.boneMap
+  );
   const autoBlinkT = THREE.MathUtils.clamp(extra?.autoBlinkT ?? 0, 0, 1);
   const effectiveEyeOpen =
     face.eyeOpen > 0.25 ? face.eyeOpen * (1 - autoBlinkT * 0.96) : face.eyeOpen;
@@ -688,13 +880,13 @@ export function applyVoiceFace(
     e.node.scale.y = e.restScaleY * THREE.MathUtils.clamp(effectiveEyeOpen, 0.04, 1.5);
   }
 
-  const lookYaw = THREE.MathUtils.clamp(extra?.lookYaw ?? 0, -1, 1);
-  const lookPitch = THREE.MathUtils.clamp(extra?.lookPitch ?? 0, -1, 1);
+  const lookYaw = THREE.MathUtils.clamp((extra?.lookYaw ?? 0) + (face.eyeYaw ?? 0), -1, 1);
+  const lookPitch = THREE.MathUtils.clamp((extra?.lookPitch ?? 0) + (face.eyePitch ?? 0), -1, 1);
 
-  // Procedural eyeball bone look-at for CC_Base_L_Eye / CC_Base_R_Eye & standard eye bones
+  // Procedural eyeball bone look-at for CC_Base_L_Eye / CC_Base_R_Eye, ActorCore & custom mapped eye bones
   if (eyeBones.length > 0) {
-    const yawAngle = lookYaw * 0.34; // ~±19.5 deg horizontal gaze
-    const pitchAngle = -lookPitch * 0.22; // ~±12.5 deg vertical gaze (positive pitch looks up)
+    const yawAngle = lookYaw * 0.42; // ~±24 deg horizontal gaze
+    const pitchAngle = -lookPitch * 0.28; // ~±16 deg vertical gaze (positive lookPitch looks up)
     const hasGaze = Math.abs(yawAngle) > 1e-4 || Math.abs(pitchAngle) > 1e-4;
     for (let i = 0; i < eyeBones.length; i++) {
       const eb = eyeBones[i];
@@ -705,6 +897,38 @@ export function applyVoiceFace(
         _eyeQuatPitch.setFromAxisAngle(eb.pitchAxisParent, pitchAngle);
         _eyeQuatDelta.copy(_eyeQuatYaw).multiply(_eyeQuatPitch);
         eb.bone.quaternion.copy(_eyeQuatDelta).multiply(eb.restQuat);
+      }
+    }
+  }
+
+  // Bone-driven eyelid blinking & wide-eye opening (ActorCore / extended facial rigs)
+  if (eyelidBones.length > 0) {
+    const closeAmt = THREE.MathUtils.clamp(1 - effectiveEyeOpen, -0.45, 1);
+    for (let i = 0; i < eyelidBones.length; i++) {
+      const lid = eyelidBones[i];
+      const angle = lid.isUpper ? closeAmt * 0.52 : -closeAmt * 0.22;
+      if (Math.abs(angle) < 1e-4) {
+        lid.bone.quaternion.copy(lid.restQuat);
+      } else {
+        _eyeQuatPitch.setFromAxisAngle(lid.pitchAxisParent, angle);
+        lid.bone.quaternion.copy(_eyeQuatPitch).multiply(lid.restQuat);
+      }
+    }
+  }
+
+  // Bone-driven eyebrow height & tilt
+  if (browBones.length > 0) {
+    const hasBrowMove = Math.abs(face.browRaise) > 1e-4 || Math.abs(face.browAngle) > 1e-4;
+    for (let i = 0; i < browBones.length; i++) {
+      const bb = browBones[i];
+      if (!hasBrowMove) {
+        bb.bone.position.copy(bb.restPos);
+        bb.bone.quaternion.copy(bb.restQuat);
+      } else {
+        _eyeTmpOffset.copy(bb.upTravelParent).multiplyScalar(face.browRaise);
+        bb.bone.position.copy(bb.restPos).add(_eyeTmpOffset);
+        _eyeQuatDelta.setFromAxisAngle(bb.rollAxisParent, bb.side * face.browAngle * 0.24);
+        bb.bone.quaternion.copy(_eyeQuatDelta).multiply(bb.restQuat);
       }
     }
   }
@@ -760,11 +984,14 @@ export function applyVoiceFace(
 }
 
 /**
- * Drives natural blinking on external CC4/CC5/ARKit GLBs even outside Voice override (idle/walking/scene).
+ * Drives natural blinking on external CC4/CC5/ARKit/ActorCore GLBs even outside Voice override (idle/walking/scene).
  */
-export function applyAutoBlinkToExternalFace(root: THREE.Object3D, blinkT: number): void {
-  const { faceMorphs } = collectFaceParts(root);
-  if (faceMorphs.length === 0) return;
+export function applyAutoBlinkToExternalFace(
+  root: THREE.Object3D,
+  blinkT: number,
+  boneMap?: Partial<Record<RigBoneRole, string>>
+): void {
+  const { faceMorphs, eyelidBones } = collectFaceParts(root, boneMap);
   const v = THREE.MathUtils.clamp(blinkT, 0, 1);
   for (let i = 0; i < faceMorphs.length; i++) {
     const fm = faceMorphs[i];
@@ -772,10 +999,23 @@ export function applyAutoBlinkToExternalFace(root: THREE.Object3D, blinkT: numbe
     if (!inf) continue;
     for (let j = 0; j < fm.eyeBlink.length; j++) inf[fm.eyeBlink[j]] = v;
   }
+  for (let i = 0; i < eyelidBones.length; i++) {
+    const lid = eyelidBones[i];
+    const angle = lid.isUpper ? v * 0.52 : -v * 0.22;
+    if (Math.abs(angle) < 1e-4) {
+      lid.bone.quaternion.copy(lid.restQuat);
+    } else {
+      _eyeQuatPitch.setFromAxisAngle(lid.pitchAxisParent, angle);
+      lid.bone.quaternion.copy(_eyeQuatPitch).multiply(lid.restQuat);
+    }
+  }
 }
 
-export function resetVoiceFace(root: THREE.Object3D): void {
-  applyVoiceFace(root, DEFAULT_FACE);
+export function resetVoiceFace(
+  root: THREE.Object3D,
+  boneMap?: Partial<Record<RigBoneRole, string>>
+): void {
+  applyVoiceFace(root, DEFAULT_FACE, { boneMap });
 }
 
 export interface PhonemeChip {

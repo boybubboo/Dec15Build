@@ -1302,6 +1302,91 @@ export const EyesFaceTab: React.FC<EyesFaceTabProps> = ({
                       </>
                     )}
 
+                    {ext.muzzle.length > 0.012 &&
+                      (ext.muzzle.preset === 'horseMuzzle' ||
+                        (doc.presetId === 'storyHorse' && ext.muzzle.preset === 'custom')) && (
+                        <div className="pt-2 border-t border-[#365B43]/60 space-y-2">
+                          <div className="text-[11px] font-extrabold text-[#1D8A52] dark:text-[#F3C454]">
+                            Nose Color Patch
+                          </div>
+                          {renderColorRow('Nose Patch Color', ext.muzzle.color, (hex) =>
+                            updateDoc((d) => {
+                              const prevMuzzle = resolveCharacterExtras(d).muzzle;
+                              return {
+                                ...d,
+                                snoutColor: hex,
+                                muzzle: { ...prevMuzzle, color: hex },
+                              };
+                            })
+                          )}
+                          {renderSliderRow(
+                            'Height (Shrink ↔ Grow)',
+                            ext.muzzle.patchHeight ?? 1.0,
+                            0.2,
+                            3.0,
+                            0.02,
+                            (val) =>
+                              updateDoc((d) => ({
+                                ...d,
+                                muzzle: { ...resolveCharacterExtras(d).muzzle, patchHeight: val },
+                              })),
+                            '×'
+                          )}
+                          {renderSliderRow(
+                            'Depth (Shrink ↔ Grow)',
+                            ext.muzzle.patchDepth ?? 1.0,
+                            0.15,
+                            3.0,
+                            0.02,
+                            (val) =>
+                              updateDoc((d) => ({
+                                ...d,
+                                muzzle: { ...resolveCharacterExtras(d).muzzle, patchDepth: val },
+                              })),
+                            '×'
+                          )}
+                          {renderSliderRow(
+                            'High / Low Placement',
+                            ext.muzzle.patchOffsetY ?? 0,
+                            -0.12,
+                            0.12,
+                            0.002,
+                            (val) =>
+                              updateDoc((d) => ({
+                                ...d,
+                                muzzle: { ...resolveCharacterExtras(d).muzzle, patchOffsetY: val },
+                              })),
+                            'm'
+                          )}
+                          {renderSliderRow(
+                            'Front / Back Placement',
+                            ext.muzzle.patchOffsetZ ?? 0,
+                            -0.14,
+                            0.1,
+                            0.002,
+                            (val) =>
+                              updateDoc((d) => ({
+                                ...d,
+                                muzzle: { ...resolveCharacterExtras(d).muzzle, patchOffsetZ: val },
+                              })),
+                            'm'
+                          )}
+                          {renderSliderRow(
+                            'Side Angle Tilt (Straighten ↔ Angle)',
+                            ext.muzzle.patchTiltDeg ?? 0,
+                            -45,
+                            45,
+                            1,
+                            (val) =>
+                              updateDoc((d) => ({
+                                ...d,
+                                muzzle: { ...resolveCharacterExtras(d).muzzle, patchTiltDeg: val },
+                              })),
+                            '°'
+                          )}
+                        </div>
+                      )}
+
                     <div className="pt-2 border-t border-[#365B43]/60 space-y-2.5">
                       <label className="flex items-center justify-between text-xs font-extrabold">
                         <span>Muzzle &amp; Snout Nostrils (Cow / Horse / Bull / Critter)</span>

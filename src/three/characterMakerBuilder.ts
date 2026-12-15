@@ -61,6 +61,13 @@ import {
 } from './characterMaker/nostrilRecessGeometry';
 import { buildMouthCavityInternalsGroup } from './characterMaker/mouthInternalsBuilder';
 import {
+  computeHorseMuzzlePadParams,
+  evalHorseMuzzlePadAlpha,
+  evalHorseMuzzlePadSignedDist,
+  HORSE_MUZZLE_PAD_GLSL_HELPERS,
+  type HorseMuzzlePadParams,
+} from './characterMaker/muzzlePadMask';
+import {
   buildHoofMittenHandGroup,
   buildSculptedHandGroup,
   computeForearmSdfHandoffPull,
@@ -1068,6 +1075,7 @@ export function buildCharacterRigAndMesh(
   // eye-contour-following, skull-conformed meshes per eye slot (zero voxel blobs).
 
   const headSdfPrims = prims.slice(headPrimStartIdx);
+  let horseMuzzlePad: HorseMuzzlePadParams | null = null;
 
   if (hasMuzzle) {
     const mCol = hexToRgbTuple(muzzleCfg.color);
@@ -1169,7 +1177,7 @@ export function buildCharacterRigAndMesh(
         seamZone: 98,
       });
 
-      // Fuller rounded lower chin cradle directly beneath the lower teeth & lip
+      // Fuller rounded lower chin cradle directly beneath the lower teeth & lip (uses bridge/coat color so chin stays brown)
       const qChin = new THREE.Quaternion().setFromEuler(
         new THREE.Euler(muzzleTiltRad * 0.25 - 0.08, 0, 0)
       );
@@ -1183,48 +1191,54 @@ export function buildCharacterRigAndMesh(
         endRadius: chinRy,
         curvature: 0,
         blendScale: 0.38,
-        color: mCol,
+        color: bridgeCol,
         boneA: headB.index,
         partKey: 'muzzle',
-        seamZone: 103,
+        seamZone: 98,
       });
 
-      // Crisp localized beige muzzle pad paint (covers 100% of nose tip & upper lip, stops behind nostrils)
-      const qPaint = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(muzzleTiltRad * 0.50 - 0.10, 0, 0)
+      // Compute shared analytic nose-tip pad (reused identically in SDF paint, CPU vertex sync, GPU fragment shader, and 3D fur gating)
+      const horseMouthAnchorY =
+        muzzleEndPt.y - endSegRyEff * 0.42 + (doc.mouthOffsetY ?? 0);
+      const horseMuzzleFurOn =
+        ext.surfaceCoat.muzzleFurEnabled !== false &&
+        (ext.surfaceCoat.muzzleFurLength ?? 0.3) > 0.02;
+      horseMuzzlePad = computeHorseMuzzlePadParams({
+        muzzlePts,
+        muzzleDir,
+        muzzleUp,
+        muzzleTiltRad,
+        muzzleCfg,
+        bridgeColorHex: doc.head.color,
+        mouthAnchorY: horseMouthAnchorY,
+        nostrilHeightOffset: ext.nostrilHeightOffset,
+        nostrilForwardOffset: ext.nostrilForwardOffset,
+        muzzleFurEnabled: horseMuzzleFurOn,
+      });
+
+      // Crisp localized beige nose-tip pad paint in SDF evaluator so carved nostril & upper-lip rims inherit exact pad color
+      const padBasisMat = new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(1, 0, 0),
+        horseMuzzlePad.axisY,
+        horseMuzzlePad.axisZ
       );
-      const paintUpperPt = muzzlePts[3].clone().lerp(muzzlePts[4], 0.72);
+      const qPadPaint = new THREE.Quaternion().setFromRotationMatrix(padBasisMat);
       prims.push({
         kind: 'ellipsoid',
         colorOnly: true,
-        a: [paintUpperPt.x, paintUpperPt.y - 0.002, paintUpperPt.z + 0.008],
-        b: [padSeg.rx * 1.25, Math.min(0.072, padSeg.ry) * 1.22, 0.076],
-        quat: [qPaint.x, qPaint.y, qPaint.z, qPaint.w],
-        startRadius: padSeg.ry * 1.22,
-        midRadius: padSeg.ry * 1.22,
-        endRadius: padSeg.ry * 1.22,
+        a: tupleVec(horseMuzzlePad.center),
+        b: [
+          horseMuzzlePad.sdfPaintRadii.x,
+          horseMuzzlePad.sdfPaintRadii.y,
+          horseMuzzlePad.sdfPaintRadii.z,
+        ],
+        quat: [qPadPaint.x, qPadPaint.y, qPadPaint.z, qPadPaint.w],
+        startRadius: horseMuzzlePad.sdfPaintRadii.y,
+        midRadius: horseMuzzlePad.sdfPaintRadii.y,
+        endRadius: horseMuzzlePad.sdfPaintRadii.y,
         curvature: 0,
-        blendScale: 0.16,
-        paintFeather: 0.006,
-        color: mCol,
-        boneA: headB.index,
-        partKey: 'muzzle',
-        seamZone: 103,
-      });
-
-      // Crisp beige paint wrapping cleanly across the rounded lower lip & front chin cradle
-      prims.push({
-        kind: 'ellipsoid',
-        colorOnly: true,
-        a: [chinCenter.x, chinCenter.y + 0.004, chinCenter.z + 0.008],
-        b: [chinRx * 1.18, chinRy * 1.20, chinRz * 1.18],
-        quat: [qChin.x, qChin.y, qChin.z, qChin.w],
-        startRadius: chinRy * 1.20,
-        midRadius: chinRy * 1.20,
-        endRadius: chinRy * 1.20,
-        curvature: 0,
-        blendScale: 0.16,
-        paintFeather: 0.006,
+        blendScale: 0.14,
+        paintFeather: horseMuzzlePad.halfFeather,
         color: mCol,
         boneA: headB.index,
         partKey: 'muzzle',
@@ -3811,6 +3825,81 @@ export function buildCharacterRigAndMesh(
     gCol.needsUpdate = true;
   }
 
+  // Paint exact analytic Horse Nose-Tip Pad vertex colors + sync seamZones (103 = pad, 98 = furry bridge/chin)
+  // and build per-vertex aMuzzlePadAllow mask so the GPU fragment shader paints a razor-smooth curved border
+  // on outer snout skin without touching dark mouth/nostril cavities, eye sockets, or ears.
+  if (horseMuzzlePad) {
+    const gPos = mcResult.geometry.attributes.position as THREE.BufferAttribute;
+    const gNorm = mcResult.geometry.attributes.normal as THREE.BufferAttribute;
+    const gCol = mcResult.geometry.attributes.color as THREE.BufferAttribute;
+    const gSkinIdx = mcResult.geometry.attributes.skinIndex as THREE.BufferAttribute;
+    const sz = mcResult.seamZones;
+    const vCnt = gPos.count;
+    const padLinCol = new THREE.Color(horseMuzzlePad.padColorHex);
+    const bridgeLinCol = new THREE.Color(horseMuzzlePad.bridgeColorHex);
+    const muzzlePadAllow = new Float32Array(vCnt);
+    const eyeSp = doc.eyeSpacing;
+    const eyeYPos = headCenterY + doc.eyeHeight;
+    const eyeR = Math.max(0.032, doc.eyeSize * 0.92);
+    const eyeZ = baseHeadDepthZ;
+
+    for (let vi = 0; vi < vCnt; vi++) {
+      const domBone = gSkinIdx.getX(vi);
+      if (domBone !== headB.index && domBone !== neckB.index) continue;
+      const origZone = sz && vi < sz.length ? sz[vi] : -1;
+      if (
+        origZone === MOUTH_CAVITY_SEAM_ZONE ||
+        origZone === NOSTRIL_CAVITY_SEAM_ZONE ||
+        origZone === 88 ||
+        origZone === 89 ||
+        origZone === 90 ||
+        origZone === 16
+      ) {
+        continue;
+      }
+      const vx = gPos.getX(vi);
+      const vy = gPos.getY(vi);
+      const vz = gPos.getZ(vi);
+      if (gNorm.getZ(vi) > 0.35) {
+        const dL = Math.hypot(vx - eyeSp, vy - eyeYPos, vz - eyeZ);
+        const dR = Math.hypot(vx + eyeSp, vy - eyeYPos, vz - eyeZ);
+        if (Math.min(dL, dR) < eyeR * 0.95) continue;
+      }
+
+      muzzlePadAllow[vi] = 1.0;
+
+      const dPad = evalHorseMuzzlePadSignedDist(horseMuzzlePad, vx, vy, vz);
+      const isSnoutZone = origZone === 98 || origZone === 103;
+      if (dPad < 0.045 || isSnoutZone) {
+        const alpha = dPad < 0.045 ? evalHorseMuzzlePadAlpha(horseMuzzlePad, vx, vy, vz) : 0;
+        const zoneBlend = isSnoutZone ? 1.0 : 1.0 - THREE.MathUtils.smoothstep(dPad, 0.022, 0.042);
+        if (zoneBlend > 0.001) {
+          const targetR = bridgeLinCol.r + (padLinCol.r - bridgeLinCol.r) * alpha;
+          const targetG = bridgeLinCol.g + (padLinCol.g - bridgeLinCol.g) * alpha;
+          const targetB = bridgeLinCol.b + (padLinCol.b - bridgeLinCol.b) * alpha;
+          const cr = gCol.getX(vi);
+          const cg = gCol.getY(vi);
+          const cb = gCol.getZ(vi);
+          gCol.setXYZ(
+            vi,
+            cr + (targetR - cr) * zoneBlend,
+            cg + (targetG - cg) * zoneBlend,
+            cb + (targetB - cb) * zoneBlend
+          );
+        }
+      }
+      if (sz && vi < sz.length) {
+        if (dPad < 0) {
+          sz[vi] = 103;
+        } else if (origZone === 103) {
+          sz[vi] = 98;
+        }
+      }
+    }
+    gCol.needsUpdate = true;
+    mcResult.geometry.setAttribute('aMuzzlePadAllow', new THREE.BufferAttribute(muzzlePadAllow, 1));
+  }
+
   // Build per-vertex fur undercoat mask (aFurCover) so bare zones (inner ear, eyeballs, excluded limbs, disabled muzzle/belly) stay clean
   if (isFurCoat || isFeatherCoat) {
     const gPos = mcResult.geometry.attributes.position as THREE.BufferAttribute;
@@ -3864,7 +3953,7 @@ export function buildCharacterRigAndMesh(
         furCover[vi] = 0;
         continue;
       }
-      if (!isHorseBridge && pw && vi * 15 + 14 < pw.length) {
+      if (!isHorseBridge && !horseMuzzlePad && pw && vi * 15 + 14 < pw.length) {
         const wMuz = pw[vi * 15 + 3] / 255;
         if (!muzOn && wMuz > 0.32) {
           furCover[vi] = 0;
@@ -3888,30 +3977,46 @@ export function buildCharacterRigAndMesh(
     mcResult.geometry.setAttribute('aFurCover', new THREE.BufferAttribute(furCover, 1));
   }
 
-  const bodyMat = createClayMaterial(doc.materialFinish);
-  applyDetailMaterialSpec(bodyMat, ext.detailMaterials.body, 'organic', 0.0024);
   const coatTextures = createSurfaceCoatTextures(ext.surfaceCoat);
-  if (coatTextures) {
-    if (ext.surfaceCoat.mode.startsWith('scales')) {
-      bodyMat.map = coatTextures.map;
-      bodyMat.bumpMap = coatTextures.bumpMap;
-      bodyMat.bumpScale = coatTextures.bumpScale;
-      bodyMat.roughnessMap = coatTextures.roughnessMap;
-      bodyMat.roughness = doc.detailMaterials?.body ? ext.detailMaterials.body.roughness : 0.42;
-      bodyMat.metalness = doc.detailMaterials?.body ? ext.detailMaterials.body.metalness : 0.08;
-    } else {
-      bodyMat.bumpMap = coatTextures.bumpMap;
-      bodyMat.bumpScale = coatTextures.bumpScale * 0.55;
-      bodyMat.roughnessMap = coatTextures.roughnessMap;
-      bodyMat.roughness = doc.detailMaterials?.body ? ext.detailMaterials.body.roughness : 0.84;
-      bodyMat.metalness = doc.detailMaterials?.body ? ext.detailMaterials.body.metalness : 0.0;
+  const useFurUndercoat = Boolean(
+    coatTextures &&
+      !ext.surfaceCoat.mode.startsWith('scales') &&
+      (isFurCoat || isFeatherCoat) &&
+      ext.surfaceCoat.intensity > 0.05
+  );
+  const useBellyFurUniform = Boolean(
+    ext.surfaceCoat.useBellyFurColor && ext.surfaceCoat.bellyFurColor
+  );
 
-      // Bind-pose-space procedural velvety fur/feather undercoat so short/thin coats NEVER expose bare plastic patches
-      if ((isFurCoat || isFeatherCoat) && ext.surfaceCoat.intensity > 0.05) {
-        const useBellyFurUniform = Boolean(
-          ext.surfaceCoat.useBellyFurColor && ext.surfaceCoat.bellyFurColor
-        );
-        const undercoatUniforms = {
+  const configureOrganicMaterial = (
+    mat: THREE.MeshStandardMaterial,
+    includeHorseMuzzlePad: boolean
+  ): THREE.MeshStandardMaterial => {
+    applyDetailMaterialSpec(mat, ext.detailMaterials.body, 'organic', 0.0024);
+    if (coatTextures) {
+      if (ext.surfaceCoat.mode.startsWith('scales')) {
+        mat.map = coatTextures.map;
+        mat.bumpMap = coatTextures.bumpMap;
+        mat.bumpScale = coatTextures.bumpScale;
+        mat.roughnessMap = coatTextures.roughnessMap;
+        mat.roughness = doc.detailMaterials?.body ? ext.detailMaterials.body.roughness : 0.42;
+        mat.metalness = doc.detailMaterials?.body ? ext.detailMaterials.body.metalness : 0.08;
+      } else {
+        mat.bumpMap = coatTextures.bumpMap;
+        mat.bumpScale = coatTextures.bumpScale * 0.55;
+        mat.roughnessMap = coatTextures.roughnessMap;
+        mat.roughness = doc.detailMaterials?.body ? ext.detailMaterials.body.roughness : 0.84;
+        mat.metalness = doc.detailMaterials?.body ? ext.detailMaterials.body.metalness : 0.0;
+      }
+    }
+
+    const activePad = includeHorseMuzzlePad ? horseMuzzlePad : null;
+    if (!useFurUndercoat && !activePad) {
+      return mat;
+    }
+
+    const undercoatUniforms = useFurUndercoat
+      ? {
           uFurTipColor: { value: new THREE.Color(ext.surfaceCoat.tipColor || '#FDE68A') },
           uFurTipBlend: { value: THREE.MathUtils.clamp(ext.surfaceCoat.tipBlend ?? 0.62, 0, 1) },
           uFurContrast: { value: THREE.MathUtils.clamp(ext.surfaceCoat.textureContrast ?? 1.0, 0.1, 1.5) },
@@ -3933,33 +4038,102 @@ export function buildCharacterRigAndMesh(
               ext.surfaceCoat.bellyFurTipColor || ext.surfaceCoat.bellyFurColor || doc.bellyColor
             ),
           },
-        };
-        bodyMat.onBeforeCompile = (shader) => {
-          shader.uniforms.uFurTipColor = undercoatUniforms.uFurTipColor;
-          shader.uniforms.uFurTipBlend = undercoatUniforms.uFurTipBlend;
-          shader.uniforms.uFurContrast = undercoatUniforms.uFurContrast;
-          shader.uniforms.uFurScale = undercoatUniforms.uFurScale;
-          shader.uniforms.uFurBaseOverride = undercoatUniforms.uFurBaseOverride;
-          shader.uniforms.uFurUseBaseOverride = undercoatUniforms.uFurUseBaseOverride;
-          shader.uniforms.uBellyUseCustom = undercoatUniforms.uBellyUseCustom;
-          shader.uniforms.uBellyBaseCol = undercoatUniforms.uBellyBaseCol;
-          shader.uniforms.uBellyTipCol = undercoatUniforms.uBellyTipCol;
-          shader.vertexShader = `
-            attribute float aFurCover;
-            varying vec3 vFurBindPos;
-            varying float vFurCover;
-            varying float vBellyPad;
-            ${shader.vertexShader}
-          `.replace(
-            '#include <begin_vertex>',
-            `
-            #include <begin_vertex>
-            vFurBindPos = position;
-            vFurCover = clamp(aFurCover, 0.0, 1.0);
-            vBellyPad = step(1.5, aFurCover);
-            `
-          );
-          shader.fragmentShader = `
+        }
+      : null;
+
+    const padUniforms = activePad
+      ? {
+          uMuzzlePadEnabled: { value: 1.0 },
+          uMuzzlePadCenter: { value: activePad.center.clone() },
+          uMuzzlePadAxisY: { value: activePad.axisY.clone() },
+          uMuzzlePadAxisZ: { value: activePad.axisZ.clone() },
+          uMuzzlePadBack: {
+            value: new THREE.Vector4(
+              activePad.depthBack,
+              activePad.topSlope,
+              activePad.sideCurve,
+              activePad.invBackGradLen
+            ),
+          },
+          uMuzzlePadTop: {
+            value: new THREE.Vector4(
+              activePad.topBaseY,
+              activePad.topBackSlope,
+              activePad.topArchCurve,
+              activePad.kTopRound
+            ),
+          },
+          uMuzzlePadClip: {
+            value: new THREE.Vector4(
+              activePad.clipFloorY,
+              activePad.clipFloorSlopeZ,
+              activePad.clipSmoothK,
+              activePad.halfFeather
+            ),
+          },
+          uMuzzlePadColor: { value: new THREE.Color(activePad.padColorHex) },
+          uMuzzleBridgeColor: { value: new THREE.Color(activePad.bridgeColorHex) },
+          uMuzzlePadFurRange: {
+            value: new THREE.Vector2(
+              (ext.surfaceCoat.faceLengthScale ?? 0.46) > 0.015 ? 1.0 : 0.0,
+              activePad.suppressFurInsidePad ? 0.0 : 1.0
+            ),
+          },
+        }
+      : null;
+
+    const cacheKey = `makerOrganic_${useFurUndercoat ? 'fur1' : 'fur0'}_${padUniforms ? 'hpad2' : 'hpad0'}`;
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      if (undercoatUniforms) {
+        shader.uniforms.uFurTipColor = undercoatUniforms.uFurTipColor;
+        shader.uniforms.uFurTipBlend = undercoatUniforms.uFurTipBlend;
+        shader.uniforms.uFurContrast = undercoatUniforms.uFurContrast;
+        shader.uniforms.uFurScale = undercoatUniforms.uFurScale;
+        shader.uniforms.uFurBaseOverride = undercoatUniforms.uFurBaseOverride;
+        shader.uniforms.uFurUseBaseOverride = undercoatUniforms.uFurUseBaseOverride;
+        shader.uniforms.uBellyUseCustom = undercoatUniforms.uBellyUseCustom;
+        shader.uniforms.uBellyBaseCol = undercoatUniforms.uBellyBaseCol;
+        shader.uniforms.uBellyTipCol = undercoatUniforms.uBellyTipCol;
+      }
+      if (padUniforms) {
+        shader.uniforms.uMuzzlePadEnabled = padUniforms.uMuzzlePadEnabled;
+        shader.uniforms.uMuzzlePadCenter = padUniforms.uMuzzlePadCenter;
+        shader.uniforms.uMuzzlePadAxisY = padUniforms.uMuzzlePadAxisY;
+        shader.uniforms.uMuzzlePadAxisZ = padUniforms.uMuzzlePadAxisZ;
+        shader.uniforms.uMuzzlePadBack = padUniforms.uMuzzlePadBack;
+        shader.uniforms.uMuzzlePadTop = padUniforms.uMuzzlePadTop;
+        shader.uniforms.uMuzzlePadClip = padUniforms.uMuzzlePadClip;
+        shader.uniforms.uMuzzlePadColor = padUniforms.uMuzzlePadColor;
+        shader.uniforms.uMuzzleBridgeColor = padUniforms.uMuzzleBridgeColor;
+        shader.uniforms.uMuzzlePadFurRange = padUniforms.uMuzzlePadFurRange;
+      }
+
+      const vertDecls = [
+        'varying vec3 vFurBindPos;',
+        useFurUndercoat
+          ? 'attribute float aFurCover;\nvarying float vFurCover;\nvarying float vBellyPad;'
+          : '',
+        padUniforms ? 'attribute float aMuzzlePadAllow;\nvarying float vMuzzlePadAllow;' : '',
+      ].join('\n');
+
+      const vertBody = [
+        '#include <begin_vertex>',
+        'vFurBindPos = position;',
+        useFurUndercoat ? 'vFurCover = clamp(aFurCover, 0.0, 1.0);\nvBellyPad = step(1.5, aFurCover);' : '',
+        padUniforms ? 'vMuzzlePadAllow = aMuzzlePadAllow;' : '',
+      ].join('\n');
+
+      shader.vertexShader = `${vertDecls}\n${shader.vertexShader}`.replace(
+        '#include <begin_vertex>',
+        vertBody
+      );
+
+      const fragDecls = [
+        'varying vec3 vFurBindPos;',
+        padUniforms ? 'varying float vMuzzlePadAllow;\n' + HORSE_MUZZLE_PAD_GLSL_HELPERS : '',
+        useFurUndercoat
+          ? `
             uniform vec3 uFurTipColor;
             uniform float uFurTipBlend;
             uniform float uFurContrast;
@@ -3969,7 +4143,6 @@ export function buildCharacterRigAndMesh(
             uniform float uBellyUseCustom;
             uniform vec3 uBellyBaseCol;
             uniform vec3 uBellyTipCol;
-            varying vec3 vFurBindPos;
             varying float vFurCover;
             varying float vBellyPad;
 
@@ -3990,47 +4163,89 @@ export function buildCharacterRigAndMesh(
                 f.z
               );
             }
-            ${shader.fragmentShader}
           `
-            .replace(
-              '#include <color_fragment>',
+          : '',
+      ].join('\n');
+
+      const padColorChunk = padUniforms
+        ? `
+          float makerPadAlpha = 0.0;
+          float makerPadZone = 0.0;
+          if (uMuzzlePadEnabled > 0.5 && vMuzzlePadAllow > 0.01) {
+            float dPad = makerEvalHorseMuzzlePadDist(vFurBindPos);
+            float hFeath = max(0.001, uMuzzlePadClip.w);
+            makerPadAlpha = 1.0 - smoothstep(-hFeath, hFeath, dPad);
+            makerPadZone = (1.0 - smoothstep(0.022, 0.042, dPad)) * vMuzzlePadAllow;
+            if (makerPadZone > 0.001) {
+              vec3 exactSnoutCol = mix(uMuzzleBridgeColor, uMuzzlePadColor, makerPadAlpha);
+              diffuseColor.rgb = mix(diffuseColor.rgb, exactSnoutCol, makerPadZone);
+            }
+          }
+        `
+        : '';
+
+      const furColorChunk = useFurUndercoat
+        ? `
+          float makerEffFurCover = vFurCover;
+          ${
+            padUniforms
+              ? `
+          if (uMuzzlePadEnabled > 0.5 && makerPadZone > 0.001) {
+            float snoutFurTarget = mix(uMuzzlePadFurRange.x, uMuzzlePadFurRange.y, makerPadAlpha);
+            makerEffFurCover = mix(makerEffFurCover, snoutFurTarget, makerPadZone);
+          }
               `
-              #include <color_fragment>
-              if (vFurCover > 0.01) {
-                vec3 fp = vFurBindPos * (118.0 / max(0.45, uFurScale));
-                vec3 fiberCoord = vec3(fp.x * 2.1, fp.y * 0.48, fp.z * 2.1);
-                float n1 = makerFurNoise3(fiberCoord);
-                float n2 = makerFurNoise3(fiberCoord * 2.6 + vec3(7.1, 3.7, 5.3));
-                float n3 = makerFurNoise3(fiberCoord * 5.2 + vec3(1.9, 11.3, 4.7));
-                float strand = clamp(n1 * 0.52 + n2 * 0.30 + n3 * 0.18, 0.0, 1.0);
-                vec3 bodyRoot = mix(diffuseColor.rgb, uFurBaseOverride, uFurUseBaseOverride * (1.0 - vBellyPad));
-                vec3 rootBase = mix(bodyRoot, uBellyBaseCol, vBellyPad * uBellyUseCustom);
-                vec3 activeTipColor = mix(uFurTipColor, uBellyTipCol, vBellyPad * uBellyUseCustom);
-                vec3 shadowRoot = rootBase * mix(0.84, 0.66, clamp(uFurContrast, 0.0, 1.4));
-                vec3 tipCol = mix(rootBase, activeTipColor, clamp(uFurTipBlend * 0.78, 0.0, 0.92));
-                vec3 midFurFill = mix(rootBase * 0.88, tipCol, 0.42);
-                float fiberT = smoothstep(0.18, 0.84, strand);
-                vec3 furUndercoat = mix(shadowRoot, tipCol, fiberT * (0.65 + 0.35 * clamp(uFurContrast, 0.0, 1.4)));
-                furUndercoat = mix(midFurFill, furUndercoat, 0.78);
-                diffuseColor.rgb = mix(diffuseColor.rgb, furUndercoat, vFurCover);
-              }
-              `
-            )
-            .replace(
-              '#include <lights_fragment_end>',
-              `
-              #include <lights_fragment_end>
-              if (vFurCover > 0.01) {
-                vec3 activeSheenColor = mix(uFurTipColor, uBellyTipCol, vBellyPad * uBellyUseCustom);
-                float rimSheen = pow(1.0 - clamp(abs(dot(geometryNormal, geometryViewDir)), 0.0, 1.0), 2.4);
-                reflectedLight.indirectDiffuse += activeSheenColor * (rimSheen * 0.14 * vFurCover);
-              }
-              `
-            );
-        };
+              : ''
+          }
+          if (makerEffFurCover > 0.01) {
+            vec3 fp = vFurBindPos * (118.0 / max(0.45, uFurScale));
+            vec3 fiberCoord = vec3(fp.x * 2.1, fp.y * 0.48, fp.z * 2.1);
+            float n1 = makerFurNoise3(fiberCoord);
+            float n2 = makerFurNoise3(fiberCoord * 2.6 + vec3(7.1, 3.7, 5.3));
+            float n3 = makerFurNoise3(fiberCoord * 5.2 + vec3(1.9, 11.3, 4.7));
+            float strand = clamp(n1 * 0.52 + n2 * 0.30 + n3 * 0.18, 0.0, 1.0);
+            vec3 bodyRoot = mix(diffuseColor.rgb, uFurBaseOverride, uFurUseBaseOverride * (1.0 - vBellyPad));
+            vec3 rootBase = mix(bodyRoot, uBellyBaseCol, vBellyPad * uBellyUseCustom);
+            vec3 activeTipColor = mix(uFurTipColor, uBellyTipCol, vBellyPad * uBellyUseCustom);
+            vec3 shadowRoot = rootBase * mix(0.84, 0.66, clamp(uFurContrast, 0.0, 1.4));
+            vec3 tipCol = mix(rootBase, activeTipColor, clamp(uFurTipBlend * 0.78, 0.0, 0.92));
+            vec3 midFurFill = mix(rootBase * 0.88, tipCol, 0.42);
+            float fiberT = smoothstep(0.18, 0.84, strand);
+            vec3 furUndercoat = mix(shadowRoot, tipCol, fiberT * (0.65 + 0.35 * clamp(uFurContrast, 0.0, 1.4)));
+            furUndercoat = mix(midFurFill, furUndercoat, 0.78);
+            diffuseColor.rgb = mix(diffuseColor.rgb, furUndercoat, makerEffFurCover);
+          }
+        `
+        : '';
+
+      let nextFrag = `${fragDecls}\n${shader.fragmentShader}`.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>\n${padColorChunk}\n${furColorChunk}`
+      );
+
+      if (useFurUndercoat) {
+        nextFrag = nextFrag.replace(
+          '#include <lights_fragment_end>',
+          `
+          #include <lights_fragment_end>
+          if (makerEffFurCover > 0.01) {
+            vec3 activeSheenColor = mix(uFurTipColor, uBellyTipCol, vBellyPad * uBellyUseCustom);
+            float rimSheen = pow(1.0 - clamp(abs(dot(geometryNormal, geometryViewDir)), 0.0, 1.0), 2.4);
+            reflectedLight.indirectDiffuse += activeSheenColor * (rimSheen * 0.14 * makerEffFurCover);
+          }
+          `
+        );
       }
-    }
-  }
+
+      shader.fragmentShader = nextFrag;
+    };
+    return mat;
+  };
+
+  const bodyMat = configureOrganicMaterial(createClayMaterial(doc.materialFinish), Boolean(horseMuzzlePad));
+  const appendageMat = horseMuzzlePad
+    ? configureOrganicMaterial(createClayMaterial(doc.materialFinish), false)
+    : bodyMat;
   const skinnedMesh = new THREE.SkinnedMesh(mcResult.geometry, bodyMat);
   skinnedMesh.name = 'OrganicBodyMesh';
   skinnedMesh.castShadow = true;
@@ -4072,7 +4287,7 @@ export function buildCharacterRigAndMesh(
           doc.earColor,
           ext.earLengthScale
         );
-        const antMesh = new THREE.Mesh(antGeo, bodyMat);
+        const antMesh = new THREE.Mesh(antGeo, appendageMat);
         antMesh.name = side === 1 ? 'SculptedLeftAntenna' : 'SculptedRightAntenna';
         antMesh.userData.isSculptedEar = true;
         antMesh.position.copy(earRootWorld).sub(headPos);
@@ -4096,7 +4311,7 @@ export function buildCharacterRigAndMesh(
           ext.surfaceCoat,
           earShapeOpts
         );
-        const earMesh = new THREE.Mesh(earGeo, bodyMat);
+        const earMesh = new THREE.Mesh(earGeo, appendageMat);
         earMesh.name = side === 1 ? 'SculptedLeftEar' : 'SculptedRightEar';
         earMesh.userData.isSculptedEar = true;
         earMesh.position.copy(earRootWorld).sub(headPos);
@@ -4144,7 +4359,7 @@ export function buildCharacterRigAndMesh(
       // Shift so feather root is at x=0 and blade extends along +x
       geo.translate(length * 0.42, 0, 0);
       colorizeWingGeo(geo, hexColor);
-      const mesh = new THREE.Mesh(geo, bodyMat);
+      const mesh = new THREE.Mesh(geo, appendageMat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       return mesh;
@@ -4320,7 +4535,7 @@ export function buildCharacterRigAndMesh(
       handScale: doc.handScale,
       handStyle: doc.handStyle,
       fingerSpread: doc.fingerSpread,
-      material: bodyMat,
+      material: appendageMat,
       initialGrip: ext.handGrip,
       handLength: ext.handLength,
       palmThickness: ext.palmThickness,
@@ -4491,7 +4706,7 @@ export function buildCharacterRigAndMesh(
         colors[i * 3 + 2] = creamCol.b;
       }
       sGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-      const sMesh = new THREE.Mesh(sGeo, bodyMat);
+      const sMesh = new THREE.Mesh(sGeo, appendageMat);
       sMesh.position.set(
         slot * 0.036,
         -0.015 + Math.abs(slot) * 0.014,
@@ -4559,6 +4774,10 @@ export function buildCharacterRigAndMesh(
       earCenters: earCentersWorld,
       earRadius: 0.064 * doc.earSize,
       bellyMainTopY: bellyYTop,
+      horseMuzzlePadEval: horseMuzzlePad
+        ? (x: number, y: number, z: number) => evalHorseMuzzlePadSignedDist(horseMuzzlePad!, x, y, z)
+        : undefined,
+      horseBridgeColor: horseMuzzlePad ? horseMuzzlePad.bridgeColorHex : undefined,
     },
     mcResult.seamZones,
     extraFurHosts,

@@ -307,6 +307,11 @@ export function createMuzzlePreset(
         tiltDeg: 21,
         splitCleft: 0.02,
         chinSize: 1.18,
+        patchDepth: 1.0,
+        patchHeight: 1.0,
+        patchOffsetY: 0,
+        patchOffsetZ: 0,
+        patchTiltDeg: 0,
         segments: [
           { rx: 0.068, ry: 0.066 },
           { rx: 0.056, ry: 0.054 },
@@ -1343,6 +1348,11 @@ export function resolveCharacterExtras(doc: CharacterMakerDoc): ResolvedCharacte
         (doc.muzzle.preset === 'horseMuzzle' || (doc.presetId === 'storyHorse' && doc.muzzle.preset === 'custom')
           ? 1.14
           : 1.0),
+      patchDepth: doc.muzzle.patchDepth ?? 1.0,
+      patchHeight: doc.muzzle.patchHeight ?? 1.0,
+      patchOffsetY: doc.muzzle.patchOffsetY ?? 0,
+      patchOffsetZ: doc.muzzle.patchOffsetZ ?? 0,
+      patchTiltDeg: doc.muzzle.patchTiltDeg ?? 0,
       color: doc.snoutColor || doc.muzzle.color || doc.head.color,
     };
   } else if (doc.snoutLength > 0.015) {

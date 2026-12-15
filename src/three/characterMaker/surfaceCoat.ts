@@ -296,6 +296,8 @@ export function buildSurfaceCoatAndSpikes(
     earCenters?: THREE.Vector3[];
     earRadius?: number;
     bellyMainTopY?: number;
+    horseMuzzlePadEval?: (x: number, y: number, z: number) => number;
+    horseBridgeColor?: string;
   },
   seamZones?: Int16Array,
   extraFurHosts?: ExtraFurHostGeo[],
@@ -467,6 +469,10 @@ export function buildSurfaceCoatAndSpikes(
     const muzzleLenScale = THREE.MathUtils.clamp(coat.muzzleFurLength ?? 0.30, 0.0, 1.5);
     const muzzleThickScale = THREE.MathUtils.clamp(coat.muzzleFurThickness ?? 0.52, 0.08, 1.6);
     const muzzleDensityScale = THREE.MathUtils.clamp(coat.muzzleFurDensity ?? 1.4, 0.1, 3.0);
+    const horseMuzzlePadEval = eyeInfo?.horseMuzzlePadEval;
+    const horseBridgeCol = eyeInfo?.horseBridgeColor
+      ? new THREE.Color(eyeInfo.horseBridgeColor)
+      : null;
 
     // Mode base dimensions (slenderized silky strands with fine needle tips)
     const baseModeLen = isFine
@@ -779,7 +785,14 @@ export function buildSurfaceCoatAndSpikes(
       const m0 = getVertexRegionMetrics(i0, seamZones, false);
       const m1 = getVertexRegionMetrics(i1, seamZones, false);
       const m2 = getVertexRegionMetrics(i2, seamZones, false);
-      const avgDens = (m0.densityMult + m1.densityMult + m2.densityMult) / 3;
+      const isHorsePadBorderTri =
+        Boolean(horseMuzzlePadEval) &&
+        !muzzleEnabled &&
+        (m0.isMuzzle || m1.isMuzzle || m2.isMuzzle) &&
+        !(m0.isMuzzle && m1.isMuzzle && m2.isMuzzle);
+      const avgDens = isHorsePadBorderTri
+        ? faceDensityScale
+        : (m0.densityMult + m1.densityMult + m2.densityMult) / 3;
       if (avgDens <= 0.005) continue;
 
       const avgPainted = bodyPaintedDens
@@ -787,7 +800,16 @@ export function buildSurfaceCoatAndSpikes(
         : 1.0;
       if (avgPainted <= 0.01) continue;
 
-      if (!muzzleEnabled && (m0.isMuzzle || m1.isMuzzle || m2.isMuzzle) && (m0.muzzleWeight + m1.muzzleWeight + m2.muzzleWeight) / 3 > 0.25) continue;
+      if (!muzzleEnabled) {
+        if (horseMuzzlePadEval) {
+          if (m0.isMuzzle && m1.isMuzzle && m2.isMuzzle) continue;
+        } else if (
+          (m0.isMuzzle || m1.isMuzzle || m2.isMuzzle) &&
+          (m0.muzzleWeight + m1.muzzleWeight + m2.muzzleWeight) / 3 > 0.25
+        ) {
+          continue;
+        }
+      }
       if (coat.bellyFurEnabled === false && m0.isBellyPad && m1.isBellyPad && m2.isBellyPad) continue;
       if (!coat.innerEarFurEnabled && (m0.isInnerEar || m1.isInnerEar || m2.isInnerEar)) continue;
 
@@ -801,8 +823,12 @@ export function buildSurfaceCoatAndSpikes(
       const area = crossVec.length() * 0.5;
       if (area < 1e-7) continue;
 
-      const avgLen = (m0.lenMult + m1.lenMult + m2.lenMult) / 3;
-      const avgThick = (m0.thickMult + m1.thickMult + m2.thickMult) / 3;
+      const avgLen = isHorsePadBorderTri
+        ? faceLenScale
+        : (m0.lenMult + m1.lenMult + m2.lenMult) / 3;
+      const avgThick = isHorsePadBorderTri
+        ? faceThickScale
+        : (m0.thickMult + m1.thickMult + m2.thickMult) / 3;
       const avgUpperArm = (m0.upperArmWeight + m1.upperArmWeight + m2.upperArmWeight) / 3;
       const avgLimb = (m0.limbWeight + m1.limbWeight + m2.limbWeight) / 3;
       const avgNeck = (m0.neckWeight + m1.neckWeight + m2.neckWeight) / 3;
@@ -1063,7 +1089,7 @@ export function buildSurfaceCoatAndSpikes(
           // Per-sample mask checks with interpolated barycentric weights
           const sampleMuzzleWeight = tri.m0.muzzleWeight * u + tri.m1.muzzleWeight * v + tri.m2.muzzleWeight * w;
           const isSampleMuzzle = (tri.m0.isMuzzle ? u : 0) + (tri.m1.isMuzzle ? v : 0) + (tri.m2.isMuzzle ? w : 0);
-          if (!muzzleEnabled && (sampleMuzzleWeight > 0.22 || isSampleMuzzle > 0.22)) continue;
+          if (!muzzleEnabled && !horseMuzzlePadEval && (sampleMuzzleWeight > 0.22 || isSampleMuzzle > 0.22)) continue;
 
           const sampleBellyFrac = (tri.m0.isBellyPad ? u : 0) + (tri.m1.isBellyPad ? v : 0) + (tri.m2.isBellyPad ? w : 0);
           if (coat.bellyFurEnabled === false && sampleBellyFrac > 0.65) continue;
@@ -1082,6 +1108,14 @@ export function buildSurfaceCoatAndSpikes(
             .addScaledVector(nB, v)
             .addScaledVector(nC, w)
             .normalize();
+
+          const sampleHorsePadDist =
+            horseMuzzlePadEval && !tri.isOuterEar
+              ? horseMuzzlePadEval(samplePos.x, samplePos.y, samplePos.z)
+              : 1.0;
+          if (horseMuzzlePadEval && !muzzleEnabled && !tri.isOuterEar && sampleHorsePadDist < 0.002) {
+            continue;
+          }
 
           const sampleBellyMask =
             bellyPatchEval && !tri.isOuterEar
@@ -1377,6 +1411,29 @@ export function buildSurfaceCoatAndSpikes(
               }
             }
           }
+          if (
+            horseMuzzlePadEval &&
+            !muzzleEnabled &&
+            !tri.isOuterEar &&
+            sampleHorsePadDist < 0.028
+          ) {
+            const dMid = horseMuzzlePadEval(
+              samplePos.x + flowDir.x * tuftLen * 0.55,
+              samplePos.y + flowDir.y * tuftLen * 0.55,
+              samplePos.z + flowDir.z * tuftLen * 0.55
+            );
+            const dTip = horseMuzzlePadEval(
+              samplePos.x + flowDir.x * tuftLen,
+              samplePos.y + flowDir.y * tuftLen,
+              samplePos.z + flowDir.z * tuftLen
+            );
+            const minPadD = Math.min(sampleHorsePadDist, dMid, dTip);
+            if (minPadD < 0.018) {
+              const padTaper = THREE.MathUtils.smoothstep(minPadD, 0.0015, 0.018);
+              tuftLen *= THREE.MathUtils.lerp(0.24, 1.0, padTaper);
+              overlapTrimLift = Math.min(overlapTrimLift, THREE.MathUtils.lerp(0.55, 1.0, padTaper));
+            }
+          }
           if (tuftLen < 0.0018) continue;
 
           const tuftHalfW =
@@ -1389,6 +1446,15 @@ export function buildSurfaceCoatAndSpikes(
           // Root-to-tip grass-style color gradient with subtle root ambient occlusion
           if (isBellySample && bellyFurBaseCol) {
             sampleCol.copy(bellyFurBaseCol);
+          } else if (
+            horseMuzzlePadEval &&
+            horseBridgeCol &&
+            !tri.isOuterEar &&
+            !isBellySample &&
+            sampleHorsePadDist >= 0.008 &&
+            sampleHorsePadDist < 0.042
+          ) {
+            sampleCol.copy(horseBridgeCol);
           } else if (customBaseCol && !tri.isOuterEar && !isBellySample) {
             sampleCol.copy(customBaseCol);
           } else {

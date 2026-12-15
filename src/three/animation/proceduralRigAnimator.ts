@@ -7,11 +7,13 @@ import type {
   CustomMotionPreset,
   CustomPoseKeyframe,
   CustomRigSettings,
+  FaceRigTestPose,
   HandPoseState,
   HeldHandKind,
   KeyframeHandPoses,
   LogicChainStep,
   MotionEasing,
+  ProceduralFaceRigSettings,
   RigBoneRole,
   RigSwingAxis,
   SlotMotionTuning,
@@ -26,6 +28,12 @@ import {
 import {
   applySpeechVisemeToMouth,
   collectMouthAnimTargets,
+  isBrowBoneName,
+  isEyeballBoneName,
+  isEyelidBoneName,
+  isTeethBoneName,
+  isTongueBoneName,
+  scoreJawBoneName,
   type MouthAnimTargets,
 } from '../characterMaker/mouthAnimator';
 import {
@@ -36,9 +44,15 @@ import {
 import {
   applyAutoBlinkToExternalFace,
   applyVoiceFace,
+  invalidateFacePartsCache,
   resetVoiceFace,
   type VoiceOverrideFrame,
 } from './voiceDirector';
+import {
+  cloneProceduralFaceRigSettings,
+  estimateDefaultProceduralFaceRig,
+  ProceduralFaceRigController,
+} from '../facialRig/proceduralFaceRig';
 
 export const DEFAULT_SLOT_MOTION_TUNING: SlotMotionTuning = {
   speedMultiplier: 1.0,
@@ -70,7 +84,7 @@ export function resolveSlotMotionTuning(
 export interface RigRoleMeta {
   role: RigBoneRole;
   label: string;
-  group: 'core' | 'arms' | 'legs';
+  group: 'core' | 'arms' | 'legs' | 'face';
 }
 
 export const RIG_BONE_ROLES: RigRoleMeta[] = [
@@ -93,6 +107,18 @@ export const RIG_BONE_ROLES: RigRoleMeta[] = [
   { role: 'rightUpperLeg', label: 'Right Thigh', group: 'legs' },
   { role: 'rightLowerLeg', label: 'Right Shin / Knee', group: 'legs' },
   { role: 'rightFoot', label: 'Right Foot / Ankle', group: 'legs' },
+  { role: 'jaw', label: 'Jaw / Mouth', group: 'face' },
+  { role: 'leftEye', label: 'Left Eye', group: 'face' },
+  { role: 'rightEye', label: 'Right Eye', group: 'face' },
+  { role: 'leftUpperEyelid', label: 'Left Upper Eyelid', group: 'face' },
+  { role: 'rightUpperEyelid', label: 'Right Upper Eyelid', group: 'face' },
+  { role: 'leftLowerEyelid', label: 'Left Lower Eyelid', group: 'face' },
+  { role: 'rightLowerEyelid', label: 'Right Lower Eyelid', group: 'face' },
+  { role: 'leftBrow', label: 'Left Eyebrow', group: 'face' },
+  { role: 'rightBrow', label: 'Right Eyebrow', group: 'face' },
+  { role: 'upperTeeth', label: 'Upper Teeth', group: 'face' },
+  { role: 'lowerTeeth', label: 'Lower Teeth', group: 'face' },
+  { role: 'tongue', label: 'Tongue', group: 'face' },
 ];
 
 export interface SkeletonInspection {
@@ -542,6 +568,7 @@ export function collectRiggableNodes(root: THREE.Object3D): {
 
   const pushUnique = (obj: THREE.Object3D) => {
     if (!obj.name || boneSet.has(obj)) return;
+    if (obj.userData?._isProceduralFaceBone || obj.userData?._isProceduralFaceMesh) return;
     boneSet.add(obj);
     ordered.push(obj);
   };
@@ -760,6 +787,68 @@ function matchBoneMapByName(nodes: THREE.Object3D[]): Partial<Record<RigBoneRole
   if (map.rightUpperLeg && map.rightUpperLeg === map.rightLowerLeg) {
     map.rightLowerLeg = undefined;
   }
+
+  // Facial / Lip-Sync bones (ActorCore / Tripo / AccuRIG / CC_Base / RL_ / Mixamo / Blender)
+  map.jaw = pick((e) => scoreJawBoneName(e.name));
+
+  map.leftEye = pick((e) => {
+    if (!isEyeballBoneName(e.name)) return 0;
+    if (e.side !== 'left') return 0;
+    return /cc_base|eyeball|^l_eye$|^lefteye$|^eye_l$/i.test(e.name) ? 10 : 8;
+  });
+  map.rightEye = pick((e) => {
+    if (!isEyeballBoneName(e.name)) return 0;
+    if (e.side !== 'right') return 0;
+    return /cc_base|eyeball|^r_eye$|^righteye$|^eye_r$/i.test(e.name) ? 10 : 8;
+  });
+
+  const matchEyelid = (side: 'left' | 'right', upper: boolean): string | undefined =>
+    pick((e) => {
+      if (!isEyelidBoneName(e.name) || e.side !== side) return 0;
+      const isLower = /lower|bottom|bot|down|lo_?lid|lid_?lo|lid_?b|lid_?d|eyelid_?d/i.test(e.norm);
+      const isUpper = /upper|top|up|hi_?lid|lid_?up|lid_?t|lid_?u|eyelid_?u/i.test(e.norm);
+      if (upper) {
+        if (isLower) return 0;
+        return isUpper ? 10 : 6;
+      }
+      if (!isLower) return 0;
+      return 10;
+    });
+
+  map.leftUpperEyelid = matchEyelid('left', true);
+  map.rightUpperEyelid = matchEyelid('right', true);
+  map.leftLowerEyelid = matchEyelid('left', false);
+  map.rightLowerEyelid = matchEyelid('right', false);
+
+  map.leftBrow = pick((e) => {
+    if (!isBrowBoneName(e.name) || e.side !== 'left') return 0;
+    return /mid|inner|main|^l_brow$|^brow_l$|cc_base/i.test(e.norm) ? 10 : 8;
+  });
+  map.rightBrow = pick((e) => {
+    if (!isBrowBoneName(e.name) || e.side !== 'right') return 0;
+    return /mid|inner|main|^r_brow$|^brow_r$|cc_base/i.test(e.norm) ? 10 : 8;
+  });
+
+  map.upperTeeth = pick((e) => {
+    if (!isTeethBoneName(e.name)) return 0;
+    if (/lower|bottom|bot|02|2$/i.test(e.norm)) return 0;
+    return /upper|top|01|1$/i.test(e.norm) ? 10 : 6;
+  });
+  map.lowerTeeth = pick((e) => {
+    if (!isTeethBoneName(e.name)) return 0;
+    if (/upper|top|01|1$/i.test(e.norm)) return 0;
+    return /lower|bottom|bot|02|2$/i.test(e.norm) ? 10 : 5;
+  });
+  if (map.upperTeeth && map.upperTeeth === map.lowerTeeth) {
+    map.lowerTeeth = undefined;
+  }
+
+  map.tongue = pick((e) => {
+    if (!isTongueBoneName(e.name)) return 0;
+    if (/0?1$|root|base|^tongue$/i.test(e.norm)) return 10;
+    if (/tip|end|0?[345]/i.test(e.norm)) return 4;
+    return 7;
+  });
 
   return map;
 }
@@ -1391,6 +1480,7 @@ export function createDefaultRigSettings(
     limbSwingAxis: 'auto',
     armRelaxAngle: inspection.suggestedArmRelaxAngle,
     armRelaxAutoVersion: 2,
+    facialAutoMapVersion: 1,
     armSpreadAngle: 0,
     idleArmSpreadAngle: 0,
     mirrorArmRelax: true,
@@ -1504,6 +1594,7 @@ export function isLegacyBuiltinCanonicalPreset(preset: {
 
 export class ProceduralRigController {
   private readonly charRoot: THREE.Object3D;
+  private readonly modelRoot: THREE.Object3D;
   private readonly allBones = new Map<string, CapturedBone>();
   private readonly allBonesLower = new Map<string, CapturedBone>();
   private readonly footAnchors: CapturedFootAnchor[] = [];
@@ -1563,6 +1654,7 @@ export class ProceduralRigController {
   private explicitRightHandObjectRadius = 0;
   private explicitLeftHandObjectRadius = 0;
   private mouthTargets: MouthAnimTargets | null = null;
+  private proceduralFaceRig: ProceduralFaceRigController;
   private speechOwnerKey: string | null = null;
   private readonly speechVisemeFrame: SpeechVisemeFrame = createNeutralSpeechVisemeFrame();
   private speechHeadBobSmooth = 0;
@@ -1578,10 +1670,14 @@ export class ProceduralRigController {
     defaultSlotPresets?: Partial<Record<CustomClipSlot, string>>
   ) {
     this.charRoot = charRoot;
+    this.modelRoot = modelClone;
+    this.proceduralFaceRig = new ProceduralFaceRigController(modelClone, charRoot);
     this.settings = {
       ...settings,
       boneMap: { ...settings.boneMap },
       invertedRoles: settings.invertedRoles ? { ...settings.invertedRoles } : undefined,
+      meshJawRig: settings.meshJawRig ? { ...settings.meshJawRig } : undefined,
+      proceduralFaceRig: cloneProceduralFaceRigSettings(settings.proceduralFaceRig),
     };
     this.customAnimations = customAnimations ? [...customAnimations] : [];
     this.defaultSlotPresets = defaultSlotPresets ? { ...defaultSlotPresets } : {};
@@ -1658,7 +1754,14 @@ export class ProceduralRigController {
     });
 
     this.sculptedHands = collectSculptedHandTargets(modelClone);
-    this.mouthTargets = collectMouthAnimTargets(modelClone, this.charRoot);
+    this.proceduralFaceRig.applySettings(this.settings.proceduralFaceRig, this.settings.boneMap);
+    this.mouthTargets = collectMouthAnimTargets(
+      modelClone,
+      this.charRoot,
+      this.settings.boneMap,
+      this.proceduralFaceRig.isEnabled() ? { mode: 'off' } : this.settings.meshJawRig
+    );
+    invalidateFacePartsCache(this.charRoot);
     this.handBases = {
       left: this.captureHandBasis('left'),
       right: this.captureHandBasis('right'),
@@ -2052,8 +2155,14 @@ export class ProceduralRigController {
       lid.node.rotation.x = THREE.MathUtils.lerp(lid.minOpenRad, lid.maxCloseRad, frac);
     }
 
-    // Also drive natural Eye_Blink_L/R morph targets on external CC4/CC5/ARKit GLBs
-    applyAutoBlinkToExternalFace(this.charRoot, blinkT);
+    // Also drive natural Eye_Blink_L/R morph targets & mapped eyelid bones on external GLBs
+    const skipExternalBlink =
+      this.testOverride?.kind === 'role' ||
+      this.testOverride?.kind === 'manualBone' ||
+      this.testOverride?.kind === 'poseSnapshot';
+    if (!skipExternalBlink) {
+      applyAutoBlinkToExternalFace(this.charRoot, blinkT, this.settings.boneMap);
+    }
   }
 
   public getBoneCount(): number {
@@ -2162,11 +2271,45 @@ export class ProceduralRigController {
     return this.getBoneNode(this.settings.boneMap[role]);
   }
 
+  public getProceduralFaceRig(): ProceduralFaceRigController {
+    return this.proceduralFaceRig;
+  }
+
+  public estimateProceduralFaceRigDefaults(): ProceduralFaceRigSettings {
+    return estimateDefaultProceduralFaceRig(this.modelRoot, this.charRoot, this.settings.boneMap);
+  }
+
+  public setFaceCameraWorldPosition(pos: THREE.Vector3) {
+    this.proceduralFaceRig.setCameraWorldPosition(pos);
+  }
+
+  public setFaceGazeTargetWorld(pos: THREE.Vector3 | null) {
+    this.proceduralFaceRig.setGazeTargetWorld(pos);
+  }
+
+  public setFaceTestPose(pose: FaceRigTestPose | null) {
+    this.proceduralFaceRig.setTestPose(pose);
+  }
+
+  private refreshFacialTargets() {
+    this.resetToRestPose();
+    this.proceduralFaceRig.applySettings(this.settings.proceduralFaceRig, this.settings.boneMap);
+    this.mouthTargets = collectMouthAnimTargets(
+      this.modelRoot,
+      this.charRoot,
+      this.settings.boneMap,
+      this.proceduralFaceRig.isEnabled() ? { mode: 'off' } : this.settings.meshJawRig
+    );
+    invalidateFacePartsCache(this.charRoot);
+  }
+
   public updateSettings(next: CustomRigSettings) {
     this.settings = {
       ...next,
       boneMap: { ...next.boneMap },
       invertedRoles: next.invertedRoles ? { ...next.invertedRoles } : undefined,
+      meshJawRig: next.meshJawRig ? { ...next.meshJawRig } : undefined,
+      proceduralFaceRig: cloneProceduralFaceRigSettings(next.proceduralFaceRig),
     };
     this.fallbackSlotPresets.clear();
     this.captureFootAnchors();
@@ -2174,6 +2317,7 @@ export class ProceduralRigController {
       left: this.captureHandBasis('left'),
       right: this.captureHandBasis('right'),
     };
+    this.refreshFacialTargets();
   }
 
   private captureFootAnchors() {
@@ -2358,6 +2502,7 @@ export class ProceduralRigController {
       cap.charRestY = wp.y;
     });
     this.captureFootAnchors();
+    this.refreshFacialTargets();
   }
 
   public hasMappedBones(): boolean {
@@ -2646,7 +2791,10 @@ export class ProceduralRigController {
 
       if (this.mouthTargets) {
         this.mouthTargets.forceDriveJawBone = vf.forceDriveJawBone ?? null;
-        this.mouthTargets.flipJawAxis = Boolean(vf.flipJawAxis);
+        this.mouthTargets.flipJawAxis =
+          Boolean(vf.flipJawAxis) !== Boolean(this.settings.invertedRoles?.jaw);
+        this.mouthTargets.jawHingeAxis =
+          vf.jawHingeAxis ?? this.settings.jawHingeAxis ?? 'auto';
         applySpeechVisemeToMouth(this.mouthTargets, this.speechVisemeFrame, safeDt);
       }
       const autoOn = vf.autoBlink !== false;
@@ -2658,7 +2806,16 @@ export class ProceduralRigController {
         autoBlinkT: effectiveBlink,
         lookYaw: vf.lookYaw,
         lookPitch: vf.lookPitch,
+        boneMap: this.settings.boneMap,
       });
+      if (this.proceduralFaceRig.isEnabled()) {
+        this.proceduralFaceRig.update(safeDt, this.speechVisemeFrame, vf.face, {
+          lookYaw: vf.lookYaw,
+          lookPitch: vf.lookPitch,
+          externalBlinkT: vf.blinkPulse,
+          autoBlinkOverride: autoOn,
+        });
+      }
       this.hadVoiceOverride = true;
 
       pitchRad = vf.headPitch;
@@ -2668,7 +2825,7 @@ export class ProceduralRigController {
         Math.abs(pitchRad) > 0.0005 || Math.abs(yawRad) > 0.0005 || Math.abs(rollRad) > 0.0005;
     } else {
       if (this.hadVoiceOverride) {
-        resetVoiceFace(this.charRoot);
+        resetVoiceFace(this.charRoot, this.settings.boneMap);
         this.hadVoiceOverride = false;
         this.speechVisemeFrame.upperMouthCurve = 0;
         this.speechVisemeFrame.upperTeethCurve = 0;
@@ -2709,7 +2866,12 @@ export class ProceduralRigController {
       }
 
       if (this.mouthTargets) {
+        this.mouthTargets.flipJawAxis = Boolean(this.settings.invertedRoles?.jaw);
+        this.mouthTargets.jawHingeAxis = this.settings.jawHingeAxis ?? 'auto';
         applySpeechVisemeToMouth(this.mouthTargets, this.speechVisemeFrame, safeDt);
+      }
+      if (this.proceduralFaceRig.isEnabled()) {
+        this.proceduralFaceRig.update(safeDt, this.speechVisemeFrame, null);
       }
 
       const tgtBob = this.speechVisemeFrame.isSpeaking ? this.speechVisemeFrame.headBob : 0;
@@ -4336,7 +4498,17 @@ export class ProceduralRigController {
       !this.testOverride ||
       this.testOverride.kind === 'logicChainPreview' ||
       this.testOverride.kind === 'presetPreview';
-    this.updateSpeechAnimation(rawClampedDt, allowHeadBob);
+    const isDirectRigPosing =
+      this.voiceOverride === null &&
+      !this.speechOwnerKey &&
+      !this.hadVoiceOverride &&
+      (this.testOverride?.kind === 'role' ||
+        this.testOverride?.kind === 'manualBone' ||
+        this.testOverride?.kind === 'poseSnapshot' ||
+        this.testOverride?.kind === 'presetPreview');
+    if (!isDirectRigPosing) {
+      this.updateSpeechAnimation(rawClampedDt, allowHeadBob);
+    }
   }
 
   private evaluateUpdatePose(clampedDt: number, slot: CustomClipSlot, speed: number) {
@@ -4624,6 +4796,23 @@ export class ProceduralRigController {
       } else if (role === 'leftFoot' || role === 'rightFoot') {
         const isR = role === 'rightFoot';
         this.applyCharSpacePose(role, w * 0.55, 0, 0, isR);
+      } else if (role === 'jaw') {
+        this.applyCharSpacePose(role, Math.max(0, w) * 0.42, 0, 0);
+      } else if (role === 'leftEye' || role === 'rightEye') {
+        this.applyCharSpacePose(role, Math.cos(this.elapsed * 3.1) * 0.22, w * 0.34, 0);
+      } else if (
+        role === 'leftUpperEyelid' ||
+        role === 'rightUpperEyelid' ||
+        role === 'leftLowerEyelid' ||
+        role === 'rightLowerEyelid'
+      ) {
+        const isLower = role === 'leftLowerEyelid' || role === 'rightLowerEyelid';
+        this.applyCharSpacePose(role, (isLower ? -1 : 1) * Math.max(0, w) * 0.48, 0, 0);
+      } else if (role === 'leftBrow' || role === 'rightBrow') {
+        const isR = role === 'rightBrow';
+        this.applyCharSpacePose(role, -w * 0.24, 0, (isR ? -1 : 1) * w * 0.16);
+      } else if (role === 'upperTeeth' || role === 'lowerTeeth' || role === 'tongue') {
+        this.applyCharSpacePose(role, Math.max(0, w) * 0.28, 0, 0);
       } else {
         this.applyCharSpacePose(role, w * 0.22, Math.cos(this.elapsed * 3.2) * 0.28, w * 0.12);
       }

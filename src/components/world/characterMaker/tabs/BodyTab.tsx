@@ -229,6 +229,60 @@ export const BodyTab: React.FC<BodyTabProps> = ({
                               applyMuzzleUpdate((prev) => ({ ...prev, color: hex }))
                             )}
 
+                            {(ext.muzzle.preset === 'horseMuzzle' ||
+                              (doc.presetId === 'storyHorse' && ext.muzzle.preset === 'custom')) && (
+                              <div className="p-2.5 rounded-xl bg-[#E6F0E4] dark:bg-[#1B2F23] border-2 border-[#365B43] space-y-2">
+                                <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#3C5C47] dark:text-[#9CB0A3]">
+                                  Nose Color Patch
+                                </div>
+                                {renderSliderRow(
+                                  'Height (Shrink ↔ Grow)',
+                                  ext.muzzle.patchHeight ?? 1.0,
+                                  0.2,
+                                  3.0,
+                                  0.02,
+                                  (val) => applyMuzzleUpdate((prev) => ({ ...prev, patchHeight: val })),
+                                  '×'
+                                )}
+                                {renderSliderRow(
+                                  'Depth (Shrink ↔ Grow)',
+                                  ext.muzzle.patchDepth ?? 1.0,
+                                  0.15,
+                                  3.0,
+                                  0.02,
+                                  (val) => applyMuzzleUpdate((prev) => ({ ...prev, patchDepth: val })),
+                                  '×'
+                                )}
+                                {renderSliderRow(
+                                  'High / Low Placement',
+                                  ext.muzzle.patchOffsetY ?? 0,
+                                  -0.12,
+                                  0.12,
+                                  0.002,
+                                  (val) => applyMuzzleUpdate((prev) => ({ ...prev, patchOffsetY: val })),
+                                  'm'
+                                )}
+                                {renderSliderRow(
+                                  'Front / Back Placement',
+                                  ext.muzzle.patchOffsetZ ?? 0,
+                                  -0.14,
+                                  0.1,
+                                  0.002,
+                                  (val) => applyMuzzleUpdate((prev) => ({ ...prev, patchOffsetZ: val })),
+                                  'm'
+                                )}
+                                {renderSliderRow(
+                                  'Side Angle Tilt (Straighten ↔ Angle)',
+                                  ext.muzzle.patchTiltDeg ?? 0,
+                                  -45,
+                                  45,
+                                  1,
+                                  (val) => applyMuzzleUpdate((prev) => ({ ...prev, patchTiltDeg: val })),
+                                  '°'
+                                )}
+                              </div>
+                            )}
+
                             <div className="p-2.5 rounded-xl bg-[#E6F0E4] dark:bg-[#1B2F23] border-2 border-[#365B43] space-y-2">
                               <label className="flex items-center justify-between text-xs font-extrabold cursor-pointer">
                                 <span>Muzzle Nostrils (Horse / Cow / Bull)</span>

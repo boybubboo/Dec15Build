@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SpeechVisemeFrame } from '../../utils/audio/gibberishSpeech';
+import type { JawHingeAxis, MeshJawRigSettings, RigBoneRole } from '../../types/motion';
 import {
   attachTeethSpeechMorphTargets,
   attachTongueSpeechMorphTargets,
@@ -50,12 +51,16 @@ interface MorphBinding {
 }
 
 interface ExternalBoneRigPart {
-  bone: THREE.Bone;
+  bone: THREE.Object3D;
   restQuat: THREE.Quaternion;
   restPos: THREE.Vector3;
   restScale: THREE.Vector3;
   /** Character-space +X axis expressed in bone.parent local coordinates (positive angle opens jaw / drops tip). */
   openAxisParent: THREE.Vector3;
+  /** Bone-local rest X/Y/Z axes expressed in bone.parent local coordinates for explicit jawHingeAxis overrides. */
+  localXAxisParent: THREE.Vector3;
+  localYAxisParent: THREE.Vector3;
+  localZAxisParent: THREE.Vector3;
   /** Character-space +Z axis expressed in bone.parent local coordinates (unit vector). */
   forwardAxisParent: THREE.Vector3;
   /** Character-space +Y (up) axis expressed in bone local coordinates (unit vector) for vertical height scaling. */
@@ -66,18 +71,53 @@ interface ExternalBoneRigPart {
   forwardTravelParent: THREE.Vector3;
 }
 
+export const DEFAULT_MESH_JAW_RIG: Required<MeshJawRigSettings> = {
+  mode: 'auto',
+  pivotY: 0.34,
+  pivotZ: 0.44,
+  splitY: 0.42,
+};
+
+interface SynthMeshJawBinding {
+  mesh: THREE.Mesh;
+  openIdx: number;
+  wideIdx: number;
+  roundIdx: number;
+  smileIdx: number;
+}
+
+function isSynthMorphName(name: string): boolean {
+  return name.startsWith('_synth');
+}
+
 export interface VoiceRigInspectionReport {
-  mode: 'characterMaker' | 'blendshapes' | 'jawBone' | 'hybrid' | 'fallbackFlat' | 'none';
+  mode:
+    | 'characterMaker'
+    | 'proceduralFaceRig'
+    | 'blendshapes'
+    | 'jawBone'
+    | 'meshJaw'
+    | 'hybrid'
+    | 'fallbackFlat'
+    | 'none';
   isCCBaseHybrid: boolean;
+  proceduralFaceRigActive: boolean;
   meshCount: number;
   meshesWithMorphs: { name: string; morphCount: number; sampleNames: string[] }[];
   totalMorphTargets: number;
   matchedMouthChannels: Record<string, string[]>;
   matchedFaceChannels: Record<string, string[]>;
   jawBoneName: string | null;
+  jawBoneVertexCount: number;
+  eyeBoneVertexCounts: Record<string, number>;
+  boneVertexCounts: Record<string, number>;
+  meshJawActive: boolean;
+  meshJawVertexCount: number;
   tongueBoneNames: string[];
   teethBoneNames: string[];
   eyeBoneNames: string[];
+  eyelidBoneNames: string[];
+  browBoneNames: string[];
   headBoneName: string | null;
   allMorphNames: string[];
   allBoneNames: string[];
@@ -92,6 +132,7 @@ export interface VoiceRigInspectionReport {
 
 export interface MouthAnimTargets {
   morphBindings: MorphBinding[];
+  synthMeshJawBindings: SynthMeshJawBinding[];
   hasNativeMouth: boolean;
   hasExternalJawOpenMorph: boolean;
   /** True for Reallusion CC4/CC5 rigs where Jaw_Open / V_Open require CC_Base_JawRoot bone rotation alongside morphs. */
@@ -111,7 +152,7 @@ export interface MouthAnimTargets {
   fallbackFlatMouth: THREE.Object3D | null;
   fallbackFlatMouthRestScale: THREE.Vector3;
   fallbackFlatMouthRestPosY: number;
-  fallbackJawBone: THREE.Bone | null;
+  fallbackJawBone: THREE.Object3D | null;
   fallbackJawRestRotX: number;
   jawRig: ExternalBoneRigPart | null;
   upperTeethBoneRig: ExternalBoneRigPart | null;
@@ -120,6 +161,7 @@ export interface MouthAnimTargets {
   /** Optional runtime override for external GLBs: null = auto (ON for CC_Base hybrid or bone-only rigs). */
   forceDriveJawBone: boolean | null;
   flipJawAxis: boolean;
+  jawHingeAxis: JawHingeAxis;
   // Smoothed state (zero per-frame allocations)
   curClose: number;
   curOpenAh: number;
@@ -443,38 +485,78 @@ function hasNativeMouthMorphs(geo: THREE.BufferGeometry): boolean {
   );
 }
 
-function isJawBoneName(name: string): boolean {
-  const low = name.toLowerCase();
-  if (low.includes('upper') || low.includes('end') || low.includes('nub') || low.includes('tip')) {
+export function scoreJawBoneName(name: string): number {
+  const low = name.toLowerCase().trim();
+  if (!low) return 0;
+  if (/(upper|end|nub|tip|effector|ik|target|pole|socket|twist|roll|jawline)/.test(low)) {
+    return 0;
+  }
+  if (low === 'cc_base_jawroot' || low === 'rl_jawroot' || low === 'jawroot' || low === 'jaw_root') {
+    return 12;
+  }
+  if (/^(?:cc_base_|rl_|tripo_|mixamorig\d*:?|bip\d*[_.\-\s]?|def[_.\-]|j_bip_)?(?:lower_?)?jaw(?:$|[_.\-\s]?(?:root|bone|jnt|joint|base|main|mid|m|c|0?1))$/.test(low)) {
+    return 10;
+  }
+  if (/(?:^|[_.\-:\s])(?:lower_?)?jaw(?:$|[_.\-:\s\d]|root|bone|jnt|joint|ctrl|base|lower|mid|main)/.test(low)) {
+    return 8;
+  }
+  if (/^(?:cc_base_|rl_|tripo_)?jaw/.test(low) && !/upper|end|nub|tip/.test(low)) {
+    return 7;
+  }
+  if (/(?:^|[_.\-:\s])(?:mandible|lower_?mouth|mouth_?lower|mouth_?jaw)(?:$|[_.\-:\s\d])/.test(low)) {
+    return 6;
+  }
+  if (/(?:^|[_.\-:\s]|cc_base_|rl_|tripo_|mixamorig\d*:?)chin(?:$|[_.\-:\s\d])/.test(low)) {
+    return 4;
+  }
+  return 0;
+}
+
+export function isJawBoneName(name: string): boolean {
+  return scoreJawBoneName(name) > 0;
+}
+
+export function isEyeballBoneName(name: string): boolean {
+  const low = name.toLowerCase().trim();
+  if (!low) return false;
+  if (/(brow|lash|lid|socket|end|nub|tip|target|ik|pole|aim|look|corner|bag|cheek|squint|tear|caruncle|occlusion|highlight)/.test(low)) {
     return false;
   }
   return (
-    low === 'jaw' ||
-    low === 'lowerjaw' ||
-    low === 'lower_jaw' ||
-    low.endsWith('_jaw') ||
-    low.endsWith(':jaw') ||
-    low.includes('jawroot') ||
-    low.includes('jaw_root') ||
-    low.includes('jawbone') ||
-    /^cc_base_jaw/.test(low)
+    /^(?:cc_base_[lr]_eye|eye_?[lr]|[lr]_?eye|left_?eye|right_?eye|eye_?left|eye_?right|eyeball_?[lr]|[lr]_?eyeball)(?:[_.\-\s]?\d+)?$/.test(low) ||
+    /(?:^|[_.\-:\s]|mixamorig\d*|cc_base_|rl_|tripo_|bip\d*[_.\-\s]?|def[_.\-]|j_bip_)(?:l|r|left|right)[_.\-\s]?(?:eyeball|eye)(?:$|[_.\-:\s\d])/.test(low) ||
+    /(?:^|[_.\-:\s]|mixamorig\d*|cc_base_|rl_|tripo_|bip\d*[_.\-\s]?|def[_.\-]|j_bip_)(?:eyeball|eye)[_.\-\s]?(?:l|r|left|right)(?:$|[_.\-:\s\d])/.test(low)
   );
 }
 
-function isTongueBoneName(name: string): boolean {
+export function isEyelidBoneName(name: string): boolean {
+  const low = name.toLowerCase().trim();
+  if (!low) return false;
+  if (/(end|nub|tip|effector|ik|target|pole|lash|brow|socket)/.test(low)) return false;
+  return /(?:eye_?lid|upper_?lid|lower_?lid|top_?lid|bot(?:tom)?_?lid|(?:^|[_.\-:\s])lid(?:$|[_.\-:\s\d]|_[lr]|_u|_d|up|down|top|bot))/.test(low);
+}
+
+export function isBrowBoneName(name: string): boolean {
+  const low = name.toLowerCase().trim();
+  if (!low) return false;
+  if (/(end|nub|tip|effector|ik|target|pole)/.test(low)) return false;
+  return /(?:eye_?brow|(?:^|[_.\-:\s]|cc_base_|rl_|tripo_|def[_.\-]|mixamorig\d*:?)brow(?:$|[_.\-:\s\d]|_[lr]|in|out|mid|inner|outer|left|right))/.test(low);
+}
+
+export function isTongueBoneName(name: string): boolean {
   const low = name.toLowerCase();
   if (low.includes('end') || low.includes('nub') || low.includes('effector')) return false;
   return low.includes('tongue');
 }
 
-function isTeethBoneName(name: string): boolean {
+export function isTeethBoneName(name: string): boolean {
   const low = name.toLowerCase();
   if (low.includes('end') || low.includes('nub') || low.includes('effector')) return false;
   return low.includes('teeth') || low.includes('tooth');
 }
 
 function captureExternalBoneRigPart(
-  bone: THREE.Bone,
+  bone: THREE.Object3D,
   charRoot: THREE.Object3D,
   worldTravelMeters = 0.045
 ): ExternalBoneRigPart {
@@ -504,6 +586,11 @@ function captureExternalBoneRigPart(
   const upAxisParent = _charY.clone().applyQuaternion(_tmpQuatB).normalize();
   const forwardAxisParent = _charZ.clone().applyQuaternion(_tmpQuatB).normalize();
 
+  // Bone-local rest axes expressed in bone.parent local coordinates (for explicit X/Y/Z hinge overrides)
+  const localXAxisParent = new THREE.Vector3(1, 0, 0).applyQuaternion(restQuat).normalize();
+  const localYAxisParent = new THREE.Vector3(0, 1, 0).applyQuaternion(restQuat).normalize();
+  const localZAxisParent = new THREE.Vector3(0, 0, 1).applyQuaternion(restQuat).normalize();
+
   // Scale-compensated translation step in bone.parent local coordinates so centimeter (0.01)
   // and meter (1.0) FBX->GLB armatures move the exact same visible distance in world space.
   const sx = Math.max(1e-4, Math.abs(_tmpParentScale.x));
@@ -526,6 +613,9 @@ function captureExternalBoneRigPart(
     restPos,
     restScale,
     openAxisParent,
+    localXAxisParent,
+    localYAxisParent,
+    localZAxisParent,
     forwardAxisParent,
     upAxisBoneLocal,
     upTravelParent,
@@ -534,16 +624,374 @@ function captureExternalBoneRigPart(
 }
 
 /**
+ * Counts how many mesh vertices each bone actually deforms across all SkinnedMeshes
+ * (plus any rigid Mesh directly parented under a bone). Helps detect unweighted facial
+ * bones common in auto-rigged GLB exports (e.g. Tripo AI ActorCore).
+ */
+export function computeSkinnedBoneVertexCounts(root: THREE.Object3D): Map<string, number> {
+  const counts = new Map<string, number>();
+  const addCount = (name: string, n: number) => {
+    if (!name || n <= 0) return;
+    counts.set(name, (counts.get(name) ?? 0) + n);
+  };
+
+  root.traverse((obj) => {
+    const sm = obj as THREE.SkinnedMesh;
+    if (sm.isSkinnedMesh && sm.skeleton && sm.geometry) {
+      const sIdx = sm.geometry.getAttribute('skinIndex');
+      const sWgt = sm.geometry.getAttribute('skinWeight');
+      const bones = sm.skeleton.bones;
+      if (sIdx && sWgt && bones.length > 0) {
+        const boneCounts = new Uint32Array(bones.length);
+        const count = Math.min(sIdx.count, sWgt.count);
+        for (let i = 0; i < count; i++) {
+          const w0 = sWgt.getX(i);
+          const w1 = sWgt.getY(i);
+          const w2 = sWgt.getZ(i);
+          const w3 = sWgt.getW(i);
+          const i0 = w0 > 0.01 ? Math.round(sIdx.getX(i)) : -1;
+          const i1 = w1 > 0.01 ? Math.round(sIdx.getY(i)) : -1;
+          const i2 = w2 > 0.01 ? Math.round(sIdx.getZ(i)) : -1;
+          const i3 = w3 > 0.01 ? Math.round(sIdx.getW(i)) : -1;
+          if (i0 >= 0 && i0 < bones.length) boneCounts[i0]++;
+          if (i1 >= 0 && i1 < bones.length && i1 !== i0) boneCounts[i1]++;
+          if (i2 >= 0 && i2 < bones.length && i2 !== i0 && i2 !== i1) boneCounts[i2]++;
+          if (i3 >= 0 && i3 < bones.length && i3 !== i0 && i3 !== i1 && i3 !== i2) boneCounts[i3]++;
+        }
+        for (let b = 0; b < bones.length; b++) {
+          if (boneCounts[b] > 0 && bones[b]?.name) {
+            addCount(bones[b].name, boneCounts[b]);
+          }
+        }
+        return;
+      }
+    }
+
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh && !sm.isSkinnedMesh && mesh.geometry) {
+      const pos = mesh.geometry.getAttribute('position');
+      if (!pos || pos.count === 0) return;
+      let p: THREE.Object3D | null = mesh.parent;
+      while (p && p !== root) {
+        if ((p as THREE.Bone).isBone && p.name) {
+          addCount(p.name, pos.count);
+          break;
+        }
+        p = p.parent;
+      }
+    }
+  });
+
+  return counts;
+}
+
+function clearSynthMeshJawTargets(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const baseGeom = mesh.userData._synthJawBaseGeometry as THREE.BufferGeometry | undefined;
+    const activeGeom = mesh.userData._synthJawActiveGeometry as THREE.BufferGeometry | undefined;
+    if (baseGeom && mesh.geometry === activeGeom) {
+      mesh.geometry = baseGeom;
+      mesh.updateMorphTargets();
+      activeGeom?.dispose();
+    }
+    delete mesh.userData._synthJawActiveGeometry;
+    delete mesh.userData._synthJawActive;
+    delete mesh.userData._synthJawVertexCount;
+  });
+}
+
+function buildSynthMeshJawBindings(
+  candidateMeshes: THREE.Mesh[],
+  root: THREE.Object3D,
+  charRoot: THREE.Object3D,
+  headBone: THREE.Object3D | null,
+  cfgInput?: MeshJawRigSettings
+): SynthMeshJawBinding[] {
+  const cfg = {
+    pivotY: THREE.MathUtils.clamp(cfgInput?.pivotY ?? DEFAULT_MESH_JAW_RIG.pivotY, 0.05, 0.85),
+    pivotZ: THREE.MathUtils.clamp(cfgInput?.pivotZ ?? DEFAULT_MESH_JAW_RIG.pivotZ, 0.0, 0.95),
+    splitY: THREE.MathUtils.clamp(cfgInput?.splitY ?? DEFAULT_MESH_JAW_RIG.splitY, 0.1, 0.85),
+  };
+
+  const headDescendantBones = new Set<THREE.Object3D>();
+  if (headBone) {
+    headBone.traverse((n) => headDescendantBones.add(n));
+  }
+
+  charRoot.updateWorldMatrix(true, true);
+  const rootWorldInv = charRoot.matrixWorld.clone().invert();
+  const charBox = new THREE.Box3().setFromObject(root);
+  const charBoxMinChar = charBox.min.clone().applyMatrix4(rootWorldInv);
+  const charBoxMaxChar = charBox.max.clone().applyMatrix4(rootWorldInv);
+  const charMinY = Math.min(charBoxMinChar.y, charBoxMaxChar.y);
+  const charMaxY = Math.max(charBoxMinChar.y, charBoxMaxChar.y);
+  const charH = Math.max(0.05, charMaxY - charMinY);
+
+  interface MeshHeadPrep {
+    mesh: THREE.Mesh;
+    baseGeom: THREE.BufferGeometry;
+    meshToChar: THREE.Matrix4;
+    charToMeshLinear: THREE.Matrix3;
+    wHead: Float32Array;
+    headVertCount: number;
+  }
+
+  const preps: MeshHeadPrep[] = [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const vTmp = new THREE.Vector3();
+
+  for (let mIdx = 0; mIdx < candidateMeshes.length; mIdx++) {
+    const mesh = candidateMeshes[mIdx];
+    const baseGeom = (mesh.userData._synthJawBaseGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+    if (!baseGeom) continue;
+    // Never overwrite real GLB morph targets
+    if ((baseGeom.morphAttributes?.position?.length ?? 0) > 0) continue;
+    const posAttr = baseGeom.getAttribute('position');
+    if (!posAttr || posAttr.count < 6) continue;
+
+    const meshToChar = new THREE.Matrix4().multiplyMatrices(rootWorldInv, mesh.matrixWorld);
+    const charToMesh = meshToChar.clone().invert();
+    const charToMeshLinear = new THREE.Matrix3().setFromMatrix4(charToMesh);
+
+    const sm = mesh as THREE.SkinnedMesh;
+    const sIdx = sm.isSkinnedMesh ? baseGeom.getAttribute('skinIndex') : null;
+    const sWgt = sm.isSkinnedMesh ? baseGeom.getAttribute('skinWeight') : null;
+    const headIndices = new Set<number>();
+    if (sm.isSkinnedMesh && sm.skeleton && headDescendantBones.size > 0) {
+      sm.skeleton.bones.forEach((b, idx) => {
+        if (headDescendantBones.has(b)) headIndices.add(idx);
+      });
+    }
+
+    const vCount = posAttr.count;
+    const wHead = new Float32Array(vCount);
+    let headVertCount = 0;
+
+    if (sIdx && sWgt && headIndices.size > 0) {
+      for (let i = 0; i < vCount; i++) {
+        let w = 0;
+        if (headIndices.has(Math.round(sIdx.getX(i)))) w += sWgt.getX(i);
+        if (headIndices.has(Math.round(sIdx.getY(i)))) w += sWgt.getY(i);
+        if (headIndices.has(Math.round(sIdx.getZ(i)))) w += sWgt.getZ(i);
+        if (headIndices.has(Math.round(sIdx.getW(i)))) w += sWgt.getW(i);
+        if (w > 0.02) {
+          wHead[i] = Math.min(1, w);
+          if (w >= 0.35) {
+            vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(meshToChar);
+            if (vTmp.x < minX) minX = vTmp.x;
+            if (vTmp.x > maxX) maxX = vTmp.x;
+            if (vTmp.y < minY) minY = vTmp.y;
+            if (vTmp.y > maxY) maxY = vTmp.y;
+            if (vTmp.z < minZ) minZ = vTmp.z;
+            if (vTmp.z > maxZ) maxZ = vTmp.z;
+            headVertCount++;
+          }
+        }
+      }
+    } else if (!sm.isSkinnedMesh || headIndices.size === 0) {
+      // Unskinned mesh or no head bone: use top 32% of character height
+      const yCutLo = charMinY + charH * 0.68;
+      const yCutHi = charMinY + charH * 0.76;
+      for (let i = 0; i < vCount; i++) {
+        vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(meshToChar);
+        const w = THREE.MathUtils.smoothstep(vTmp.y, yCutLo, yCutHi);
+        if (w > 0.02) {
+          wHead[i] = w;
+          if (w >= 0.35) {
+            if (vTmp.x < minX) minX = vTmp.x;
+            if (vTmp.x > maxX) maxX = vTmp.x;
+            if (vTmp.y < minY) minY = vTmp.y;
+            if (vTmp.y > maxY) maxY = vTmp.y;
+            if (vTmp.z < minZ) minZ = vTmp.z;
+            if (vTmp.z > maxZ) maxZ = vTmp.z;
+            headVertCount++;
+          }
+        }
+      }
+    }
+
+    if (headVertCount >= 6) {
+      preps.push({ mesh, baseGeom, meshToChar, charToMeshLinear, wHead, headVertCount });
+    }
+  }
+
+  if (preps.length === 0 || !Number.isFinite(minY) || maxY - minY < 1e-4) {
+    return [];
+  }
+
+  const headW = Math.max(1e-4, maxX - minX);
+  const headH = Math.max(1e-4, maxY - minY);
+  const headD = Math.max(1e-4, maxZ - minZ);
+  const midX = (minX + maxX) * 0.5;
+  const pivotY = minY + headH * cfg.pivotY;
+  const pivotZ = minZ + headD * cfg.pivotZ;
+  const splitY = minY + headH * cfg.splitY;
+  const bandY = headH * 0.16;
+  const openAngleRad = 0.44; // ~25 deg hinge drop around +X
+  const cosA = Math.cos(openAngleRad);
+  const sinA = Math.sin(openAngleRad);
+  const deltaChar = new THREE.Vector3();
+  const deltaLocal = new THREE.Vector3();
+  const bindings: SynthMeshJawBinding[] = [];
+
+  for (let pIdx = 0; pIdx < preps.length; pIdx++) {
+    const { mesh, baseGeom, meshToChar, charToMeshLinear, wHead } = preps[pIdx];
+    const posAttr = baseGeom.getAttribute('position');
+    const vCount = posAttr.count;
+    const openArr = new Float32Array(vCount * 3);
+    const wideArr = new Float32Array(vCount * 3);
+    const roundArr = new Float32Array(vCount * 3);
+    const smileArr = new Float32Array(vCount * 3);
+    let affectedCount = 0;
+
+    for (let i = 0; i < vCount; i++) {
+      const wh = wHead[i];
+      if (wh <= 0.01) continue;
+      vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(meshToChar);
+
+      // Forward mask: 0 behind jaw pivot, smoothly 1 forward toward chin/snout
+      const mZ = THREE.MathUtils.smoothstep(vTmp.z, pivotZ - headD * 0.06, pivotZ + headD * 0.22);
+      if (mZ <= 0.005) continue;
+
+      // Vertical lower-jaw mask: 1 below mouth split line, smooth feather above it so upper snout/eyes stay locked
+      const mY = 1 - THREE.MathUtils.smoothstep(vTmp.y, splitY - bandY * 0.35, splitY + bandY * 0.65);
+      const wJaw = wh * mY * mZ;
+
+      // Localized lip band around mouth split line for wide / round / smile shaping
+      const dySplit = (vTmp.y - splitY) / Math.max(1e-4, headH * 0.18);
+      const mLipY = Math.exp(-dySplit * dySplit);
+      const mLipZ = THREE.MathUtils.smoothstep(vTmp.z, pivotZ + headD * 0.05, pivotZ + headD * 0.34);
+      const wMouth = wh * mLipY * mLipZ;
+
+      if (wJaw <= 0.005 && wMouth <= 0.005) continue;
+      if (wJaw > 0.08) affectedCount++;
+
+      const idx3 = i * 3;
+      const relX = vTmp.x - midX;
+
+      if (wJaw > 0.005) {
+        // Rotate (P - jawPivot) around Character +X by +openAngleRad (drops front snout/chin downward)
+        const ry = vTmp.y - pivotY;
+        const rz = vTmp.z - pivotZ;
+        const rotY = ry * cosA - rz * sinA;
+        const rotZ = ry * sinA + rz * cosA;
+        deltaChar.set(
+          0,
+          (rotY - ry - headH * 0.038) * wJaw,
+          (rotZ - rz) * wJaw
+        );
+        deltaLocal.copy(deltaChar).applyMatrix3(charToMeshLinear);
+        openArr[idx3] = deltaLocal.x;
+        openArr[idx3 + 1] = deltaLocal.y;
+        openArr[idx3 + 2] = deltaLocal.z;
+      }
+
+      if (wMouth > 0.005 || wJaw > 0.005) {
+        // Wide (Ee)
+        deltaChar.set(
+          relX * 0.16 * wMouth,
+          -headH * 0.022 * wJaw,
+          -headD * 0.024 * wMouth
+        );
+        deltaLocal.copy(deltaChar).applyMatrix3(charToMeshLinear);
+        wideArr[idx3] = deltaLocal.x;
+        wideArr[idx3 + 1] = deltaLocal.y;
+        wideArr[idx3 + 2] = deltaLocal.z;
+
+        // Round (Oo / Pursed)
+        deltaChar.set(
+          -relX * 0.22 * wMouth,
+          -headH * 0.036 * wJaw,
+          headD * 0.055 * wMouth
+        );
+        deltaLocal.copy(deltaChar).applyMatrix3(charToMeshLinear);
+        roundArr[idx3] = deltaLocal.x;
+        roundArr[idx3 + 1] = deltaLocal.y;
+        roundArr[idx3 + 2] = deltaLocal.z;
+
+        // Smile (lift outer mouth corners upward & slightly outward)
+        const corner = THREE.MathUtils.smoothstep(Math.abs(relX), headW * 0.05, headW * 0.3);
+        deltaChar.set(
+          relX * 0.1 * wMouth,
+          headH * 0.075 * corner * wMouth,
+          -headD * 0.02 * corner * wMouth
+        );
+        deltaLocal.copy(deltaChar).applyMatrix3(charToMeshLinear);
+        smileArr[idx3] = deltaLocal.x;
+        smileArr[idx3 + 1] = deltaLocal.y;
+        smileArr[idx3 + 2] = deltaLocal.z;
+      }
+    }
+
+    if (affectedCount === 0) continue;
+
+    const prevSynthGeom = mesh.userData._synthJawActiveGeometry as THREE.BufferGeometry | undefined;
+    if (!mesh.userData._synthJawBaseGeometry) {
+      mesh.userData._synthJawBaseGeometry = baseGeom;
+    }
+
+    const hadMorphsBefore = (mesh.geometry?.morphAttributes?.position?.length ?? 0) > 0;
+    const synthGeom = baseGeom.clone();
+    const attrOpen = new THREE.Float32BufferAttribute(openArr, 3);
+    attrOpen.name = '_synthJawOpen';
+    const attrWide = new THREE.Float32BufferAttribute(wideArr, 3);
+    attrWide.name = '_synthMouthWide';
+    const attrRound = new THREE.Float32BufferAttribute(roundArr, 3);
+    attrRound.name = '_synthMouthRound';
+    const attrSmile = new THREE.Float32BufferAttribute(smileArr, 3);
+    attrSmile.name = '_synthMouthSmile';
+
+    synthGeom.morphAttributes.position = [attrOpen, attrWide, attrRound, attrSmile];
+    synthGeom.morphTargetsRelative = true;
+    mesh.geometry = synthGeom;
+    mesh.updateMorphTargets();
+    if (!hadMorphsBefore) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (mat) mat.needsUpdate = true;
+      }
+    }
+    if (prevSynthGeom && prevSynthGeom !== baseGeom) {
+      prevSynthGeom.dispose();
+    }
+    mesh.userData._synthJawActiveGeometry = synthGeom;
+    mesh.userData._synthJawActive = true;
+    mesh.userData._synthJawVertexCount = affectedCount;
+
+    const dict = mesh.morphTargetDictionary ?? {};
+    bindings.push({
+      mesh,
+      openIdx: dict._synthJawOpen ?? -1,
+      wideIdx: dict._synthMouthWide ?? -1,
+      roundIdx: dict._synthMouthRound ?? -1,
+      smileIdx: dict._synthMouthSmile ?? -1,
+    });
+  }
+
+  return bindings;
+}
+
+/**
  * Discovers all speech-animatable mouth structures on a character root:
  * 1. Sculpted 3D recessed mouth morph targets on `OrganicBodyMesh`
  * 2. External GLB blendshapes (CC4/CC5/iClone 8 ExPlus, ARKit 52, VRM/Visemes, including paired L/R targets)
  * 3. 3D `Mouth3DLowerTeeth`, `Mouth3DUpperTeeth`, and `Mouth3DTongue` inside `Mouth3DCavityContents`
- * 4. External jaw, upper/lower teeth & tongue bones (`CC_Base_JawRoot`, `CC_Base_Teeth01/02`, `CC_Base_Tongue01–03`, generic `Jaw`)
- * 5. Legacy flat `CharOpenMouth` / `CharMouth` fallback
+ * 4. External jaw, upper/lower teeth & tongue bones (`CC_Base_JawRoot`, `Jaw_01`, `CC_Base_Teeth01/02`, `CC_Base_Tongue01–03`, or explicit `boneMap` overrides)
+ * 5. Automatic Procedural Mesh-Jaw GPU morph synthesis when an external GLB has 0 mouth morphs and no weighted jaw bone
+ * 6. Legacy flat `CharOpenMouth` / `CharMouth` fallback
  */
 export function collectMouthAnimTargets(
   root: THREE.Object3D,
-  charRoot: THREE.Object3D = root
+  charRoot: THREE.Object3D = root,
+  boneMap?: Partial<Record<RigBoneRole, string>>,
+  meshJawRig?: MeshJawRigSettings
 ): MouthAnimTargets {
   const morphBindings: MorphBinding[] = [];
   const candidateMeshes: THREE.Mesh[] = [];
@@ -551,10 +999,27 @@ export function collectMouthAnimTargets(
   let upperTeeth: THREE.Object3D | null = null;
   let tongue: THREE.Object3D | null = null;
   let fallbackFlatMouth: THREE.Object3D | null = null;
-  let fallbackJawBone: THREE.Bone | null = null;
-  const detectedTongueBones: THREE.Bone[] = [];
-  const detectedTeethBones: THREE.Bone[] = [];
+  let fallbackJawBone: THREE.Object3D | null = null;
+  let detectedHeadBone: THREE.Object3D | null = null;
+  let bestJawScore = 0;
+  const detectedTongueBones: THREE.Object3D[] = [];
+  const detectedTeethBones: THREE.Object3D[] = [];
+  const nodeByName = new Map<string, THREE.Object3D>();
+  const skeletonBoneSet = new Set<THREE.Object3D>();
   let metrics: MouthMorphMetrics = { ...DEFAULT_METRICS };
+
+  root.traverse((obj) => {
+    if (obj.name && !nodeByName.has(obj.name)) {
+      nodeByName.set(obj.name, obj);
+    }
+    const sm = obj as THREE.SkinnedMesh;
+    if (sm.isSkinnedMesh && sm.skeleton) {
+      for (const b of sm.skeleton.bones) {
+        skeletonBoneSet.add(b);
+        if (b.name && !nodeByName.has(b.name)) nodeByName.set(b.name, b);
+      }
+    }
+  });
 
   root.traverse((obj) => {
     if (obj.name === 'Mouth3DCavityContents' && obj.userData?.mouthMetrics) {
@@ -569,14 +1034,23 @@ export function collectMouthAnimTargets(
       fallbackFlatMouth = obj;
     }
 
-    if ((obj as THREE.Bone).isBone) {
-      const bone = obj as THREE.Bone;
-      if (!fallbackJawBone && isJawBoneName(bone.name)) {
-        fallbackJawBone = bone;
-      } else if (isTeethBoneName(bone.name)) {
-        detectedTeethBones.push(bone);
-      } else if (isTongueBoneName(bone.name)) {
-        detectedTongueBones.push(bone);
+    if (obj.userData?._isProceduralFaceBone || obj.userData?._isProceduralFaceMesh) {
+      return;
+    }
+    const isBoneLike = Boolean((obj as THREE.Bone).isBone) || skeletonBoneSet.has(obj);
+    if (isBoneLike) {
+      const low = obj.name.toLowerCase();
+      if (!detectedHeadBone && low.includes('head') && !low.includes('end') && !low.includes('top') && !low.includes('nub')) {
+        detectedHeadBone = obj;
+      }
+      const jScore = scoreJawBoneName(obj.name);
+      if (jScore > bestJawScore) {
+        bestJawScore = jScore;
+        fallbackJawBone = obj;
+      } else if (isTeethBoneName(obj.name)) {
+        detectedTeethBones.push(obj);
+      } else if (isTongueBoneName(obj.name)) {
+        detectedTongueBones.push(obj);
       }
     }
 
@@ -589,12 +1063,26 @@ export function collectMouthAnimTargets(
     }
   });
 
+  // Honor explicit user boneMap overrides for facial bones (works for any bone name or node)
+  if (boneMap?.jaw) {
+    const explicitJaw = nodeByName.get(boneMap.jaw);
+    if (explicitJaw) fallbackJawBone = explicitJaw;
+  }
+
   // Sort external tongue bones so root comes first and tip comes last (e.g. Tongue01 -> Tongue02 -> Tongue03)
   detectedTongueBones.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  if (boneMap?.tongue) {
+    const explicitTongue = nodeByName.get(boneMap.tongue);
+    if (explicitTongue) {
+      const idx = detectedTongueBones.indexOf(explicitTongue);
+      if (idx > 0) detectedTongueBones.splice(idx, 1);
+      if (idx !== 0) detectedTongueBones.unshift(explicitTongue);
+    }
+  }
 
   // Identify upper vs lower teeth bones (CC_Base_Teeth01 = Upper, CC_Base_Teeth02 = Lower; fallback by world Y)
-  let upperTeethBone: THREE.Bone | null = null;
-  let lowerTeethBone: THREE.Bone | null = null;
+  let upperTeethBone: THREE.Object3D | null = boneMap?.upperTeeth ? (nodeByName.get(boneMap.upperTeeth) ?? null) : null;
+  let lowerTeethBone: THREE.Object3D | null = boneMap?.lowerTeeth ? (nodeByName.get(boneMap.lowerTeeth) ?? null) : null;
   for (const tb of detectedTeethBones) {
     const low = tb.name.toLowerCase();
     if (!upperTeethBone && /(upper|top|teeth0?1|tooth0?1|teeth_?u\b|tooth_?u\b)/.test(low)) {
@@ -665,6 +1153,7 @@ export function collectMouthAnimTargets(
 
       if (!hasNative) {
         for (const [rawName, idx] of Object.entries(dict)) {
+          if (isSynthMorphName(rawName)) continue;
           let list = directMorphIndexMap.get(rawName);
           if (!list) {
             list = [];
@@ -674,7 +1163,11 @@ export function collectMouthAnimTargets(
         }
       }
 
-      const ext = hasNative ? createEmptyExternalChannels() : classifyExternalMouthMorphs(dict);
+      const nonSynthDict: Record<string, number> = {};
+      for (const [rawName, idx] of Object.entries(dict)) {
+        if (!isSynthMorphName(rawName)) nonSynthDict[rawName] = idx;
+      }
+      const ext = hasNative ? createEmptyExternalChannels() : classifyExternalMouthMorphs(nonSynthDict);
       if (ext.open.length > 0) hasExternalJawOpenMorph = true;
 
       if (hasNative || hasAnyExternalMorph(ext)) {
@@ -742,8 +1235,38 @@ export function collectMouthAnimTargets(
     !hasNativeMouth &&
     /^cc_base_jaw/i.test(jawRig.bone.name);
 
+  // Automatic Procedural Mesh-Jaw fallback for external GLBs (e.g. Tripo AI ActorCore) that have
+  // 0 mouth shape keys AND either no jaw bone or a jaw bone with 0 skinned vertices.
+  const boneVertexCounts = computeSkinnedBoneVertexCounts(root);
+  const jawVertCount = fallbackJawBone ? (boneVertexCounts.get(fallbackJawBone.name) ?? 0) : 0;
+  const meshJawMode = meshJawRig?.mode ?? 'auto';
+  const canAttachMeshJaw =
+    !hasNativeMouth &&
+    !fallbackFlatMouth &&
+    morphBindings.length === 0 &&
+    directMorphIndexMap.size === 0;
+  const shouldAttachMeshJaw =
+    canAttachMeshJaw &&
+    (meshJawMode === 'on' || (meshJawMode === 'auto' && (!fallbackJawBone || jawVertCount === 0)));
+
+  let synthMeshJawBindings: SynthMeshJawBinding[] = [];
+  if (shouldAttachMeshJaw) {
+    const resolvedHeadBone =
+      (boneMap?.head ? nodeByName.get(boneMap.head) : null) ?? detectedHeadBone;
+    synthMeshJawBindings = buildSynthMeshJawBindings(
+      candidateMeshes,
+      root,
+      charRoot,
+      resolvedHeadBone,
+      meshJawRig
+    );
+  } else {
+    clearSynthMeshJawTargets(root);
+  }
+
   const hasActiveTarget =
     morphBindings.length > 0 ||
+    synthMeshJawBindings.length > 0 ||
     directMorphIndexMap.size > 0 ||
     upperTeeth !== null ||
     lowerTeeth !== null ||
@@ -756,6 +1279,7 @@ export function collectMouthAnimTargets(
 
   return {
     morphBindings,
+    synthMeshJawBindings,
     hasNativeMouth,
     hasExternalJawOpenMorph,
     isCCBaseHybrid,
@@ -782,6 +1306,7 @@ export function collectMouthAnimTargets(
     tongueBones,
     forceDriveJawBone: null,
     flipJawAxis: false,
+    jawHingeAxis: 'auto',
     curClose: 0,
     curOpenAh: 0,
     curRoundOo: 0,
@@ -932,7 +1457,10 @@ export function applySpeechVisemeToMouth(
     if (Math.abs(targets.curTongueTip) < 1e-4) targets.curTongueTip = 0;
   }
 
-  const tgtDirectMix = frame.isSpeaking && frame.useDirectMorphs ? 1 : 0;
+  // Never let stale useDirectMorphs flags from saved viseme profiles silence bone-only / mesh-jaw rigs
+  const hasDirectTargets =
+    targets.directMorphIndexMap.size > 0 || typeof frame.jawBoneAmount === 'number';
+  const tgtDirectMix = frame.isSpeaking && frame.useDirectMorphs && hasDirectTargets ? 1 : 0;
   targets.curDirectMix = THREE.MathUtils.damp(targets.curDirectMix, tgtDirectMix, 55, safeDt);
   if (targets.curDirectMix < 1e-4) targets.curDirectMix = 0;
   else if (targets.curDirectMix > 0.9999) targets.curDirectMix = 1;
@@ -1173,6 +1701,35 @@ export function applySpeechVisemeToMouth(
     }
   }
 
+  // 1c. Procedural Mesh-Jaw GPU morph fallback (for external GLBs with 0 mouth shape keys & unweighted/missing jaw bone)
+  if (targets.synthMeshJawBindings.length > 0) {
+    const dir = targets.flipJawAxis ? -1 : 1;
+    const rawOpen =
+      (targets.curOpenAh * 1.0 +
+        targets.curRoundOo * 0.34 +
+        targets.curWideEe * 0.24 +
+        targets.curTeeth * 0.26 +
+        Math.max(0, targets.curSnarl) * 0.14) *
+      (1 - targets.curClose * 0.92);
+    const openVal = THREE.MathUtils.clamp(rawOpen * extIntensity * effScale, 0, 1.45) * dir;
+    const wideVal = THREE.MathUtils.clamp(targets.curWideEe * extIntensity * effScale, 0, 1.25);
+    const roundVal = THREE.MathUtils.clamp(
+      Math.max(targets.curRoundOo, targets.curPursed * 0.9) * extIntensity * effScale,
+      0,
+      1.25
+    );
+    const smileVal = THREE.MathUtils.clamp(targets.curSmile * extIntensity * effScale, 0, 1.25);
+    for (let i = 0; i < targets.synthMeshJawBindings.length; i++) {
+      const sb = targets.synthMeshJawBindings[i];
+      const inf = sb.mesh.morphTargetInfluences;
+      if (!inf) continue;
+      if (sb.openIdx >= 0) inf[sb.openIdx] = openVal;
+      if (sb.wideIdx >= 0) inf[sb.wideIdx] = wideVal;
+      if (sb.roundIdx >= 0) inf[sb.roundIdx] = roundVal;
+      if (sb.smileIdx >= 0) inf[sb.smileIdx] = smileVal;
+    }
+  }
+
   // 2. Synchronize sculpted 3D upper teeth, lower teeth & tongue rigid baseline inside Mouth3DCavityContents
   const { openTravel, closeTravel, dropHeight, vCorner, effSmile = 0.006 } = targets.metrics;
   const vMouthCenter = vCorner - 0.5 * (effSmile + dropHeight);
@@ -1286,22 +1843,30 @@ export function applySpeechVisemeToMouth(
     (targets.forceDriveJawBone === null ? autoDriveJaw : targets.forceDriveJawBone);
   if (shouldDriveJaw && targets.jawRig) {
     const dir = targets.flipJawAxis ? -1 : 1;
-    // CC_Base_JawRoot uses ~22–28 deg (0.38–0.48 rad) for Jaw_Open; scale cleanly with vowel/consonant energy
-    const jawScale = targets.isCCBaseHybrid ? 0.95 : targets.hasExternalJawOpenMorph ? 0.55 : 1.0;
+    // CC_Base_JawRoot / ActorCore Jaw uses ~22–28 deg (0.38–0.48 rad) for Jaw_Open; scale cleanly with vowel/consonant energy
+    const jawScale = targets.isCCBaseHybrid ? 0.95 : targets.hasExternalJawOpenMorph ? 0.55 : 1.08;
     const autoJawAngle =
       dir *
       jawScale *
       extIntensity *
       effScale *
-      (targets.curOpenAh * 0.36 +
-        targets.curRoundOo * 0.16 +
-        targets.curWideEe * 0.1 +
-        targets.curTeeth * 0.1 +
+      (targets.curOpenAh * 0.38 +
+        targets.curRoundOo * 0.17 +
+        targets.curWideEe * 0.11 +
+        targets.curTeeth * 0.11 +
         Math.max(0, targets.curSnarl) * 0.06) *
       (1 - targets.curClose * 0.92);
-    const directJawAngle = dir * targets.curJawDirect * effScale * 0.45;
+    const directJawAngle = dir * targets.curJawDirect * effScale * 0.48;
     const jawAngle = THREE.MathUtils.lerp(autoJawAngle, directJawAngle, targets.curDirectMix);
-    _tmpQuatDelta.setFromAxisAngle(targets.jawRig.openAxisParent, jawAngle);
+    const hingeAxis =
+      targets.jawHingeAxis === 'x'
+        ? targets.jawRig.localXAxisParent
+        : targets.jawHingeAxis === 'y'
+        ? targets.jawRig.localYAxisParent
+        : targets.jawHingeAxis === 'z'
+        ? targets.jawRig.localZAxisParent
+        : targets.jawRig.openAxisParent;
+    _tmpQuatDelta.setFromAxisAngle(hingeAxis, jawAngle);
     targets.jawRig.bone.quaternion.copy(_tmpQuatDelta).multiply(targets.jawRig.restQuat);
   } else if (targets.jawRig && !targets.hasNativeMouth) {
     // Keep jaw bone cleanly at rest when blendshapes handle opening
@@ -1365,33 +1930,72 @@ export function applySpeechVisemeToMouth(
  * Produces a human-readable diagnostic report of a loaded 3D character's facial bones & blendshapes
  * for the Voice Studio Rig Inspector (helps debug CC4/CC5/iClone/Blender GLB exports).
  */
-export function inspectCharacterVoiceRig(root: THREE.Object3D): VoiceRigInspectionReport {
+export function inspectCharacterVoiceRig(
+  root: THREE.Object3D,
+  boneMap?: Partial<Record<RigBoneRole, string>>
+): VoiceRigInspectionReport {
   let meshCount = 0;
   let totalMorphTargets = 0;
   let hasNative = false;
   let hasFlat = false;
+  let meshJawActive = false;
+  let meshJawVertexCount = 0;
+  let proceduralFaceRigActive = false;
   const meshesWithMorphs: { name: string; morphCount: number; sampleNames: string[] }[] = [];
   const allMorphSet = new Set<string>();
   const allBones: string[] = [];
+  const seenBoneSet = new Set<string>();
   const matchedMouthChannels: Record<string, string[]> = {};
   const matchedFaceChannels: Record<string, string[]> = {};
   let jawBoneName: string | null = null;
+  let bestJawScore = 0;
   let headBoneName: string | null = null;
   const tongueBoneNames: string[] = [];
   const teethBoneNames: string[] = [];
   const eyeBoneNames: string[] = [];
+  const eyelidBoneNames: string[] = [];
+  const browBoneNames: string[] = [];
   const materials: VoiceRigInspectionReport['materials'] = [];
   const seenMatKeys = new Set<string>();
+  const skeletonBoneSet = new Set<THREE.Object3D>();
+  const nodeNameSet = new Set<string>();
 
   root.traverse((obj) => {
+    if (obj.name) nodeNameSet.add(obj.name);
+    const sm = obj as THREE.SkinnedMesh;
+    if (sm.isSkinnedMesh && sm.skeleton) {
+      for (const b of sm.skeleton.bones) {
+        skeletonBoneSet.add(b);
+        if (b.name) nodeNameSet.add(b.name);
+      }
+    }
+  });
+
+  root.traverse((obj) => {
+    if (obj.name === 'ProceduralFaceAnchorRoot') {
+      proceduralFaceRigActive = true;
+    }
+    if (obj.userData?._isProceduralFaceMesh) return;
     if (obj.name === 'CharOpenMouth' || obj.name === 'CharMouth') hasFlat = true;
-    if ((obj as THREE.Bone).isBone) {
+    const isBoneLike = Boolean((obj as THREE.Bone).isBone) || skeletonBoneSet.has(obj);
+    if (isBoneLike && obj.name && !seenBoneSet.has(obj.name)) {
+      if (obj.userData?._isProceduralFaceBone) return;
+      seenBoneSet.add(obj.name);
       allBones.push(obj.name);
       const low = obj.name.toLowerCase();
-      if (!jawBoneName && isJawBoneName(obj.name)) jawBoneName = obj.name;
-      else if (isTongueBoneName(obj.name)) tongueBoneNames.push(obj.name);
-      else if (low.includes('teeth') || low.includes('tooth')) teethBoneNames.push(obj.name);
-      else if ((low.includes('eye') && !low.includes('brow') && !low.includes('lash') && !low.includes('lid'))) {
+      const jScore = scoreJawBoneName(obj.name);
+      if (jScore > bestJawScore) {
+        bestJawScore = jScore;
+        jawBoneName = obj.name;
+      } else if (isTongueBoneName(obj.name)) {
+        tongueBoneNames.push(obj.name);
+      } else if (isTeethBoneName(obj.name)) {
+        teethBoneNames.push(obj.name);
+      } else if (isEyelidBoneName(obj.name)) {
+        eyelidBoneNames.push(obj.name);
+      } else if (isBrowBoneName(obj.name)) {
+        browBoneNames.push(obj.name);
+      } else if (isEyeballBoneName(obj.name)) {
         eyeBoneNames.push(obj.name);
       }
       if (!headBoneName && low.includes('head') && !low.includes('end') && !low.includes('top') && !low.includes('nub')) {
@@ -1402,6 +2006,10 @@ export function inspectCharacterVoiceRig(root: THREE.Object3D): VoiceRigInspecti
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
     meshCount++;
+    if (mesh.userData?._synthJawActive) {
+      meshJawActive = true;
+      meshJawVertexCount += Number(mesh.userData._synthJawVertexCount ?? 0);
+    }
     const matArr = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const m of matArr) {
       if (!m) continue;
@@ -1419,7 +2027,7 @@ export function inspectCharacterVoiceRig(root: THREE.Object3D): VoiceRigInspecti
     }
     const dict = mesh.morphTargetDictionary;
     if (!dict) return;
-    const names = Object.keys(dict);
+    const names = Object.keys(dict).filter((n) => !isSynthMorphName(n));
     if (names.length === 0) return;
 
     totalMorphTargets += names.length;
@@ -1443,7 +2051,9 @@ export function inspectCharacterVoiceRig(root: THREE.Object3D): VoiceRigInspecti
         matchedMouthChannels.mouthLowerCurve.push(`${mesh.name || 'mesh'}:mouthLowerCurve`);
       }
     } else {
-      classifyExternalMouthMorphs(dict, matchedMouthChannels);
+      const nonSynthDict: Record<string, number> = {};
+      for (const n of names) nonSynthDict[n] = dict[n];
+      classifyExternalMouthMorphs(nonSynthDict, matchedMouthChannels);
     }
 
     // Also detect CC5 Extended / ARKit eye, blink, look & brow blendshapes for the report
@@ -1463,27 +2073,67 @@ export function inspectCharacterVoiceRig(root: THREE.Object3D): VoiceRigInspecti
     }
   });
 
+  // Merge explicit user boneMap overrides into the report
+  const addUnique = (arr: string[], name?: string) => {
+    if (name && nodeNameSet.has(name) && !arr.includes(name)) arr.unshift(name);
+  };
+  if (boneMap?.head && nodeNameSet.has(boneMap.head)) headBoneName = boneMap.head;
+  if (boneMap?.jaw && nodeNameSet.has(boneMap.jaw)) jawBoneName = boneMap.jaw;
+  addUnique(eyeBoneNames, boneMap?.rightEye);
+  addUnique(eyeBoneNames, boneMap?.leftEye);
+  addUnique(eyelidBoneNames, boneMap?.rightLowerEyelid);
+  addUnique(eyelidBoneNames, boneMap?.leftLowerEyelid);
+  addUnique(eyelidBoneNames, boneMap?.rightUpperEyelid);
+  addUnique(eyelidBoneNames, boneMap?.leftUpperEyelid);
+  addUnique(browBoneNames, boneMap?.rightBrow);
+  addUnique(browBoneNames, boneMap?.leftBrow);
+  addUnique(teethBoneNames, boneMap?.lowerTeeth);
+  addUnique(teethBoneNames, boneMap?.upperTeeth);
+  addUnique(tongueBoneNames, boneMap?.tongue);
+
+  const countMap = computeSkinnedBoneVertexCounts(root);
+  const boneVertexCounts: Record<string, number> = {};
+  countMap.forEach((v, k) => {
+    boneVertexCounts[k] = v;
+  });
+  const jawBoneVertexCount = jawBoneName ? (boneVertexCounts[jawBoneName] ?? 0) : 0;
+  const eyeBoneVertexCounts: Record<string, number> = {};
+  for (const en of eyeBoneNames) {
+    eyeBoneVertexCounts[en] = boneVertexCounts[en] ?? 0;
+  }
+
   const hasExtMouth = Object.keys(matchedMouthChannels).length > 0;
   const isCCBaseHybrid = Boolean(jawBoneName && !hasNative && /^cc_base_jaw/i.test(jawBoneName));
   let mode: VoiceRigInspectionReport['mode'] = 'none';
   if (hasNative) mode = 'characterMaker';
+  else if (proceduralFaceRigActive) mode = 'proceduralFaceRig';
   else if (hasExtMouth && (jawBoneName || tongueBoneNames.length > 0)) mode = 'hybrid';
   else if (hasExtMouth) mode = 'blendshapes';
+  else if (jawBoneName && jawBoneVertexCount > 0) mode = 'jawBone';
+  else if (meshJawActive) mode = 'meshJaw';
   else if (jawBoneName) mode = 'jawBone';
   else if (hasFlat) mode = 'fallbackFlat';
 
   return {
     mode,
     isCCBaseHybrid,
+    proceduralFaceRigActive,
     meshCount,
     meshesWithMorphs,
     totalMorphTargets,
     matchedMouthChannels,
     matchedFaceChannels,
     jawBoneName,
+    jawBoneVertexCount,
+    eyeBoneVertexCounts,
+    boneVertexCounts,
+    meshJawActive,
+    meshJawVertexCount,
     tongueBoneNames,
     teethBoneNames,
     eyeBoneNames,
+    eyelidBoneNames,
+    browBoneNames,
     headBoneName,
     allMorphNames: Array.from(allMorphSet),
     allBoneNames: allBones,
