@@ -350,7 +350,7 @@ export interface RigPreviewStageProps {
   /** Interactive Face Setup mode: shows draggable/scalable 3D head-parented anchor gizmos */
   faceSetupMode?: boolean;
   selectedFaceAnchor?: FaceAnchorId | null;
-  faceGizmoMode?: 'translate' | 'scale';
+  faceGizmoMode?: 'translate' | 'rotate' | 'scale';
   showFaceGuides?: boolean;
   faceTestPose?: FaceRigTestPose | null;
   onSelectFaceAnchor?: (id: FaceAnchorId) => void;
@@ -2630,7 +2630,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-medium text-white/75">
         <span>
           {faceSetupMode
-            ? 'Face Setup · Click any colored head marker · Drag arrows to place or scale anchors'
+            ? 'Face Setup · Click any colored head pin · Drag 3D arrows to place or scale anchors & expression curves'
             : propEditMode
             ? 'Prop Placement · Drag 3D arrows/rings to seat prop in hand · W Move · E Rotate · R Scale'
             : poseMode
@@ -2639,7 +2639,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         </span>
         <span className="hidden sm:inline">
           {faceSetupMode
-            ? 'Cyan = Eyes · Amber = Upper Jaw · Rose = Lower Jaw · Green = Mouth Cavity'
+            ? 'Cyan Eyes · Amber/Rose Jaws · Violet Brows · Pink Mouth · Teal Nostrils · Sky Cheeks'
             : poseMode && onionSkin?.enabled && !motionPlaying
             ? 'Rose = Prev Key · Green = Next Key'
             : poseMode && ghostStartPose

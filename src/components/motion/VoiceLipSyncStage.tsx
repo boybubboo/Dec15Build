@@ -29,6 +29,7 @@ import {
 import type { MakerStore } from '../../store/useMakerStore';
 import { RigPreviewStage, type StageCameraPreset } from './RigPreviewStage';
 import { FaceSetupPanel } from './FaceSetupPanel';
+import { FaceExpressionChart } from './FaceExpressionChart';
 import type {
   CustomAssetMeta,
   CustomRigSettings,
@@ -51,13 +52,13 @@ import { listStudioActors } from '../../three/animation/universalMotionAdapter';
 import {
   DEFAULT_FACE,
   DEFAULT_HEAD,
-  FACE_SLIDERS,
   HEAD_SLIDERS,
   MOOD_PRESETS,
   MOUTH_SHAPE_KEYS,
   NEUTRAL_MOUTH,
   PHONEME_LIBRARY,
   autoTimeWords,
+  normalizeFaceParams,
   computeEnvelope,
   findVoicedSpans,
   chipsForWord,
@@ -302,6 +303,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     loadCharacterMouthIntensity(actor?.id, actor?.label, isExternalActor)
   );
   const [sculptTab, setSculptTab] = useState<'character' | 'simple'>('character');
+  const [rightPanelTab, setRightPanelTab] = useState<'mouth' | 'faceChart'>('mouth');
   const [morphFilter, setMorphFilter] = useState<MorphFilterTab>('mouth');
   const [morphSearch, setMorphSearch] = useState('');
   const [linkSymmetry, setLinkSymmetry] = useState(true);
@@ -310,7 +312,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   // Procedural Face Rig ("Face Setup") state for imported GLB characters
   const [faceSetupOpen, setFaceSetupOpen] = useState(false);
   const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId>('eyeL');
-  const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'scale'>('translate');
+  const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
   const [showFaceGuides, setShowFaceGuides] = useState(true);
   const [faceTestPose, setFaceTestPose] = useState<FaceRigTestPose>(DEFAULT_FACE_RIG_TEST_POSE);
   const [faceRigStats, setFaceRigStats] = useState<ProceduralFaceRigStats | null>(null);
@@ -769,6 +771,16 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
           ...f,
           eyeYaw: Math.sin(nowSec * 2.8) * 0.95,
           eyePitch: Math.sin(nowSec * 1.4) * 0.45,
+        };
+      }
+      if (f.attachMouth === false) {
+        f = {
+          ...f,
+          smile: 0,
+          mouthCornerY: 0,
+          mouthWidth: 0,
+          upperLipLift: 0,
+          lowerLipDrop: 0,
         };
       }
       const pitch = -h.lookPitch * 0.35 + Math.sin(t * 7.3) * energy * h.nod * 0.07 + energy * h.nod * 0.04;
@@ -1434,7 +1446,21 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     const m = MOOD_PRESETS.find((p) => p.id === id);
     if (!m) return;
     setMood(id);
-    setFace({ ...m.face });
+    setFace((prev) => {
+      const keepAttach = prev.attachMouth !== false;
+      const nf = normalizeFaceParams(m.face);
+      return keepAttach
+        ? { ...nf, attachMouth: true }
+        : {
+            ...nf,
+            attachMouth: false,
+            smile: 0,
+            mouthCornerY: 0,
+            mouthWidth: 0,
+            upperLipLift: 0,
+            lowerLipDrop: 0,
+          };
+    });
     setHead((h) => ({ ...h, ...m.head }));
   };
 
@@ -1456,7 +1482,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   };
 
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
-  const panel = 'flex w-64 shrink-0 flex-col gap-3 overflow-y-auto rounded-2xl bg-[#16302a] p-3 text-[#f3ead3] border border-[#2d584b]';
+  const panel = 'flex w-72 shrink-0 flex-col gap-3 overflow-y-auto rounded-2xl bg-[#16302a] p-3 text-[#f3ead3] border border-[#2d584b]';
   const btn =
     'inline-flex items-center gap-1.5 rounded-xl bg-[#16302a] border border-[#2d584b] px-3 py-1.5 text-xs font-bold text-[#f3ead3] hover:ring-2 hover:ring-[#f2b84b] focus-visible:outline-2 focus-visible:outline-[#f2b84b] disabled:opacity-45 disabled:pointer-events-none';
 
@@ -2091,6 +2117,67 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                 onChangeTestPose={setFaceTestPose}
               />
             </div>
+          ) : (
+            <>
+          {/* Right Inspector Mode Switcher: Mouth Shapes vs Interactive 2D Face Chart */}
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b] shrink-0">
+            <button
+              type="button"
+              onClick={() => setRightPanelTab('mouth')}
+              className={`rounded-lg px-2 py-1 text-[11px] font-black transition-colors ${
+                rightPanelTab === 'mouth'
+                  ? 'bg-[#f2b84b] text-[#0e1d18]'
+                  : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+              }`}
+            >
+              Mouth Shapes
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightPanelTab('faceChart')}
+              className={`rounded-lg px-2 py-1 text-[11px] font-black transition-colors ${
+                rightPanelTab === 'faceChart'
+                  ? 'bg-[#f2b84b] text-[#0e1d18]'
+                  : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+              }`}
+            >
+              Face Chart
+            </button>
+          </div>
+
+          {rightPanelTab === 'faceChart' ? (
+            <>
+              <FaceExpressionChart
+                face={face}
+                activePresetId={mood}
+                autoBlink={autoBlink}
+                playheadLabel={fmt(time)}
+                onSelectPreset={applyMood}
+                onChangeFace={(next) => setFace(next)}
+                onToggleAutoBlink={setAutoBlink}
+                onTriggerBlink={() => {
+                  manualBlinkStartRef.current = performance.now();
+                }}
+                onKeyExpression={addKey}
+              />
+              <h3 className="mt-1 text-sm font-black tracking-tight">Head movement</h3>
+              {HEAD_SLIDERS.map((s) => (
+                <Slider
+                  key={s.key}
+                  label={s.label}
+                  min={s.min}
+                  max={s.max}
+                  lo={s.lo}
+                  hi={s.hi}
+                  value={head[s.key]}
+                  onChange={(v) => setHead((h) => ({ ...h, [s.key]: v }))}
+                />
+              ))}
+              <button type="button" className={btn} onClick={addKey}>
+                <Plus className="size-3.5" aria-hidden="true" />
+                Set mood and head here
+              </button>
+            </>
           ) : (
             <>
           <div className="flex items-center justify-between gap-2">
@@ -2915,7 +3002,16 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             ))
           )}
 
-          <h3 className="mt-2 text-sm font-black tracking-tight">Mood</h3>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <h3 className="text-sm font-black tracking-tight">Expression Preset</h3>
+            <button
+              type="button"
+              onClick={() => setRightPanelTab('faceChart')}
+              className="text-[11px] font-bold text-[#f2b84b] hover:underline"
+            >
+              Open Face Chart →
+            </button>
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {MOOD_PRESETS.map((m) => (
               <button
@@ -2931,56 +3027,12 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
               </button>
             ))}
           </div>
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#0e1d18] px-2.5 py-1.5 border border-[#2d584b]">
-            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoBlink}
-                onChange={(e) => setAutoBlink(e.target.checked)}
-                className="accent-[#f2b84b]"
-              />
-              <span>Auto-blink</span>
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                manualBlinkStartRef.current = performance.now();
-              }}
-              className="rounded-lg bg-[#16302a] px-2 py-0.5 text-[11px] font-bold text-[#f3ead3] hover:ring-1 hover:ring-[#f2b84b]"
-            >
-              Blink now
-            </button>
-          </div>
-          {FACE_SLIDERS.map((s) => (
-            <Slider
-              key={s.key}
-              label={s.label}
-              min={s.min}
-              max={s.max}
-              lo={s.lo}
-              hi={s.hi}
-              value={face[s.key] ?? 0}
-              onChange={(v) => setFace((f) => ({ ...f, [s.key]: v }))}
-            />
-          ))}
-
-          <h3 className="mt-2 text-sm font-black tracking-tight">Head movement</h3>
-          {HEAD_SLIDERS.map((s) => (
-            <Slider
-              key={s.key}
-              label={s.label}
-              min={s.min}
-              max={s.max}
-              lo={s.lo}
-              hi={s.hi}
-              value={head[s.key]}
-              onChange={(v) => setHead((h) => ({ ...h, [s.key]: v }))}
-            />
-          ))}
           <button type="button" className={btn} onClick={addKey}>
             <Plus className="size-3.5" aria-hidden="true" />
-            Set mood and head here
+            Key expression here
           </button>
+            </>
+          )}
             </>
           )}
         </aside>

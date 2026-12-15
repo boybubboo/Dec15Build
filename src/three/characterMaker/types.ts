@@ -127,6 +127,7 @@ export interface ResolvedCharacterExtras {
   buckTeethSize: number;
   buckTeethTopWidth: number;
   buckTeethBottomWidth: number;
+  buckTeethFlatness: number;
   wingFold: number;
   wingTipColor: string;
   hairAccentColor: string;

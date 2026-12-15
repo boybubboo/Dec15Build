@@ -913,6 +913,7 @@ export interface CharacterMakerDoc {
   buckTeethSize?: number;
   buckTeethTopWidth?: number;
   buckTeethBottomWidth?: number;
+  buckTeethFlatness?: number;
   vertexPaintStrokes?: VertexPaintStroke[];
   /** Beard, Mustache, Sideburns & Painted-On Stubble configuration */
   facialHair?: CharacterFacialHairConfig;

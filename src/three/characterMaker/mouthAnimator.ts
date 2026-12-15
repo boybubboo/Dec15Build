@@ -87,7 +87,7 @@ interface SynthMeshJawBinding {
 }
 
 function isSynthMorphName(name: string): boolean {
-  return name.startsWith('_synth');
+  return name.startsWith('_synth') || name.startsWith('proc_');
 }
 
 export interface VoiceRigInspectionReport {

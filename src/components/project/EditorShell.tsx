@@ -21,6 +21,7 @@ import {
   Trees,
   Undo2,
   User,
+  UserCheck,
   Wand2,
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
@@ -44,6 +45,7 @@ import { VertexPaintModal } from '../world/VertexPaintModal';
 import { AssetVaultModal } from './AssetVaultModal';
 import { EntityAttributeModal } from '../logic/EntityAttributeModal';
 import { ExportProjectZipModal } from './ExportProjectZipModal';
+import { SaveCharacterModal } from './SaveCharacterModal';
 import { MakerIcon } from '../ui/IconMap';
 import { IdeasModal } from './IdeasModal';
 import { MakerBrandLogo } from '../ui/MakerBrandLogo';
@@ -131,6 +133,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
   const createButtonRef = useRef<HTMLButtonElement | null>(null);
   const settingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const [showingExportZip, setShowingExportZip] = useState(false);
+  const [showingSaveCharacter, setShowingSaveCharacter] = useState(false);
   const [hintsEnabled, setHintsEnabled] = useHintsEnabled();
   const aiPanelState = useContextualAiPanelState();
 
@@ -829,6 +832,18 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                   type="button"
                   onClick={() => {
                     setSettingsMenuOpen(false);
+                    setShowingSaveCharacter(true);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-xs font-bold hover:bg-[#D1E2CE] dark:hover:bg-[#243C2E]"
+                >
+                  <UserCheck size={14} className="text-[#20B46A]" />
+                  <span>Save Character to Desktop</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsMenuOpen(false);
                     setShowingExportZip(true);
                   }}
                   className="w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-xs font-bold hover:bg-[#D1E2CE] dark:hover:bg-[#243C2E]"
@@ -973,6 +988,10 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
 
         {showingExportZip && (
           <ExportProjectZipModal store={store} onClose={() => setShowingExportZip(false)} />
+        )}
+
+        {showingSaveCharacter && (
+          <SaveCharacterModal store={store} onClose={() => setShowingSaveCharacter(false)} />
         )}
 
         {aiPanelState.isOpen &&

@@ -216,20 +216,51 @@ export interface MeshJawRigSettings {
   splitY?: number;
 }
 
-export type FaceAnchorId =
+export type FaceCoreAnchorId =
   | 'eyeL'
   | 'eyeR'
   | 'upperJawPivot'
   | 'lowerJawPivot'
-  | 'mouthCavity';
+  | 'mouthCavity'
+  | 'upperTeeth'
+  | 'lowerTeeth'
+  | 'tongue';
+
+export type ProceduralTeethStyle =
+  | 'rounded'
+  | 'buck'
+  | 'canine'
+  | 'stripsAndCanine'
+  | 'strips'
+  | 'none';
+
+export type FaceExpressionLandmarkId =
+  | 'browInnerL'
+  | 'browMidL'
+  | 'browOuterL'
+  | 'browInnerR'
+  | 'browMidR'
+  | 'browOuterR'
+  | 'mouthCornerL'
+  | 'mouthCornerR'
+  | 'upperLipMid'
+  | 'lowerLipMid'
+  | 'nostrilL'
+  | 'nostrilR'
+  | 'cheekL'
+  | 'cheekR';
+
+export type FaceAnchorId = FaceCoreAnchorId | FaceExpressionLandmarkId;
 
 export type FaceGazeMode = 'camera' | 'target' | 'manual';
 
 export interface FaceAnchorPoint {
   /** Offset in character-aligned Head-origin space (+X left/right, +Y up, +Z forward) in character meters */
   position: [number, number, number];
-  /** Radius in character meters (eye radius or jaw skinning influence radius) */
+  /** Radius in character meters (eye radius, jaw skinning radius, or expression landmark influence radius) */
   radius: number;
+  /** Optional local Euler XYZ rotation in degrees [pitchX, yawY, rollZ] */
+  rotationDeg?: [number, number, number];
 }
 
 export interface MouthCavityAnchor {
@@ -237,26 +268,83 @@ export interface MouthCavityAnchor {
   position: [number, number, number];
   /** Non-uniform scale [width, height, depth] in character meters */
   scale: [number, number, number];
+  /** Optional local Euler XYZ rotation in degrees [pitchX, yawY, rollZ] */
+  rotationDeg?: [number, number, number];
+}
+
+export interface FaceExpressionLandmarks {
+  browInnerL: FaceAnchorPoint;
+  browMidL: FaceAnchorPoint;
+  browOuterL: FaceAnchorPoint;
+  browInnerR: FaceAnchorPoint;
+  browMidR: FaceAnchorPoint;
+  browOuterR: FaceAnchorPoint;
+  mouthCornerL: FaceAnchorPoint;
+  mouthCornerR: FaceAnchorPoint;
+  upperLipMid: FaceAnchorPoint;
+  lowerLipMid: FaceAnchorPoint;
+  nostrilL: FaceAnchorPoint;
+  nostrilR: FaceAnchorPoint;
+  cheekL: FaceAnchorPoint;
+  cheekR: FaceAnchorPoint;
 }
 
 export interface ProceduralFaceRigSettings {
   enabled: boolean;
-  /** Mirror left/right eye placement across X=0 and keep midline pivots centered */
+  /** Mirror left/right eye and landmark placement across X=0 and keep midline anchors centered */
   symmetryX: boolean;
   eyeL: FaceAnchorPoint;
   eyeR: FaceAnchorPoint;
   upperJawPivot: FaceAnchorPoint;
   lowerJawPivot: FaceAnchorPoint;
   mouthCavity: MouthCavityAnchor;
+  /** Optional independent placement & 3D scale for top teeth (parented to Upper_Jaw) */
+  upperTeeth?: MouthCavityAnchor;
+  /** Optional independent placement & 3D scale for bottom teeth (parented to Lower_Jaw) */
+  lowerTeeth?: MouthCavityAnchor;
+  /** Optional independent placement & 3D scale for tongue (parented to Lower_Jaw) */
+  tongue?: MouthCavityAnchor;
+  /** Teeth style for top row ('rounded' | 'buck' | 'canine' | 'stripsAndCanine' | 'strips' | 'none') */
+  upperTeethStyle?: ProceduralTeethStyle;
+  /** Teeth style for bottom row */
+  lowerTeethStyle?: ProceduralTeethStyle;
+  /** Buck teeth length multiplier when either teeth row uses 'buck' (0.5..1.8, default 1.15) */
+  buckTeethSize?: number;
+  /** Buck tooth top root width multiplier (0.35..1.5, default 0.9) */
+  buckTeethTopWidth?: number;
+  /** Buck tooth bottom tip width multiplier (0.35..1.5, default 1.08) */
+  buckTeethBottomWidth?: number;
+  /** Buck tooth tip flatness (0 = rounded bottom edge, 1 = completely flat end, default 0) */
+  buckTeethFlatness?: number;
+  /** Optional tooth enamel color hex (default '#F7F3E9') */
+  toothColor?: string;
+  /** Optional tongue color hex (default '#D86776') */
+  tongueColor?: string;
+  /** Surface landmark pins used to bake smooth curve-coupled GPU expression blendshapes */
+  landmarks?: FaceExpressionLandmarks;
   /** Spawn procedural Eye_L / Eye_R spheres + upper/lower eyelid hemispheres */
   showEyes: boolean;
   /** Spawn dark mouth cavity dome, upper/lower teeth, and procedural tongue */
   showMouthInternals: boolean;
+  /** Spawn the dark concave inner mouth cavity dome behind teeth/tongue (default true; disable if model already has a sculpted mouth interior) */
+  showMouthCavity?: boolean;
   /** Inject Upper_Jaw and Lower_Jaw THREE.Bone nodes into head SkinnedMesh */
   enableJawSkinning: boolean;
+  /** Bake smooth curve-coupled GPU blendshapes for brows, mouth corners, nostrils, and cheeks (default true) */
+  enableExpressionMorphs?: boolean;
+  /** Show 3D wireframe radius spheres on selected anchor gizmos during Face Setup (default false) */
+  showWireframe?: boolean;
+  /** Show colored iris ring on procedural eyeballs (default true) */
+  showIris?: boolean;
   /** Iris color hex (e.g. '#3B82F6', '#7C4A22', '#22C55E') */
   irisColor: string;
-  /** Pupil radius fraction relative to iris (0.18..0.65) */
+  /** Iris size multiplier relative to default iris diameter (0.45..1.65, default 1.0) */
+  irisSize?: number;
+  /** Show pupil circle inside procedural eye (default true) */
+  showPupil?: boolean;
+  /** Pupil color hex (default '#090A0F') */
+  pupilColor?: string;
+  /** Pupil radius fraction relative to iris (0.15..0.85) */
   pupilSize: number;
   /** Upper/lower eyelid shell color hex */
   eyelidColor: string;
@@ -268,6 +356,8 @@ export interface ProceduralFaceRigSettings {
   lowerJawMaxDeg?: number;
   /** Max subtle upper jaw lift rotation in degrees (default 8) */
   upperJawMaxDeg?: number;
+  /** Overall displacement strength multiplier for baked facial expression blendshapes (0.4..1.8, default 1.0) */
+  expressionStrength?: number;
 }
 
 export interface FaceRigTestPose {
@@ -276,11 +366,22 @@ export interface FaceRigTestPose {
   lowerJawOpen: number; // 0..1
   upperJawLift: number; // 0..1
   eyeOpen: number; // 0..1.5
+  eyeSquint?: number; // 0..1
   eyeYaw: number; // -1..1
   eyePitch: number; // -1..1
   tongueTip: number; // -1..1
   tongueLift: number; // -1..1
   tongueOut: number; // -1..1
+  browInner?: number; // -1..1
+  browMid?: number; // -1..1
+  browOuter?: number; // -1..1
+  mouthCornerY?: number; // -1..1
+  mouthWidth?: number; // -1..1
+  upperLipLift?: number; // -1..1
+  lowerLipDrop?: number; // -1..1
+  cheekPuff?: number; // -0.5..1
+  nostrilFlare?: number; // 0..1
+  attachMouth?: boolean;
   /** Automated talking demo wave (lower jaw + upper jaw + tongue + blink + gaze) */
   talkWave?: boolean;
   /** Incrementing nonce to trigger an immediate blink pulse */

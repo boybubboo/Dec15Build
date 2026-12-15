@@ -2719,6 +2719,14 @@ export const EyesFaceTab: React.FC<EyesFaceTabProps> = ({
                                   0.04,
                                   (val) => updateDoc((d) => ({ ...d, buckTeethBottomWidth: val }))
                                 )}
+                                {renderSliderRow(
+                                  'Buck End Flatness',
+                                  ext.buckTeethFlatness,
+                                  0,
+                                  1,
+                                  0.02,
+                                  (val) => updateDoc((d) => ({ ...d, buckTeethFlatness: val }))
+                                )}
                               </div>
                             )}
                           </div>

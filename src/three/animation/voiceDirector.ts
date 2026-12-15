@@ -386,6 +386,28 @@ export interface FaceParams {
   eyeYaw?: number;
   /** Independent eyeball vertical gaze (-1 = down, +1 = up), added on top of head lookPitch. */
   eyePitch?: number;
+  /** Lower-lid / cheek squint (0 = relaxed, 1 = tight squint / sleepy / happy squint). */
+  eyeSquint?: number;
+  /** Inner eyebrow vertical offset (-1 = furrowed down, +1 = worried/sad lift). */
+  browInner?: number;
+  /** Middle eyebrow arch offset (-1 = pressed down, +1 = high arch). */
+  browMid?: number;
+  /** Outer eyebrow tail offset (-1 = drooped, +1 = lifted). */
+  browOuter?: number;
+  /** Mouth corners vertical curve (-1 = frown, +1 = smile). */
+  mouthCornerY?: number;
+  /** Mouth horizontal width (-1 = pucker/narrow, +1 = wide grin). */
+  mouthWidth?: number;
+  /** Upper lip center lift (-1 = tucked down, +1 = sneer/lift). */
+  upperLipLift?: number;
+  /** Lower lip center drop (-1 = pushed up/pout, +1 = dropped/open). */
+  lowerLipDrop?: number;
+  /** Cheek puff (-0.5 = sucked in, 0 = neutral, +1 = puffed cheeks). */
+  cheekPuff?: number;
+  /** Nostril flare (0 = neutral, 1 = flared wide). */
+  nostrilFlare?: number;
+  /** When false ("Eyes & Brows Only"), mouth expression channels yield to speech lip-sync. Defaults to true. */
+  attachMouth?: boolean;
 }
 export interface HeadParams {
   nod: number;
@@ -402,13 +424,24 @@ export interface DirectorKey {
   head: HeadParams;
 }
 
-export const DEFAULT_FACE: FaceParams = {
+export const DEFAULT_FACE: Required<FaceParams> = {
   browRaise: 0,
   browAngle: 0,
   eyeOpen: 1,
   smile: 0,
   eyeYaw: 0,
   eyePitch: 0,
+  eyeSquint: 0,
+  browInner: 0,
+  browMid: 0,
+  browOuter: 0,
+  mouthCornerY: 0,
+  mouthWidth: 0,
+  upperLipLift: 0,
+  lowerLipDrop: 0,
+  cheekPuff: 0,
+  nostrilFlare: 0,
+  attachMouth: true,
 };
 export const DEFAULT_HEAD: HeadParams = { nod: 1, turn: 0.6, tilt: 0.5, lookYaw: 0, lookPitch: 0, lean: 0 };
 
@@ -419,24 +452,218 @@ export interface MoodPreset {
   head: Partial<HeadParams>;
 }
 export const MOOD_PRESETS: MoodPreset[] = [
-  { id: 'neutral', label: 'Neutral', face: { ...DEFAULT_FACE }, head: { lookYaw: 0, lookPitch: 0, lean: 0 } },
-  { id: 'happy', label: 'Happy', face: { browRaise: 0.35, browAngle: -0.1, eyeOpen: 1.05, smile: 0.7 }, head: { lookPitch: 0.15, lean: 0.1, nod: 1.2 } },
-  { id: 'sad', label: 'Sad', face: { browRaise: 0.1, browAngle: -0.85, eyeOpen: 0.7, smile: 0 }, head: { lookPitch: -0.45, nod: 0.4 } },
-  { id: 'mad', label: 'Mad', face: { browRaise: -0.4, browAngle: 0.9, eyeOpen: 0.75, smile: 0 }, head: { lookPitch: -0.1, nod: 1.5, turn: 0.3 } },
-  { id: 'surprised', label: 'Surprised', face: { browRaise: 1, browAngle: -0.2, eyeOpen: 1.4, smile: 0 }, head: { lookPitch: 0.25, nod: 0.6 } },
-  { id: 'bored', label: 'Bored', face: { browRaise: -0.15, browAngle: -0.1, eyeOpen: 0.5, smile: 0 }, head: { lookPitch: -0.2, lean: 0.5, nod: 0.3, turn: 0.2 } },
-  { id: 'shy', label: 'Shy', face: { browRaise: 0.3, browAngle: -0.55, eyeOpen: 0.85, smile: 0.2 }, head: { lookYaw: 0.55, lookPitch: -0.35, lean: -0.3, nod: 0.4 } },
-  { id: 'cheeky', label: 'Cheeky', face: { browRaise: 0.55, browAngle: 0.35, eyeOpen: 0.95, smile: 0.85 }, head: { lean: 0.6, nod: 1.3, tilt: 1.2 } },
-  { id: 'sleepy', label: 'Sleepy', face: { browRaise: -0.2, browAngle: -0.3, eyeOpen: 0.2, smile: 0 }, head: { lookPitch: -0.5, lean: 0.3, nod: 0.25, turn: 0.1 } },
+  {
+    id: 'neutral',
+    label: 'Neutral',
+    face: { ...DEFAULT_FACE },
+    head: { lookYaw: 0, lookPitch: 0, lean: 0 },
+  },
+  {
+    id: 'happy',
+    label: 'Happy',
+    face: {
+      ...DEFAULT_FACE,
+      browRaise: 0.3,
+      browAngle: -0.1,
+      browInner: 0.15,
+      browMid: 0.35,
+      browOuter: 0.25,
+      eyeOpen: 1.0,
+      eyeSquint: 0.32,
+      smile: 0.8,
+      mouthCornerY: 0.85,
+      mouthWidth: 0.45,
+      upperLipLift: 0.15,
+      lowerLipDrop: 0.1,
+      cheekPuff: 0.28,
+      nostrilFlare: 0.12,
+    },
+    head: { lookPitch: 0.12, lean: 0.08, nod: 1.2 },
+  },
+  {
+    id: 'mad',
+    label: 'Mad',
+    face: {
+      ...DEFAULT_FACE,
+      browRaise: -0.45,
+      browAngle: 0.92,
+      browInner: -0.92,
+      browMid: -0.45,
+      browOuter: 0.22,
+      eyeOpen: 0.72,
+      eyeSquint: 0.45,
+      smile: 0,
+      mouthCornerY: -0.7,
+      mouthWidth: -0.25,
+      upperLipLift: 0.48,
+      lowerLipDrop: -0.22,
+      cheekPuff: 0.1,
+      nostrilFlare: 0.85,
+    },
+    head: { lookPitch: -0.12, nod: 1.45, turn: 0.3 },
+  },
+  {
+    id: 'sad',
+    label: 'Sad',
+    face: {
+      ...DEFAULT_FACE,
+      browRaise: 0.08,
+      browAngle: -0.88,
+      browInner: 0.85,
+      browMid: 0.18,
+      browOuter: -0.58,
+      eyeOpen: 0.68,
+      eyeSquint: 0.18,
+      smile: 0,
+      mouthCornerY: -0.82,
+      mouthWidth: -0.32,
+      upperLipLift: -0.1,
+      lowerLipDrop: -0.28,
+      cheekPuff: -0.12,
+      nostrilFlare: 0.05,
+    },
+    head: { lookPitch: -0.42, nod: 0.4 },
+  },
+  {
+    id: 'shy',
+    label: 'Shy',
+    face: {
+      ...DEFAULT_FACE,
+      browRaise: 0.28,
+      browAngle: -0.52,
+      browInner: 0.58,
+      browMid: 0.28,
+      browOuter: -0.18,
+      eyeOpen: 0.82,
+      eyeSquint: 0.22,
+      eyeYaw: 0.42,
+      eyePitch: -0.22,
+      smile: 0.32,
+      mouthCornerY: 0.35,
+      mouthWidth: -0.35,
+      upperLipLift: -0.05,
+      lowerLipDrop: -0.15,
+      cheekPuff: 0.18,
+      nostrilFlare: 0,
+    },
+    head: { lookYaw: 0.48, lookPitch: -0.3, lean: -0.28, nod: 0.45 },
+  },
+  {
+    id: 'surprised',
+    label: 'Surprised',
+    face: {
+      ...DEFAULT_FACE,
+      browRaise: 0.95,
+      browAngle: -0.15,
+      browInner: 0.82,
+      browMid: 1.0,
+      browOuter: 0.78,
+      eyeOpen: 1.45,
+      eyeSquint: 0,
+      smile: 0,
+      mouthCornerY: -0.12,
+      mouthWidth: -0.62,
+      upperLipLift: 0.28,
+      lowerLipDrop: 0.75,
+      cheekPuff: -0.15,
+      nostrilFlare: 0.38,
+    },
+    head: { lookPitch: 0.22, nod: 0.55 },
+  },
+  {
+    id: 'bored',
+    label: 'Bored',
+    face: {
+      ...DEFAULT_FACE,
+      browRaise: -0.2,
+      browAngle: -0.08,
+      browInner: -0.18,
+      browMid: -0.22,
+      browOuter: -0.26,
+      eyeOpen: 0.46,
+      eyeSquint: 0.38,
+      eyeYaw: -0.15,
+      eyePitch: -0.1,
+      smile: 0,
+      mouthCornerY: -0.25,
+      mouthWidth: -0.15,
+      upperLipLift: -0.12,
+      lowerLipDrop: -0.08,
+      cheekPuff: 0.08,
+      nostrilFlare: 0,
+    },
+    head: { lookPitch: -0.18, lean: 0.45, nod: 0.28, turn: 0.2 },
+  },
+  {
+    id: 'scared',
+    label: 'Scared',
+    face: {
+      ...DEFAULT_FACE,
+      browRaise: 0.72,
+      browAngle: -0.78,
+      browInner: 0.95,
+      browMid: 0.65,
+      browOuter: -0.28,
+      eyeOpen: 1.48,
+      eyeSquint: 0.08,
+      smile: 0,
+      mouthCornerY: -0.58,
+      mouthWidth: 0.52,
+      upperLipLift: 0.25,
+      lowerLipDrop: 0.58,
+      cheekPuff: -0.22,
+      nostrilFlare: 0.72,
+    },
+    head: { lookPitch: 0.1, lean: -0.25, nod: 0.35 },
+  },
+  {
+    id: 'excited',
+    label: 'Excited',
+    face: {
+      ...DEFAULT_FACE,
+      browRaise: 0.75,
+      browAngle: -0.12,
+      browInner: 0.55,
+      browMid: 0.85,
+      browOuter: 0.72,
+      eyeOpen: 1.32,
+      eyeSquint: 0.15,
+      smile: 0.95,
+      mouthCornerY: 0.96,
+      mouthWidth: 0.68,
+      upperLipLift: 0.32,
+      lowerLipDrop: 0.48,
+      cheekPuff: 0.36,
+      nostrilFlare: 0.32,
+    },
+    head: { lookPitch: 0.2, lean: 0.15, nod: 1.55, tilt: 1.1 },
+  },
 ];
 
-export const FACE_SLIDERS: { key: keyof FaceParams; label: string; min: number; max: number; lo: string; hi: string }[] = [
-  { key: 'eyeYaw', label: 'Eye look left / right', min: -1, max: 1, lo: 'Left', hi: 'Right' },
-  { key: 'eyePitch', label: 'Eye look down / up', min: -1, max: 1, lo: 'Down', hi: 'Up' },
-  { key: 'eyeOpen', label: 'Eyelids', min: 0, max: 1.5, lo: 'Closed', hi: 'Wide' },
-  { key: 'browRaise', label: 'Eyebrow height', min: -1, max: 1, lo: 'Lowered', hi: 'Raised' },
-  { key: 'browAngle', label: 'Eyebrow angle', min: -1, max: 1, lo: 'Sad', hi: 'Angry' },
-  { key: 'smile', label: 'Held smile', min: 0, max: 1, lo: 'None', hi: 'Beaming' },
+export interface FaceSliderDef {
+  key: Exclude<keyof FaceParams, 'attachMouth'>;
+  label: string;
+  group: 'Brows' | 'Eyes' | 'Mouth' | 'Cheeks & Nose';
+  min: number;
+  max: number;
+  lo: string;
+  hi: string;
+}
+
+export const FACE_SLIDERS: FaceSliderDef[] = [
+  { key: 'browInner', label: 'Inner Brow', group: 'Brows', min: -1, max: 1, lo: 'Furrow', hi: 'Lift' },
+  { key: 'browMid', label: 'Brow Arch (Mid)', group: 'Brows', min: -1, max: 1, lo: 'Low', hi: 'Arch' },
+  { key: 'browOuter', label: 'Outer Brow', group: 'Brows', min: -1, max: 1, lo: 'Droop', hi: 'Lift' },
+  { key: 'eyeOpen', label: 'Eyelids Open', group: 'Eyes', min: 0, max: 1.5, lo: 'Closed', hi: 'Wide' },
+  { key: 'eyeSquint', label: 'Sleepy / Squint', group: 'Eyes', min: 0, max: 1, lo: 'Relaxed', hi: 'Squint' },
+  { key: 'eyeYaw', label: 'Eye Gaze L / R', group: 'Eyes', min: -1, max: 1, lo: 'Left', hi: 'Right' },
+  { key: 'eyePitch', label: 'Eye Gaze U / D', group: 'Eyes', min: -1, max: 1, lo: 'Down', hi: 'Up' },
+  { key: 'mouthCornerY', label: 'Mouth Corners', group: 'Mouth', min: -1, max: 1, lo: 'Frown', hi: 'Smile' },
+  { key: 'mouthWidth', label: 'Mouth Width', group: 'Mouth', min: -1, max: 1, lo: 'Pucker', hi: 'Wide' },
+  { key: 'upperLipLift', label: 'Upper Lip', group: 'Mouth', min: -1, max: 1, lo: 'Tuck', hi: 'Sneer' },
+  { key: 'lowerLipDrop', label: 'Lower Lip', group: 'Mouth', min: -1, max: 1, lo: 'Pout', hi: 'Drop' },
+  { key: 'cheekPuff', label: 'Cheek Puff', group: 'Cheeks & Nose', min: -0.5, max: 1, lo: 'Hollow', hi: 'Puff' },
+  { key: 'nostrilFlare', label: 'Nostril Flare', group: 'Cheeks & Nose', min: 0, max: 1, lo: 'Relaxed', hi: 'Flare' },
 ];
 
 export const HEAD_SLIDERS: { key: keyof HeadParams; label: string; min: number; max: number; lo: string; hi: string }[] = [
@@ -450,11 +677,56 @@ export const HEAD_SLIDERS: { key: keyof HeadParams; label: string; min: number; 
 
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 
+/** Sync legacy browRaise/browAngle/smile fields from detailed brow & mouth fields (and vice-versa). */
+export function normalizeFaceParams(raw: Partial<FaceParams>): Required<FaceParams> {
+  const browInner =
+    raw.browInner !== undefined
+      ? raw.browInner
+      : THREE.MathUtils.clamp((raw.browRaise ?? 0) - (raw.browAngle ?? 0) * 0.75, -1, 1);
+  const browMid =
+    raw.browMid !== undefined
+      ? raw.browMid
+      : THREE.MathUtils.clamp((raw.browRaise ?? 0) - (raw.browAngle ?? 0) * 0.15, -1, 1);
+  const browOuter =
+    raw.browOuter !== undefined
+      ? raw.browOuter
+      : THREE.MathUtils.clamp((raw.browRaise ?? 0) + (raw.browAngle ?? 0) * 0.45, -1, 1);
+  const browRaise =
+    raw.browRaise !== undefined
+      ? raw.browRaise
+      : THREE.MathUtils.clamp((browInner + browMid + browOuter) / 3, -1, 1);
+  const browAngle =
+    raw.browAngle !== undefined
+      ? raw.browAngle
+      : THREE.MathUtils.clamp((browOuter - browInner) * 0.65, -1, 1);
+  const mouthCornerY = raw.mouthCornerY !== undefined ? raw.mouthCornerY : raw.smile ?? 0;
+  const smile = raw.smile !== undefined ? raw.smile : Math.max(0, mouthCornerY);
+  return {
+    browRaise,
+    browAngle,
+    eyeOpen: raw.eyeOpen ?? DEFAULT_FACE.eyeOpen,
+    smile,
+    eyeYaw: raw.eyeYaw ?? DEFAULT_FACE.eyeYaw,
+    eyePitch: raw.eyePitch ?? DEFAULT_FACE.eyePitch,
+    eyeSquint: raw.eyeSquint ?? DEFAULT_FACE.eyeSquint,
+    browInner,
+    browMid,
+    browOuter,
+    mouthCornerY,
+    mouthWidth: raw.mouthWidth ?? DEFAULT_FACE.mouthWidth,
+    upperLipLift: raw.upperLipLift ?? DEFAULT_FACE.upperLipLift,
+    lowerLipDrop: raw.lowerLipDrop ?? DEFAULT_FACE.lowerLipDrop,
+    cheekPuff: raw.cheekPuff ?? DEFAULT_FACE.cheekPuff,
+    nostrilFlare: raw.nostrilFlare ?? DEFAULT_FACE.nostrilFlare,
+    attachMouth: raw.attachMouth !== false,
+  };
+}
+
 export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; head: HeadParams } {
   if (keys.length === 0) return { face: { ...DEFAULT_FACE }, head: { ...DEFAULT_HEAD } };
-  if (t <= keys[0].t) return { face: { ...DEFAULT_FACE, ...keys[0].face }, head: keys[0].head };
+  if (t <= keys[0].t) return { face: normalizeFaceParams(keys[0].face), head: keys[0].head };
   const last = keys[keys.length - 1];
-  if (t >= last.t) return { face: { ...DEFAULT_FACE, ...last.face }, head: last.head };
+  if (t >= last.t) return { face: normalizeFaceParams(last.face), head: last.head };
   let i = 0;
   while (i < keys.length - 2 && keys[i + 1].t <= t) i++;
   const a = keys[i];
@@ -462,13 +734,26 @@ export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; 
   const span = Math.max(1e-4, b.t - a.t);
   const raw = THREE.MathUtils.clamp((t - a.t) / span, 0, 1);
   const k = THREE.MathUtils.smoothstep(Math.min(1, raw * (span / 0.35)), 0, 1);
+  const fa = normalizeFaceParams(a.face);
+  const fb = normalizeFaceParams(b.face);
   const face: FaceParams = {
-    browRaise: lerp(a.face.browRaise, b.face.browRaise, k),
-    browAngle: lerp(a.face.browAngle, b.face.browAngle, k),
-    eyeOpen: lerp(a.face.eyeOpen, b.face.eyeOpen, k),
-    smile: lerp(a.face.smile, b.face.smile, k),
-    eyeYaw: lerp(a.face.eyeYaw ?? 0, b.face.eyeYaw ?? 0, k),
-    eyePitch: lerp(a.face.eyePitch ?? 0, b.face.eyePitch ?? 0, k),
+    browRaise: lerp(fa.browRaise, fb.browRaise, k),
+    browAngle: lerp(fa.browAngle, fb.browAngle, k),
+    eyeOpen: lerp(fa.eyeOpen, fb.eyeOpen, k),
+    smile: lerp(fa.smile, fb.smile, k),
+    eyeYaw: lerp(fa.eyeYaw ?? 0, fb.eyeYaw ?? 0, k),
+    eyePitch: lerp(fa.eyePitch ?? 0, fb.eyePitch ?? 0, k),
+    eyeSquint: lerp(fa.eyeSquint ?? 0, fb.eyeSquint ?? 0, k),
+    browInner: lerp(fa.browInner ?? 0, fb.browInner ?? 0, k),
+    browMid: lerp(fa.browMid ?? 0, fb.browMid ?? 0, k),
+    browOuter: lerp(fa.browOuter ?? 0, fb.browOuter ?? 0, k),
+    mouthCornerY: lerp(fa.mouthCornerY ?? 0, fb.mouthCornerY ?? 0, k),
+    mouthWidth: lerp(fa.mouthWidth ?? 0, fb.mouthWidth ?? 0, k),
+    upperLipLift: lerp(fa.upperLipLift ?? 0, fb.upperLipLift ?? 0, k),
+    lowerLipDrop: lerp(fa.lowerLipDrop ?? 0, fb.lowerLipDrop ?? 0, k),
+    cheekPuff: lerp(fa.cheekPuff ?? 0, fb.cheekPuff ?? 0, k),
+    nostrilFlare: lerp(fa.nostrilFlare ?? 0, fb.nostrilFlare ?? 0, k),
+    attachMouth: k < 0.5 ? fa.attachMouth : fb.attachMouth,
   };
   const head = {} as HeadParams;
   (Object.keys(a.head) as (keyof HeadParams)[]).forEach((f) => (head[f] = lerp(a.head[f], b.head[f], k)));
@@ -519,6 +804,8 @@ interface ExternalFaceMorphBinding {
   browOuterUp: number[];
   browDown: number[];
   browLateral: number[];
+  cheekPuff: number[];
+  nostrilFlare: number[];
 }
 
 interface ExternalEyeBoneBinding {
@@ -767,8 +1054,11 @@ function collectFaceParts(
       const browOuterUp: number[] = [];
       const browDown: number[] = [];
       const browLateral: number[] = [];
+      const cheekPuff: number[] = [];
+      const nostrilFlare: number[] = [];
 
       for (const [rawName, idx] of Object.entries(mesh.morphTargetDictionary)) {
+        if (rawName.startsWith('proc_') || rawName.startsWith('_synth')) continue;
         const norm = normalizeMorphKey(rawName);
         if (norm.includes('eyeblink') || norm === 'blink' || norm.includes('eyesclosed')) {
           eyeBlink.push(idx);
@@ -802,6 +1092,10 @@ function collectFaceParts(
           browDown.push(idx);
         } else if (norm.startsWith('browlateral')) {
           browLateral.push(idx);
+        } else if (norm.includes('cheekpuff')) {
+          cheekPuff.push(idx);
+        } else if (norm.includes('nosesneer') || norm.includes('nostril') || norm.includes('noseflare')) {
+          nostrilFlare.push(idx);
         }
       }
       if (
@@ -815,7 +1109,9 @@ function collectFaceParts(
         browInnerUp.length > 0 ||
         browOuterUp.length > 0 ||
         browDown.length > 0 ||
-        browLateral.length > 0
+        browLateral.length > 0 ||
+        cheekPuff.length > 0 ||
+        nostrilFlare.length > 0
       ) {
         faceMorphs.push({
           mesh,
@@ -830,6 +1126,8 @@ function collectFaceParts(
           browOuterUp,
           browDown,
           browLateral,
+          cheekPuff,
+          nostrilFlare,
         });
       }
     }
@@ -934,30 +1232,32 @@ export function applyVoiceFace(
   }
 
   if (faceMorphs.length > 0) {
+    const nf = normalizeFaceParams(face);
     const blinkVal = THREE.MathUtils.clamp(1 - effectiveEyeOpen, 0, 1);
     const wideVal = THREE.MathUtils.clamp((effectiveEyeOpen - 1) * 2, 0, 1);
-    // Duchenne eye squint / cheek raise blends softly with smile and angry brows
     const squintVal = THREE.MathUtils.clamp(
-      face.smile * 0.42 + Math.max(0, face.browAngle) * 0.25,
+      Math.max(nf.eyeSquint ?? 0, nf.smile * 0.42 + Math.max(0, nf.browAngle) * 0.25),
       0,
-      0.85
+      0.95
     );
     const innerUpVal = THREE.MathUtils.clamp(
-      Math.max(0, face.browRaise) + Math.max(0, -face.browAngle) * 0.85,
+      Math.max(0, nf.browInner ?? 0) * 0.85 + Math.max(0, nf.browMid ?? 0) * 0.25,
       0,
       1
     );
     const outerUpVal = THREE.MathUtils.clamp(
-      Math.max(0, face.browRaise) - Math.max(0, -face.browAngle) * 0.25,
+      Math.max(0, nf.browOuter ?? 0) * 0.8 + Math.max(0, nf.browMid ?? 0) * 0.35,
       0,
       1
     );
     const downVal = THREE.MathUtils.clamp(
-      Math.max(0, -face.browRaise) + Math.max(0, face.browAngle) * 0.85,
+      Math.max(0, -(nf.browInner ?? 0)) * 0.85 + Math.max(0, -(nf.browMid ?? 0)) * 0.4,
       0,
       1
     );
-    const lateralVal = THREE.MathUtils.clamp(Math.max(0, face.browAngle) * 0.65, 0, 1);
+    const lateralVal = THREE.MathUtils.clamp(Math.max(0, nf.browAngle) * 0.65, 0, 1);
+    const cheekPuffVal = THREE.MathUtils.clamp(nf.cheekPuff ?? 0, 0, 1);
+    const nostrilVal = THREE.MathUtils.clamp(nf.nostrilFlare ?? 0, 0, 1);
 
     const lookUpVal = Math.max(0, lookPitch) * 0.7;
     const lookDownVal = Math.max(0, -lookPitch) * 0.7;
@@ -979,6 +1279,8 @@ export function applyVoiceFace(
       for (let j = 0; j < fm.browOuterUp.length; j++) inf[fm.browOuterUp[j]] = outerUpVal;
       for (let j = 0; j < fm.browDown.length; j++) inf[fm.browDown[j]] = downVal;
       for (let j = 0; j < fm.browLateral.length; j++) inf[fm.browLateral[j]] = lateralVal;
+      for (let j = 0; j < fm.cheekPuff.length; j++) inf[fm.cheekPuff[j]] = cheekPuffVal;
+      for (let j = 0; j < fm.nostrilFlare.length; j++) inf[fm.nostrilFlare[j]] = nostrilVal;
     }
   }
 }

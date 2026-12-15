@@ -1235,6 +1235,7 @@ export function buildOpenMouthGroup(
     const bLen = Math.max(0.006, h * 0.52 * ext.buckTeethSize);
     const topHalf = w * 0.18 * ext.buckTeethTopWidth;
     const botHalf = w * 0.18 * ext.buckTeethBottomWidth;
+    const flat = THREE.MathUtils.clamp(ext.buckTeethFlatness ?? 0, 0, 1);
     const centerGap = Math.max(0.0012, w * 0.025);
     const topY = isSurprised ? h * 0.72 : h * 0.22;
 
@@ -1243,17 +1244,24 @@ export function buildOpenMouthGroup(
       const tShape = new THREE.Shape();
       tShape.moveTo(-topHalf, 0);
       tShape.lineTo(topHalf, 0);
-      tShape.lineTo(botHalf, -bLen * 0.85);
-      tShape.quadraticCurveTo(botHalf * 0.55, -bLen, 0, -bLen);
-      tShape.quadraticCurveTo(-botHalf * 0.55, -bLen, -botHalf, -bLen * 0.85);
+      if (flat >= 0.99) {
+        tShape.lineTo(botHalf, -bLen);
+        tShape.lineTo(-botHalf, -bLen);
+      } else {
+        const cornerY = -bLen * THREE.MathUtils.lerp(0.85, 0.985, flat);
+        tShape.lineTo(botHalf, cornerY);
+        tShape.quadraticCurveTo(botHalf * 0.55, -bLen, 0, -bLen);
+        tShape.quadraticCurveTo(-botHalf * 0.55, -bLen, -botHalf, cornerY);
+      }
       tShape.closePath();
 
+      const flatScale = THREE.MathUtils.lerp(1, 0.28, flat);
       const tGeo = new THREE.ExtrudeGeometry(tShape, {
         depth: 0.003,
         bevelEnabled: true,
-        bevelThickness: 0.0008,
-        bevelSize: 0.0007,
-        bevelSegments: 2,
+        bevelThickness: 0.0008 * flatScale,
+        bevelSize: 0.0007 * flatScale,
+        bevelSegments: flat >= 0.85 ? 1 : 2,
       });
       tGeo.translate(cx, topY, zTeeth);
       applySnoutWrap(tGeo, 0);

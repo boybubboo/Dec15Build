@@ -471,3 +471,190 @@ export async function readMakerZipAsBundleText(file: File): Promise<string> {
     ...(audioClips.length > 0 ? { audioClips } : {}),
   });
 }
+
+export interface CharacterZipManifest {
+  format: 'maker.character.v1';
+  app: 'Maker';
+  exportedAt: string;
+  name: string;
+  glbFile: string;
+  meta: CustomAssetMeta;
+}
+
+export interface CharacterArchiveResult {
+  blob: Blob;
+  filename: string;
+  glbFilename: string;
+  zipBytes: number;
+}
+
+export function characterToZipFilename(name: string): string {
+  const slug = slugifySegment(name, 'character');
+  return `${slug}.character.zip`;
+}
+
+export function characterToGlbFilename(name: string): string {
+  const slug = slugifySegment(name, 'character');
+  return `${slug}.glb`;
+}
+
+/**
+ * Prompts native OS Save dialog (allowing the user to pick Desktop directly) when running
+ * outside cross-origin iframes, or triggers a standard browser download inside iframes.
+ */
+export async function saveBlobToDesktop(
+  blob: Blob,
+  filename: string,
+  pickerAccept?: { description: string; accept: Record<string, string[]> }
+): Promise<'saved-picker' | 'downloaded' | 'cancelled'> {
+  if (typeof window !== 'undefined') {
+    const win = window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName: string;
+        types?: Array<{ description: string; accept: Record<string, string[]> }>;
+      }) => Promise<{
+        createWritable: () => Promise<{
+          write: (data: Blob) => Promise<void>;
+          close: () => Promise<void>;
+        }>;
+      }>;
+    };
+    const inIframe = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+    if (!inIframe && typeof win.showSaveFilePicker === 'function') {
+      try {
+        const handle = await win.showSaveFilePicker({
+          suggestedName: filename,
+          ...(pickerAccept ? { types: [pickerAccept] } : {}),
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return 'saved-picker';
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return 'cancelled';
+        }
+        // Fall through to standard browser download
+      }
+    }
+  }
+
+  triggerBlobDownload(blob, filename);
+  return 'downloaded';
+}
+
+/**
+ * Packages a character asset's binary `.glb` mesh together with its full `CustomAssetMeta`
+ * (rig bone maps, procedural face rig anchors/teeth/eyes/expressions, animations, skills, and recipe)
+ * into a portable `.character.zip` archive.
+ */
+export async function buildCharacterArchive(
+  meta: CustomAssetMeta,
+  buffer: ArrayBuffer,
+  customBaseName?: string
+): Promise<CharacterArchiveResult> {
+  const zip = new JSZip();
+  const exportedAt = new Date().toISOString();
+  const displayName = (customBaseName ?? meta.name).trim() || meta.name || 'Character';
+  const glbFilename = characterToGlbFilename(displayName);
+  const filename = characterToZipFilename(displayName);
+
+  zip.file(glbFilename, buffer);
+
+  const manifest: CharacterZipManifest = {
+    format: 'maker.character.v1',
+    app: 'Maker',
+    exportedAt,
+    name: meta.name,
+    glbFile: glbFilename,
+    meta,
+  };
+  zip.file('character.json', JSON.stringify(manifest, null, 2));
+
+  const faceRigOn = Boolean(meta.rigSettings?.proceduralFaceRig?.enabled);
+  const readmeLines = [
+    `${meta.name}`,
+    `${'='.repeat(Math.max(8, meta.name.length))}`,
+    `Exported:   ${exportedAt}`,
+    `Category:   ${meta.category}`,
+    `Bones:      ${meta.boneNames?.length ?? 0}`,
+    `Animations: ${meta.animationClips.length} clip(s), ${meta.customAnimations?.length ?? 0} custom slot(s)`,
+    `Face Rig:   ${faceRigOn ? 'Active (eyes, jaw bones, teeth, tongue & expression morphs saved)' : 'Not enabled'}`,
+    '',
+    'Contents:',
+    `  - ${glbFilename}       Standalone 3D GLB model`,
+    '  - character.json   Complete character rig, facial setup, skills & metadata',
+    '',
+    'How to reload:',
+    '  Open Settings -> Save Character to Desktop -> Load Character, and select this .zip file.',
+    '  You can also extract the .glb file directly for Blender, Tripo, or other 3D tools.',
+    '',
+  ];
+  zip.file('README.txt', readmeLines.join('\n'));
+
+  const blob = await zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+
+  return {
+    blob,
+    filename,
+    glbFilename,
+    zipBytes: blob.size,
+  };
+}
+
+/**
+ * Extracts a saved `.character.zip` package back into its `CustomAssetMeta` and `.glb` binary buffer.
+ */
+export async function parseCharacterArchiveZip(
+  source: File | ArrayBuffer | Uint8Array
+): Promise<{ meta: CustomAssetMeta; buffer: ArrayBuffer }> {
+  const raw =
+    source instanceof Uint8Array
+      ? source
+      : source instanceof ArrayBuffer
+      ? source
+      : await source.arrayBuffer();
+  const zip = await JSZip.loadAsync(raw);
+
+  const manifestEntry = zip.file('character.json');
+  if (!manifestEntry) {
+    throw new Error('Invalid character package: missing character.json.');
+  }
+
+  let parsed: Partial<CharacterZipManifest>;
+  try {
+    parsed = JSON.parse(await manifestEntry.async('text')) as Partial<CharacterZipManifest>;
+  } catch {
+    throw new Error('Could not read character.json inside that character archive.');
+  }
+
+  if (!parsed?.meta || typeof parsed.meta.name !== 'string') {
+    throw new Error('Invalid character metadata inside character.json.');
+  }
+
+  const glbEntry =
+    (parsed.glbFile ? zip.file(parsed.glbFile) : null) ??
+    Object.values(zip.files).find((f) => !f.dir && f.name.toLowerCase().endsWith('.glb'));
+
+  if (!glbEntry) {
+    throw new Error('No .glb model found inside that character archive.');
+  }
+
+  const buffer = await glbEntry.async('arraybuffer');
+  return {
+    meta: parsed.meta,
+    buffer,
+  };
+}
+

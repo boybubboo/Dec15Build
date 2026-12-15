@@ -1473,6 +1473,7 @@ export function resolveCharacterExtras(doc: CharacterMakerDoc): ResolvedCharacte
     buckTeethSize: doc.buckTeethSize ?? 1.0,
     buckTeethTopWidth: doc.buckTeethTopWidth ?? 0.88,
     buckTeethBottomWidth: doc.buckTeethBottomWidth ?? 1.05,
+    buckTeethFlatness: doc.buckTeethFlatness ?? 0,
     wingFold: doc.wingFold ?? 0.15,
     wingTipColor: doc.wingTipColor ?? doc.extremityTipColor,
     hairAccentColor: doc.hairAccentColor ?? '#F43F5E',
@@ -2005,6 +2006,7 @@ export function createDefaultCharacterDoc(): CharacterMakerDoc {
     buckTeethSize: 1.0,
     buckTeethTopWidth: 0.85,
     buckTeethBottomWidth: 1.08,
+    buckTeethFlatness: 0,
   };
 }
 

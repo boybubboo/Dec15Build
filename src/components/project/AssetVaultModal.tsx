@@ -181,7 +181,7 @@ export const AssetVaultModal: React.FC<{
 
   // Procedural Face Rig ("Face Setup") state
   const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId>('eyeL');
-  const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'scale'>('translate');
+  const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
   const [showFaceGuides, setShowFaceGuides] = useState<boolean>(true);
   const [faceTestPose, setFaceTestPose] = useState<FaceRigTestPose>(DEFAULT_FACE_RIG_TEST_POSE);
   const [faceRigStats, setFaceRigStats] = useState<ProceduralFaceRigStats | null>(null);

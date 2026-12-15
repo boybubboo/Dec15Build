@@ -6,7 +6,11 @@ import {
   createDefaultProceduralFaceRigSettings,
   estimateDefaultProceduralFaceRig,
 } from './proceduralFaceRig';
-import { DEFAULT_FACE } from '../animation/voiceDirector';
+import {
+  EXPRESSION_LANDMARK_IDS,
+  PROC_MORPH_NAMES,
+} from './proceduralExpressionMorphs';
+import { DEFAULT_FACE, MOOD_PRESETS } from '../animation/voiceDirector';
 import type { SpeechVisemeFrame } from '../../utils/audio/gibberishSpeech';
 
 /**
@@ -84,6 +88,23 @@ function buildSyntheticTripoCharacter(): {
     skinWeights.push(1, 0, 0, 0);
   }
 
+  // Explicit brow ridge, cheek, and nostril vertices (all 100% Head bone)
+  for (const x of [-0.06, -0.04, -0.02, 0.02, 0.04, 0.06]) {
+    positions.push(x, 1.55 + 0.195, 0.145);
+    skinIndices.push(2, 0, 0, 0);
+    skinWeights.push(1, 0, 0, 0);
+  }
+  for (const x of [-0.075, 0.075]) {
+    positions.push(x, 1.55 + 0.095, 0.125); // cheeks
+    skinIndices.push(2, 0, 0, 0);
+    skinWeights.push(1, 0, 0, 0);
+  }
+  for (const x of [-0.022, 0.022]) {
+    positions.push(x, 1.55 + 0.12, 0.155); // nostrils
+    skinIndices.push(2, 0, 0, 0);
+    skinWeights.push(1, 0, 0, 0);
+  }
+
   // Explicit lower lip / chin vertices (head-local Y ≈ +0.02, Z ≈ +0.14)
   for (let i = -2; i <= 2; i++) {
     lowerJawVertIndices.push(positions.length / 3);
@@ -134,6 +155,16 @@ test('estimateDefaultProceduralFaceRig computes symmetrical head-aligned anchors
   );
   assert.ok(est.eyeL.radius > 0.005);
   assert.ok(est.mouthCavity.scale[0] > 0.01);
+  assert.ok(est.landmarks, 'Auto-fit should generate expression landmarks');
+  for (const id of EXPRESSION_LANDMARK_IDS) {
+    assert.ok(est.landmarks[id], `Landmark ${id} should be populated`);
+  }
+  assert.ok(
+    Math.abs(est.landmarks.browMidL.position[0] + est.landmarks.browMidR.position[0]) < 1e-3,
+    'Brow mid markers should mirror across X'
+  );
+  assert.equal(est.landmarks.upperLipMid.position[0], 0);
+  assert.equal(est.landmarks.lowerLipMid.position[0], 0);
 });
 
 test('ProceduralFaceRigController injects Upper_Jaw & Lower_Jaw bones, normalizes weights, and spawns face attachments', () => {
@@ -321,4 +352,266 @@ test('ProceduralFaceRigController injects Upper_Jaw & Lower_Jaw bones, normalize
   assert.equal(skinnedMesh.skeleton, origSkeleton, 'Original skeleton should be restored on dispose');
   assert.equal(head.getObjectByName('Upper_Jaw'), undefined);
   assert.equal(head.getObjectByName('Lower_Jaw'), undefined);
+});
+
+test('ProceduralFaceRigController bakes 14 curve-coupled morphs, supports presets, eye states & attachMouth toggle', () => {
+  const { root, skinnedMesh, torsoVertIndices } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.enableExpressionMorphs = true;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const stats = ctrl.getStats();
+  assert.equal(stats.bakedMorphCount, PROC_MORPH_NAMES.length);
+  assert.ok(stats.expressionVertexCount > 0, 'Head expression vertices should be deformed by baked morphs');
+
+  const dict = skinnedMesh.morphTargetDictionary ?? {};
+  const posMorphs = skinnedMesh.geometry.morphAttributes.position ?? [];
+  for (const name of PROC_MORPH_NAMES) {
+    assert.notEqual(dict[name], undefined, `Baked morph ${name} should exist in morphTargetDictionary`);
+    const attr = posMorphs[dict[name]] as THREE.BufferAttribute;
+    assert.ok(attr, `BufferAttribute for ${name} should exist`);
+    // Verify torso vertices receive zero displacement from any facial morph
+    for (const tv of torsoVertIndices) {
+      assert.equal(attr.getX(tv), 0);
+      assert.equal(attr.getY(tv), 0);
+      assert.equal(attr.getZ(tv), 0);
+    }
+  }
+
+  // Test Mad preset: inner brow furrow + nostril flare + frown
+  const mad = MOOD_PRESETS.find((p) => p.id === 'mad')!;
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, mad.face);
+  }
+  const inf = skinnedMesh.morphTargetInfluences!;
+  assert.ok(inf[dict.proc_browInnerDown] > 0.6, 'Mad should drive proc_browInnerDown');
+  assert.ok(inf[dict.proc_nostrilFlare] > 0.6, 'Mad should drive proc_nostrilFlare');
+  assert.ok(inf[dict.proc_mouthFrown] > 0.5, 'Mad with attachMouth=true should drive proc_mouthFrown');
+
+  // Test Happy preset with attachMouth: false -> brows, cheeks & nostrils stay active while mouth clears
+  const happy = MOOD_PRESETS.find((p) => p.id === 'happy')!;
+  const happyBrowsOnly = { ...happy.face, attachMouth: false };
+  for (let i = 0; i < 55; i++) {
+    ctrl.update(1 / 60, null, happyBrowsOnly);
+  }
+  assert.ok(inf[dict.proc_cheekPuff] > 0.15, 'Cheek puff should remain active when mouth is detached');
+  assert.ok(inf[dict.proc_mouthSmile] < 0.03, 'proc_mouthSmile should clear to ~0 when attachMouth is false');
+  assert.ok(inf[dict.proc_mouthFrown] < 0.03, 'proc_mouthFrown should clear to ~0 when attachMouth is false');
+
+  // Test wide-eyed (Surprised) vs closed upper eyelid angle
+  const upperLidL = root.getObjectByName('Eye_L_UpperLid')!;
+  const surprised = MOOD_PRESETS.find((p) => p.id === 'surprised')!;
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, surprised.face);
+  }
+  const wideLidAngle = upperLidL.rotation.x;
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, { ...DEFAULT_FACE, eyeOpen: 0 });
+  }
+  const closedLidAngle = upperLidL.rotation.x;
+  assert.ok(wideLidAngle < -1.05, `Wide-eyed should raise upper lid beyond normal (got ${wideLidAngle})`);
+  assert.ok(closedLidAngle > -0.05, `Closed eyes should close upper lid (got ${closedLidAngle})`);
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController separates Top Teeth, Bottom Teeth, Tongue anchors and supports Buck Teeth style presets', () => {
+  const { root, head } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+
+  // Independently position & scale Top Teeth, Bottom Teeth, and Tongue (e.g., for an odd horse muzzle)
+  settings.upperTeeth = { position: [0.004, 0.105, 0.14], scale: [0.05, 0.035, 0.08] };
+  settings.lowerTeeth = { position: [-0.002, 0.05, 0.125], scale: [0.044, 0.03, 0.072] };
+  settings.tongue = { position: [0.002, 0.062, 0.105], scale: [0.048, 0.032, 0.095] };
+  settings.upperTeethStyle = 'buck';
+  settings.lowerTeethStyle = 'none';
+  settings.buckTeethSize = 1.45;
+  settings.buckTeethTopWidth = 0.75;
+  settings.buckTeethBottomWidth = 1.25;
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const upperBone = head.getObjectByName('Upper_Jaw')!;
+  const lowerBone = head.getObjectByName('Lower_Jaw')!;
+  const upperTeethGroup = upperBone.getObjectByName('Procedural_Upper_Teeth')!;
+  const lowerTeethGroup = lowerBone.getObjectByName('Procedural_Lower_Teeth')!;
+  const tongueMesh = lowerBone.getObjectByName('Procedural_Tongue')!;
+
+  assert.ok(Math.abs(upperTeethGroup.position.x - 0.004) < 1e-4);
+  assert.ok(Math.abs(upperTeethGroup.position.y - (0.105 - 0.125)) < 1e-4);
+  assert.ok(Math.abs(lowerTeethGroup.position.z - (0.125 - 0.03)) < 1e-4);
+  assert.ok(Math.abs(tongueMesh.position.z - (0.105 - 0.03)) < 1e-4);
+
+  // Buck style creates upper teeth meshes; 'none' leaves lower teeth group empty
+  assert.ok(upperTeethGroup.children.length > 0, 'Buck style should spawn upper teeth meshes');
+  assert.equal(lowerTeethGroup.children.length, 0, 'Style "none" should spawn 0 lower teeth meshes');
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController applies & reads back rotationDeg for eyes, teeth, tongue, and mouth cavity', () => {
+  const { root, head } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028, rotationDeg: [12, 18, -8] };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028, rotationDeg: [12, -18, 8] };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = {
+    position: [0, 0.065, 0.095],
+    scale: [0.06, 0.04, 0.065],
+    rotationDeg: [15, 0, 0],
+  };
+  settings.upperTeeth = {
+    position: [0, 0.1, 0.13],
+    scale: [0.05, 0.035, 0.07],
+    rotationDeg: [22, -6, 4],
+  };
+  settings.lowerTeeth = {
+    position: [0, 0.05, 0.12],
+    scale: [0.045, 0.03, 0.065],
+    rotationDeg: [-14, 5, -3],
+  };
+  settings.tongue = {
+    position: [0, 0.06, 0.1],
+    scale: [0.045, 0.03, 0.08],
+    rotationDeg: [10, 0, 0],
+  };
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const eyeGroupL = root.getObjectByName('Procedural_Eye_L')!;
+  const cavityGroup = root.getObjectByName('Procedural_Mouth_Cavity')!;
+  const upperBone = head.getObjectByName('Upper_Jaw')!;
+  const lowerBone = head.getObjectByName('Lower_Jaw')!;
+  const upperTeethGroup = upperBone.getObjectByName('Procedural_Upper_Teeth')!;
+  const lowerTeethGroup = lowerBone.getObjectByName('Procedural_Lower_Teeth')!;
+  const tongueMesh = lowerBone.getObjectByName('Procedural_Tongue')!;
+
+  assert.ok(Math.abs(THREE.MathUtils.radToDeg(eyeGroupL.rotation.x) - 12) < 0.1);
+  assert.ok(Math.abs(THREE.MathUtils.radToDeg(cavityGroup.rotation.x) - 15) < 0.1);
+  assert.ok(Math.abs(THREE.MathUtils.radToDeg(upperTeethGroup.rotation.x) - 22) < 0.1);
+  assert.ok(Math.abs(THREE.MathUtils.radToDeg(lowerTeethGroup.rotation.x) + 14) < 0.1);
+  assert.ok(Math.abs(THREE.MathUtils.radToDeg(tongueMesh.rotation.x) - 10) < 0.1);
+
+  // Rotate Top Teeth gizmo handle directly and read back settings + verify live mesh sync
+  const upperTeethGizmo = ctrl.getGizmoObject('upperTeeth')!;
+  upperTeethGizmo.rotation.set(
+    THREE.MathUtils.degToRad(30),
+    THREE.MathUtils.degToRad(-12),
+    THREE.MathUtils.degToRad(6),
+    'XYZ'
+  );
+  const readUpper = ctrl.readSettingsFromGizmoDrag('upperTeeth', true)!;
+  assert.deepEqual(readUpper.upperTeeth?.rotationDeg, [30, -12, 6]);
+  assert.ok(Math.abs(THREE.MathUtils.radToDeg(upperTeethGroup.rotation.x) - 30) < 0.1);
+
+  // Rotate Left Eye gizmo with symmetryX=true -> Eye_R receives mirrored [rx, -ry, -rz]
+  const eyeLGizmo = ctrl.getGizmoObject('eyeL')!;
+  eyeLGizmo.rotation.set(
+    THREE.MathUtils.degToRad(8),
+    THREE.MathUtils.degToRad(24),
+    THREE.MathUtils.degToRad(-10),
+    'XYZ'
+  );
+  const readEye = ctrl.readSettingsFromGizmoDrag('eyeL', true)!;
+  assert.deepEqual(readEye.eyeL.rotationDeg, [8, 24, -10]);
+  assert.deepEqual(readEye.eyeR.rotationDeg, [8, -24, 10]);
+
+  // Verify showMouthCavity=false hides the backdrop dome while keeping teeth and tongue
+  const noDomeSettings = { ...settings, showMouthCavity: false };
+  ctrl.applySettings(noDomeSettings);
+  assert.equal(root.getObjectByName('Procedural_Mouth_Cavity'), undefined);
+  assert.ok(head.getObjectByName('Procedural_Upper_Teeth'));
+  assert.ok(head.getObjectByName('Procedural_Lower_Teeth'));
+  assert.ok(head.getObjectByName('Procedural_Tongue'));
+
+  // Verify showWireframe defaults to false (clean view) and toggles wireMesh visibility when enabled
+  ctrl.setGuidesVisible(true, 'eyeL');
+  const eyeGizmoL = ctrl.getGizmoObject('eyeL')!;
+  const getWireMesh = (g: THREE.Object3D) =>
+    g.children.find((c) => ((c as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined)?.wireframe);
+  assert.equal(getWireMesh(eyeGizmoL)?.visible, false, 'Wireframe globe should be hidden by default');
+  ctrl.applySettings({ ...noDomeSettings, showWireframe: true });
+  ctrl.setGuidesVisible(true, 'eyeL');
+  const eyeGizmoLWithWire = ctrl.getGizmoObject('eyeL')!;
+  assert.equal(
+    getWireMesh(eyeGizmoLWithWire)?.visible,
+    true,
+    'Wireframe globe should appear when showWireframe is true'
+  );
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController supports flat buck teeth ends and iris/pupil size, color & hide controls', () => {
+  const { root, head } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+
+  // Flat-ended buck teeth + custom red pupil with iris hidden
+  settings.upperTeethStyle = 'buck';
+  settings.buckTeethSize = 1.4;
+  settings.buckTeethFlatness = 1.0;
+  settings.showIris = false;
+  settings.irisSize = 1.3;
+  settings.showPupil = true;
+  settings.pupilColor = '#FF0000';
+  settings.pupilSize = 0.6;
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const upperBone = head.getObjectByName('Upper_Jaw')!;
+  const upperTeethGroup = upperBone.getObjectByName('Procedural_Upper_Teeth')!;
+  assert.ok(upperTeethGroup.children.length >= 3, 'Flat buck teeth should build gum + incisor meshes');
+
+  // Verify eye DataTexture hides iris and colors center pupil pixels pure red
+  const eyeBallL = root.getObjectByName('Eye_L_Sphere') as THREE.Mesh;
+  const eyeMat = eyeBallL.material as THREE.MeshStandardMaterial;
+  const texData = (eyeMat.map as THREE.DataTexture).image.data as Uint8Array;
+  let redCount = 0;
+  let blueCount = 0;
+  for (let i = 0; i < texData.length; i += 4) {
+    if (texData[i] > 230 && texData[i + 1] < 30 && texData[i + 2] < 30) redCount++;
+    if (texData[i + 2] > 180 && texData[i] < 100) blueCount++;
+  }
+  assert.ok(redCount > 0, 'Pupil center should render custom red pupilColor');
+  assert.equal(blueCount, 0, 'Hiding iris should remove iris color pixels');
+
+  // Also test hiding both iris and pupil -> sclera-only eyeball
+  ctrl.applySettings({
+    ...settings,
+    showIris: false,
+    showPupil: false,
+  });
+  const eyeMatHidden = (root.getObjectByName('Eye_L_Sphere') as THREE.Mesh)
+    .material as THREE.MeshStandardMaterial;
+  const hiddenData = (eyeMatHidden.map as THREE.DataTexture).image.data as Uint8Array;
+  for (let i = 0; i < hiddenData.length; i += 4) {
+    assert.ok(hiddenData[i] >= 240 && hiddenData[i + 1] >= 240 && hiddenData[i + 2] >= 235);
+  }
+
+  ctrl.dispose();
 });

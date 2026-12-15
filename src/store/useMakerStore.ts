@@ -228,6 +228,7 @@ import {
   buildProjectZipArchive,
   compressMakerBundle,
   isZipArchiveFile,
+  parseCharacterArchiveZip,
   readMakerFileAsText,
   readMakerZipAsBundleText,
   triggerBlobDownload,
@@ -896,6 +897,34 @@ export function useMakerStore() {
       return meta;
     },
     []
+  );
+
+  const importSavedCharacterZip = useCallback(
+    async (file: File): Promise<CustomAssetMeta> => {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+        return await uploadCustomGlb(file, 'character');
+      }
+      if (!(await isZipArchiveFile(file))) {
+        throw new Error('Please choose a .character.zip package or a .glb character file.');
+      }
+      const { meta, buffer } = await parseCharacterArchiveZip(file);
+      const existing = await listAssetMetas();
+      const existingIds = new Set(existing.map((a) => a.id));
+      const nextId = existingIds.has(meta.id) ? uid() : meta.id;
+      const savedMeta: CustomAssetMeta = {
+        ...meta,
+        id: nextId,
+        createdAt: new Date().toISOString(),
+      };
+      await saveAssetRecord(savedMeta, buffer);
+      if (savedMeta.thumbnailDataUrl) {
+        setCustomAssetThumbnailCache(savedMeta.id, savedMeta.thumbnailDataUrl);
+      }
+      setCustomAssets((prev) => [savedMeta, ...prev.filter((a) => a.id !== savedMeta.id)]);
+      return savedMeta;
+    },
+    [uploadCustomGlb]
   );
 
   const updateCustomAssetMeta = useCallback(async (meta: CustomAssetMeta) => {
@@ -5514,6 +5543,7 @@ export function useMakerStore() {
     exportCompressedMakerFile,
     exportProjectZip,
     importProjectFile,
+    importSavedCharacterZip,
     saveProjectStateNow: flushProjectsToStorage,
     issues,
     suggestions,
