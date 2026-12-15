@@ -55,7 +55,7 @@ export interface FaceSetupPanelProps {
 
 const IRIS_SWATCHES = ['#4A7BD0', '#6E472B', '#2F9E66', '#B7791F', '#6B5CE7', '#334155'];
 const PUPIL_SWATCHES = ['#090A0F', '#1E293B', '#3B1E08', '#312E81', '#7F1D1D', '#064E3B'];
-const EYELID_SWATCHES = ['#C58B65', '#A96B44', '#E0B899', '#7D5136', '#5A4A42', '#94A3B8'];
+const EYELID_SWATCHES = ['#D4A484', '#C58B65', '#A96B44', '#E0B899', '#7D5136', '#94A3B8'];
 const TOOTH_SWATCHES = ['#F7F3E9', '#FFFFFF', '#EDE3C8', '#DFD3B0'];
 const TONGUE_SWATCHES = ['#D86776', '#E57A89', '#B94A5A', '#9F4D6B'];
 
@@ -148,7 +148,8 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
     const v = round3(val);
     commitPatch((d) => {
       if (isExpressionAnchor(selectedAnchor)) {
-        const lm = d.landmarks!;
+        const lm = ensureExpressionLandmarks(d);
+        d.landmarks = lm;
         const meta = EXPRESSION_LANDMARK_META.find((m) => m.id === selectedAnchor);
         const cur = lm[selectedAnchor];
         if (d.symmetryX && axisIdx === 0) {
@@ -200,7 +201,8 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
     const v = round3(val);
     commitPatch((d) => {
       if (isExpressionAnchor(selectedAnchor)) {
-        const lm = d.landmarks!;
+        const lm = ensureExpressionLandmarks(d);
+        d.landmarks = lm;
         const meta = EXPRESSION_LANDMARK_META.find((m) => m.id === selectedAnchor);
         lm[selectedAnchor].radius = v;
         if (d.symmetryX && meta?.mirrorPair) {
@@ -387,6 +389,8 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
       talkWave: false,
       eyeOpen: nf.eyeOpen,
       eyeSquint: nf.eyeSquint,
+      upperLidOpen: nf.upperLidOpen,
+      lowerLidOpen: nf.lowerLidOpen,
       eyeYaw: nf.eyeYaw,
       eyePitch: nf.eyePitch,
       browInner: nf.browInner,
@@ -396,6 +400,10 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
       mouthWidth: keepAttachMouth ? nf.mouthWidth : 0,
       upperLipLift: keepAttachMouth ? nf.upperLipLift : 0,
       lowerLipDrop: keepAttachMouth ? nf.lowerLipDrop : 0,
+      mouthClose: keepAttachMouth ? nf.mouthClose : 0,
+      upperTeethSlide: keepAttachMouth ? nf.upperTeethSlide : 0,
+      upperTeethDepth: keepAttachMouth ? nf.upperTeethDepth : 0,
+      lowerTeethSlide: keepAttachMouth ? nf.lowerTeethSlide : 0,
       cheekPuff: nf.cheekPuff,
       nostrilFlare: nf.nostrilFlare,
       attachMouth: keepAttachMouth,
@@ -404,7 +412,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
 
   const exprGroups: { title: string; group: 'brow' | 'mouth' | 'noseCheek' }[] = [
     { title: 'Eyebrows (3 curve points per side)', group: 'brow' },
-    { title: 'Mouth Curve (4 connected points)', group: 'mouth' },
+    { title: 'Mouth Curve (8 lip & side-muzzle points)', group: 'mouth' },
     { title: 'Nostrils & Cheeks', group: 'noseCheek' },
   ];
 
@@ -486,7 +494,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                     anchorTab === 'expressions' ? btnActiveCls : btnIdleCls
                   }`}
                 >
-                  Expression Pins (14)
+                  Expression Pins ({EXPRESSION_LANDMARK_IDS.length})
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-1">
@@ -537,7 +545,8 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                         d.upperJawPivot.position[0] = 0;
                         d.lowerJawPivot.position[0] = 0;
                         d.mouthCavity.position[0] = 0;
-                        const lm = d.landmarks!;
+                        const lm = ensureExpressionLandmarks(d);
+                        d.landmarks = lm;
                         for (const meta of EXPRESSION_LANDMARK_META) {
                           if (meta.midline) {
                             lm[meta.id].position[0] = 0;
@@ -571,6 +580,22 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                 >
                   <Eye size={11} />
                   <span>{showGuides ? 'Guides On' : 'Guides Off'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!showGuides) onToggleGuides();
+                    commitPatch((d) => {
+                      d.isolateSelectedGuide = !d.isolateSelectedGuide;
+                    });
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                    cfg.isolateSelectedGuide ? btnActiveCls : btnIdleCls
+                  }`}
+                  title="Toggle between showing all facial pins or only the pin/part selected in the list"
+                >
+                  <Crosshair size={11} />
+                  <span>{cfg.isolateSelectedGuide ? 'Selected Only' : 'All Pins'}</span>
                 </button>
                 <label
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
@@ -1061,38 +1086,182 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                 </label>
               </div>
 
-              {/* Eyelid Color */}
-              <div className="flex items-center justify-between text-[11px]">
-                <span className={subTextCls}>Eyelid Color</span>
-                <div className="flex items-center gap-1">
-                  {EYELID_SWATCHES.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      aria-label={`Eyelid ${hex}`}
-                      onClick={() =>
+              {/* Main Skin / Eyelid Color & Socket Fill */}
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className={subTextCls}>Main Skin / Eyelid Color</span>
+                  <div className="flex items-center gap-1">
+                    {EYELID_SWATCHES.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        aria-label={`Eyelid ${hex}`}
+                        onClick={() =>
+                          commitPatch((d) => {
+                            d.eyelidColor = hex;
+                          })
+                        }
+                        className={`size-4 rounded-full border ${
+                          cfg.eyelidColor.toLowerCase() === hex.toLowerCase()
+                            ? 'border-white scale-110'
+                            : 'border-black/25'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      aria-label="Custom eyelid and socket skin color"
+                      value={cfg.eyelidColor}
+                      onChange={(e) =>
                         commitPatch((d) => {
-                          d.eyelidColor = hex;
+                          d.eyelidColor = e.target.value;
                         })
                       }
-                      className={`size-4 rounded-full border ${
-                        cfg.eyelidColor.toLowerCase() === hex.toLowerCase()
-                          ? 'border-white scale-110'
-                          : 'border-black/25'
-                      }`}
-                      style={{ backgroundColor: hex }}
+                      className="size-5 rounded cursor-pointer bg-transparent border-0"
                     />
-                  ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <span className={subTextCls}>Eye Socket Fill</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitPatch((d) => {
+                            d.showEyeSocketFill = d.showEyeSocketFill === false ? true : false;
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          cfg.showEyeSocketFill !== false ? btnActiveCls : btnIdleCls
+                        }`}
+                        title="Fills behind the eyeballs with your skin/eyelid color so wide-eyed looks don't reveal black socket gaps"
+                      >
+                        {cfg.showEyeSocketFill !== false ? 'Filled' : 'Off'}
+                      </button>
+                    </div>
+                    <span className="font-mono tabular-nums">
+                      {Math.round((cfg.eyeSocketSize ?? 1.32) * 100)}%
+                    </span>
+                  </div>
                   <input
-                    type="color"
-                    aria-label="Custom eyelid color"
-                    value={cfg.eyelidColor}
+                    type="range"
+                    min={1.05}
+                    max={1.8}
+                    step={0.05}
+                    aria-label="Eye Socket Fill Size"
+                    disabled={cfg.showEyeSocketFill === false}
+                    value={cfg.eyeSocketSize ?? 1.32}
                     onChange={(e) =>
                       commitPatch((d) => {
-                        d.eyelidColor = e.target.value;
+                        d.eyeSocketSize = Number(e.target.value);
                       })
                     }
-                    className="size-5 rounded cursor-pointer bg-transparent border-0"
+                    className={`w-full h-1.5 cursor-pointer disabled:opacity-40 ${accentRangeCls}`}
+                  />
+                </div>
+              </div>
+
+              {/* Independent Upper & Lower Eyelid Rest Calibration & Visibility */}
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <span className={subTextCls}>Upper Lid Rest</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitPatch((d) => {
+                            d.showUpperLid = d.showUpperLid === false ? true : false;
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          cfg.showUpperLid !== false ? btnActiveCls : btnIdleCls
+                        }`}
+                      >
+                        {cfg.showUpperLid !== false ? 'Visible' : 'Hidden'}
+                      </button>
+                    </div>
+                    <span className="font-mono tabular-nums">
+                      {Math.round((cfg.upperLidRest ?? 1.0) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.02}
+                    aria-label="Upper Lid Rest"
+                    disabled={cfg.showUpperLid === false}
+                    value={cfg.upperLidRest ?? 1.0}
+                    onChange={(e) =>
+                      commitPatch((d) => {
+                        d.upperLidRest = Number(e.target.value);
+                      })
+                    }
+                    className={`w-full h-1.5 cursor-pointer disabled:opacity-40 ${accentRangeCls}`}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <span className={subTextCls}>Lower Lid Rest</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitPatch((d) => {
+                            d.showLowerLid = d.showLowerLid === false ? true : false;
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          cfg.showLowerLid !== false ? btnActiveCls : btnIdleCls
+                        }`}
+                      >
+                        {cfg.showLowerLid !== false ? 'Visible' : 'Hidden'}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.lowerLidRest ?? 1.0) * 100)}%
+                      </span>
+                      {((cfg.upperLidRest ?? 1.0) !== 1.0 ||
+                        (cfg.lowerLidRest ?? 1.0) !== 1.0 ||
+                        cfg.showUpperLid === false ||
+                        cfg.showLowerLid === false) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commitPatch((d) => {
+                              d.showUpperLid = true;
+                              d.showLowerLid = true;
+                              d.upperLidRest = 1.0;
+                              d.lowerLidRest = 1.0;
+                            })
+                          }
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                        >
+                          Reset Lids
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.02}
+                    aria-label="Lower Lid Rest"
+                    disabled={cfg.showLowerLid === false}
+                    value={cfg.lowerLidRest ?? 1.0}
+                    onChange={(e) =>
+                      commitPatch((d) => {
+                        d.lowerLidRest = Number(e.target.value);
+                      })
+                    }
+                    className={`w-full h-1.5 cursor-pointer disabled:opacity-40 ${accentRangeCls}`}
                   />
                 </div>
               </div>
@@ -1439,6 +1608,335 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   className={`w-full h-1.5 cursor-pointer disabled:opacity-40 ${accentRangeCls}`}
                 />
               </label>
+              <div
+                className={`sm:col-span-3 rounded-lg border p-2.5 space-y-2.5 ${
+                  isVoice
+                    ? 'border-[#2d584b] bg-[#0e1d18]/70'
+                    : 'border-slate-200 dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.03]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold">
+                      Closed Mouth Pose &amp; Lip Seal (Any GLB)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commitPatch((d) => {
+                          d.restMouthClose = (d.restMouthClose ?? 0) >= 0.9 ? 0 : 1;
+                        })
+                      }
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        (cfg.restMouthClose ?? 0) >= 0.9 ? btnActiveCls : btnIdleCls
+                      }`}
+                      title="Close the character mouth in neutral rest poses while you dial in front & side lip sealing"
+                    >
+                      {(cfg.restMouthClose ?? 0) >= 0.9 ? 'Sealed' : 'Close Mouth'}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commitPatch((d) => {
+                          d.restMouthClose = 1;
+                          d.jawCloseMaxDeg = Math.max(24, d.jawCloseMaxDeg ?? 20);
+                          d.jawCloseLift = 0.75;
+                          d.mouthCloseFront = 0.2;
+                          d.mouthCloseSides = 0.25;
+                          d.mouthCloseTuck = 0.15;
+                        })
+                      }
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                      title="Close primarily by swinging and lifting the whole lower jaw bone up with minimal lip stretching"
+                    >
+                      Jaw-Only Close
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateManualTest({
+                          mouthClose: (testPose.mouthClose ?? 0) >= 0.9 ? 0 : 1,
+                          lowerJawOpen: 0,
+                          upperJawLift: 0,
+                        })
+                      }
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        testPose.active && (testPose.mouthClose ?? 0) >= 0.9
+                          ? btnActiveCls
+                          : btnIdleCls
+                      }`}
+                      title="Preview temporary M/B/P closure pose without changing Neutral Rest"
+                    >
+                      {(testPose.mouthClose ?? 0) >= 0.9 && testPose.active
+                        ? 'Previewing M/B/P'
+                        : 'Preview M/B/P'}
+                    </button>
+                    {((cfg.mouthCloseFront ?? 1.0) !== 1.0 ||
+                      (cfg.mouthCloseSides ?? 1.25) !== 1.25 ||
+                      (cfg.mouthCloseTuck ?? 0.4) !== 0.4 ||
+                      (cfg.mouthCloseReach ?? 1.45) !== 1.45 ||
+                      (cfg.mouthCloseBalance ?? 0.15) !== 0.15 ||
+                      (cfg.jawCloseMaxDeg ?? 20) !== 20 ||
+                      (cfg.jawCloseLift ?? 0.35) !== 0.35 ||
+                      (cfg.upperTeethCloseSlide ?? 0.25) !== 0.25 ||
+                      (cfg.upperTeethCloseDepth ?? 0.15) !== 0.15) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitPatch((d) => {
+                            d.mouthCloseFront = 1.0;
+                            d.mouthCloseSides = 1.25;
+                            d.mouthCloseTuck = 0.4;
+                            d.mouthCloseReach = 1.45;
+                            d.mouthCloseBalance = 0.15;
+                            d.jawCloseMaxDeg = 20;
+                            d.jawCloseLift = 0.35;
+                            d.upperTeethCloseSlide = 0.25;
+                            d.upperTeethCloseDepth = 0.15;
+                          })
+                        }
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                      >
+                        Reset Seal
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2">
+                  <label className="sm:col-span-2 block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Mouth Closed Rest</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.restMouthClose ?? 0) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      aria-label="Mouth Closed Rest"
+                      value={cfg.restMouthClose ?? 0}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.restMouthClose = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Lower Jaw Close Angle</span>
+                      <span className="font-mono tabular-nums">{cfg.jawCloseMaxDeg ?? 20}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={45}
+                      step={1}
+                      aria-label="Lower Jaw Close Angle"
+                      value={cfg.jawCloseMaxDeg ?? 20}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.jawCloseMaxDeg = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Whole Jaw Lift (Upward)</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.jawCloseLift ?? 0.35) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.8}
+                      step={0.05}
+                      aria-label="Whole Jaw Lift"
+                      value={cfg.jawCloseLift ?? 0.35}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.jawCloseLift = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Front Lip Seal</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.mouthCloseFront ?? 1.0) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.2}
+                      step={0.05}
+                      aria-label="Front Lip Seal"
+                      value={cfg.mouthCloseFront ?? 1.0}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.mouthCloseFront = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Mid-Side Lips Seal</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.mouthCloseSides ?? 1.25) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.8}
+                      step={0.05}
+                      aria-label="Mid-Side Lips Seal"
+                      value={cfg.mouthCloseSides ?? 1.25}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.mouthCloseSides = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Inward Lip Tuck</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.mouthCloseTuck ?? 0.4) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.4}
+                      max={1.8}
+                      step={0.05}
+                      aria-label="Inward Lip Tuck"
+                      value={cfg.mouthCloseTuck ?? 0.4}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.mouthCloseTuck = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Lip Capture Reach</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.mouthCloseReach ?? 1.45) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.8}
+                      max={2.4}
+                      step={0.05}
+                      aria-label="Lip Capture Reach"
+                      value={cfg.mouthCloseReach ?? 1.45}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.mouthCloseReach = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="sm:col-span-2 block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>
+                        Meet Line (Upper Drops ← → Lower Lifts)
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.mouthCloseBalance ?? 0.15) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.05}
+                      aria-label="Meet Line Balance"
+                      value={cfg.mouthCloseBalance ?? 0.15}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.mouthCloseBalance = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Upper Teeth Tuck (Up on Close)</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.upperTeethCloseSlide ?? 0.25) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      aria-label="Upper Teeth Close Tuck Up"
+                      value={cfg.upperTeethCloseSlide ?? 0.25}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.upperTeethCloseSlide = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Upper Teeth Tuck (Inward)</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round((cfg.upperTeethCloseDepth ?? 0.15) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      aria-label="Upper Teeth Close Tuck Inward"
+                      value={cfg.upperTeethCloseDepth ?? 0.15}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.upperTeethCloseDepth = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1514,7 +2012,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                     attachMouth: nextAttach,
                     ...(nextAttach
                       ? {}
-                      : { mouthCornerY: 0, mouthWidth: 0, upperLipLift: 0, lowerLipDrop: 0 }),
+                      : { mouthCornerY: 0, mouthWidth: 0, upperLipLift: 0, lowerLipDrop: 0, mouthClose: 0 }),
                   });
                 }}
                 className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ${
@@ -1531,10 +2029,10 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
               <span className={`text-[11px] font-semibold mr-0.5 ${subTextCls}`}>Eyes:</span>
               {(
                 [
-                  ['Normal', { eyeOpen: 1, eyeSquint: 0 }],
-                  ['Wide Eyed', { eyeOpen: 1.42, eyeSquint: 0 }],
-                  ['Sleepy / Squint', { eyeOpen: 0.62, eyeSquint: 0.72 }],
-                  ['Closed', { eyeOpen: 0, eyeSquint: 0.2 }],
+                  ['Normal', { upperLidOpen: 1, lowerLidOpen: 1, eyeOpen: 1, eyeSquint: 0 }],
+                  ['Wide Eyed', { upperLidOpen: 1.45, lowerLidOpen: 1.38, eyeOpen: 1.42, eyeSquint: 0 }],
+                  ['Sleepy / Squint', { upperLidOpen: 0.62, lowerLidOpen: 0.45, eyeOpen: 0.54, eyeSquint: 0.72 }],
+                  ['Closed', { upperLidOpen: 0, lowerLidOpen: 0, eyeOpen: 0, eyeSquint: 0 }],
                 ] as const
               ).map(([label, patch]) => (
                 <button
@@ -1583,32 +2081,54 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
 
               <label className="block space-y-0.5">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className={subTextCls}>Eyelids (Closed / Wide)</span>
-                  <span className="font-mono tabular-nums">{Math.round(testPose.eyeOpen * 100)}%</span>
+                  <span className={subTextCls}>Upper Eyelid (Closed / Wide)</span>
+                  <span className="font-mono tabular-nums">
+                    {Math.round((testPose.upperLidOpen ?? testPose.eyeOpen) * 100)}%
+                  </span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={1.45}
+                  max={1.5}
                   step={0.02}
-                  value={testPose.eyeOpen}
-                  onChange={(e) => updateManualTest({ eyeOpen: Number(e.target.value) })}
+                  aria-label="Upper Eyelid"
+                  value={testPose.upperLidOpen ?? testPose.eyeOpen}
+                  onChange={(e) => {
+                    const nextUpper = Number(e.target.value);
+                    const curLower = testPose.lowerLidOpen ?? testPose.eyeOpen;
+                    updateManualTest({
+                      upperLidOpen: nextUpper,
+                      eyeOpen: Math.round(((nextUpper + curLower) * 0.5) * 100) / 100,
+                      eyeSquint: 0,
+                    });
+                  }}
                   className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
                 />
               </label>
 
               <label className="block space-y-0.5">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className={subTextCls}>Sleepy / Squint</span>
-                  <span className="font-mono tabular-nums">{Math.round((testPose.eyeSquint ?? 0) * 100)}%</span>
+                  <span className={subTextCls}>Lower Eyelid (Raised / Dropped)</span>
+                  <span className="font-mono tabular-nums">
+                    {Math.round((testPose.lowerLidOpen ?? testPose.eyeOpen) * 100)}%
+                  </span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={1}
+                  max={1.5}
                   step={0.02}
-                  value={testPose.eyeSquint ?? 0}
-                  onChange={(e) => updateManualTest({ eyeSquint: Number(e.target.value) })}
+                  aria-label="Lower Eyelid"
+                  value={testPose.lowerLidOpen ?? testPose.eyeOpen}
+                  onChange={(e) => {
+                    const nextLower = Number(e.target.value);
+                    const curUpper = testPose.upperLidOpen ?? testPose.eyeOpen;
+                    updateManualTest({
+                      lowerLidOpen: nextLower,
+                      eyeOpen: Math.round(((curUpper + nextLower) * 0.5) * 100) / 100,
+                      eyeSquint: 0,
+                    });
+                  }}
                   className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
                 />
               </label>
@@ -1742,6 +2262,30 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
                 />
               </label>
+              <label className="block space-y-0.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className={subTextCls}>Mouth Closed (M / B / P)</span>
+                  <span className="font-mono tabular-nums">
+                    {Math.round((testPose.mouthClose ?? 0) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  aria-label="Mouth Closed"
+                  value={testPose.mouthClose ?? 0}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    updateManualTest({
+                      mouthClose: v,
+                      ...(v > 0.05 ? { lowerJawOpen: 0, upperJawLift: 0 } : {}),
+                    });
+                  }}
+                  className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                />
+              </label>
             </div>
 
             {/* Quick Phoneme Tongue & Jaw Test Presets */}
@@ -1749,10 +2293,11 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
               <span className={`text-[11px] font-semibold ${subTextCls}`}>Jaw Shapes:</span>
               {(
                 [
-                  ['Rest', { lowerJawOpen: 0, upperJawLift: 0, tongueTip: 0, tongueOut: 0, tongueLift: 0 }],
-                  ['AA (Open)', { lowerJawOpen: 0.9, upperJawLift: 0.45, tongueTip: 0, tongueOut: -0.1, tongueLift: -0.75 }],
-                  ['L / T / D', { lowerJawOpen: 0.45, upperJawLift: 0.15, tongueTip: 0.95, tongueOut: 0.1, tongueLift: 0.2 }],
-                  ['O / U', { lowerJawOpen: 0.55, upperJawLift: 0.35, tongueTip: 0, tongueOut: -0.85, tongueLift: 0.25 }],
+                  ['Rest', { lowerJawOpen: 0, upperJawLift: 0, mouthClose: 0, tongueTip: 0, tongueOut: 0, tongueLift: 0 }],
+                  ['M / B / P (Closed)', { lowerJawOpen: 0, upperJawLift: 0, mouthClose: 1, tongueTip: 0, tongueOut: 0, tongueLift: 0 }],
+                  ['AA (Open)', { lowerJawOpen: 0.9, upperJawLift: 0.45, mouthClose: 0, tongueTip: 0, tongueOut: -0.1, tongueLift: -0.75 }],
+                  ['L / T / D', { lowerJawOpen: 0.45, upperJawLift: 0.15, mouthClose: 0, tongueTip: 0.95, tongueOut: 0.1, tongueLift: 0.2 }],
+                  ['O / U', { lowerJawOpen: 0.55, upperJawLift: 0.35, mouthClose: 0, tongueTip: 0, tongueOut: -0.85, tongueLift: 0.25 }],
                 ] as const
               ).map(([label, preset]) => (
                 <button

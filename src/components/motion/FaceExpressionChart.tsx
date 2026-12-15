@@ -6,13 +6,17 @@ import {
   MOOD_PRESETS,
   normalizeFaceParams,
   type FaceParams,
+  type MoodPreset,
 } from '../../three/animation/voiceDirector';
 
 export interface FaceExpressionChartProps {
   face: FaceParams;
   activePresetId: string;
+  presets?: MoodPreset[];
   autoBlink: boolean;
   playheadLabel?: string;
+  hidePresetSelector?: boolean;
+  hideKeyButton?: boolean;
   onSelectPreset: (presetId: string) => void;
   onChangeFace: (next: FaceParams) => void;
   onToggleAutoBlink: (next: boolean) => void;
@@ -49,14 +53,16 @@ const syncLegacyFaceFields = (nf: Required<FaceParams>): FaceParams => ({
   browRaise: round2(clamp((nf.browInner + nf.browMid + nf.browOuter) / 3, -1, 1)),
   browAngle: round2(clamp((nf.browOuter - nf.browInner) * 0.65, -1, 1)),
   smile: round2(clamp(nf.mouthCornerY, -1, 1)),
+  eyeOpen: round2(clamp((nf.upperLidOpen + nf.lowerLidOpen) * 0.5, 0, 1.5)),
+  eyeSquint: round2(clamp(Math.max(0, 1 - nf.lowerLidOpen) * 0.65, 0, 1)),
 });
 
 const HANDLE_LABELS: Record<DragHandleId, string> = {
   browInner: 'Brow Inner',
   browMid: 'Brow Arch',
   browOuter: 'Brow Outer',
-  eyeLidUpper: 'Upper Lid (Wide / Closed)',
-  eyeLidLower: 'Lower Lid (Squint)',
+  eyeLidUpper: 'Upper Lid (Close / Wide)',
+  eyeLidLower: 'Lower Lid (Raise / Drop)',
   pupil: 'Eye Gaze',
   nostril: 'Nostril Flare',
   cheek: 'Cheek Puff',
@@ -75,8 +81,11 @@ const SLIDER_GROUPS: ('Brows' | 'Eyes' | 'Mouth' | 'Cheeks & Nose')[] = [
 export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
   face,
   activePresetId,
+  presets = MOOD_PRESETS,
   autoBlink,
   playheadLabel,
+  hidePresetSelector = false,
+  hideKeyButton = false,
   onSelectPreset,
   onChangeFace,
   onToggleAutoBlink,
@@ -142,9 +151,9 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
     } else if (d.handle === 'browOuter') {
       commitFace({ browOuter: round2(clamp(sf.browOuter - dy / 18, -1, 1)) });
     } else if (d.handle === 'eyeLidUpper') {
-      commitFace({ eyeOpen: round2(clamp(sf.eyeOpen - dy / 22, 0, 1.45)) });
+      commitFace({ upperLidOpen: round2(clamp(sf.upperLidOpen - dy / 22, 0, 1.5)) });
     } else if (d.handle === 'eyeLidLower') {
-      commitFace({ eyeSquint: round2(clamp(sf.eyeSquint - dy / 18, 0, 1)) });
+      commitFace({ lowerLidOpen: round2(clamp(sf.lowerLidOpen + dy / 22, 0, 1.5)) });
     } else if (d.handle === 'pupil') {
       commitFace({
         eyeYaw: round2(clamp(sf.eyeYaw + dx / 14, -1, 1)),
@@ -164,9 +173,15 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
         mouthWidth: round2(clamp(sf.mouthWidth + outward / 22, -1, 1)),
       });
     } else if (d.handle === 'upperLip') {
-      commitFace({ upperLipLift: round2(clamp(sf.upperLipLift - dy / 18, -0.5, 1)) });
+      commitFace({
+        upperLipLift: round2(clamp(sf.upperLipLift - dy / 18, -0.5, 1)),
+        mouthClose: 0,
+      });
     } else if (d.handle === 'lowerLip') {
-      commitFace({ lowerLipDrop: round2(clamp(sf.lowerLipDrop + dy / 18, -0.5, 1)) });
+      commitFace({
+        lowerLipDrop: round2(clamp(sf.lowerLipDrop + dy / 18, -0.5, 1)),
+        mouthClose: 0,
+      });
     }
   };
 
@@ -197,15 +212,12 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
   const eyeLX = 82;
   const eyeRX = 158;
   const eyeHalfW = 20;
-  // Upper lid rises with eyeOpen (0 = closed at center, 1 = open -12px, 1.45 = wide -18px)
-  const effectiveOpen = clamp(nf.eyeOpen - nf.eyeSquint * 0.25, 0, 1.45);
-  const upperArch = effectiveOpen * 12.5;
-  // Lower lid lifts with eyeSquint (and closes to meet upper lid when eyeOpen -> 0)
-  const closedFactor = clamp(1 - nf.eyeOpen / 0.25, 0, 1);
-  const lowerArch = Math.max(0, 8.5 * (1 - closedFactor) - nf.eyeSquint * 6.5);
+  // Upper & Lower lids track their own independent channels cleanly
+  const upperArch = clamp(nf.upperLidOpen, 0, 1.5) * 12.5;
+  const lowerArch = clamp(nf.lowerLidOpen, 0, 1.5) * 8.5;
   const pupilDx = clamp(nf.eyeYaw, -1, 1) * 7.5;
   const pupilDy = clamp(-nf.eyePitch, -1, 1) * 5.2;
-  const pupilVisible = effectiveOpen > 0.08;
+  const pupilVisible = nf.upperLidOpen + nf.lowerLidOpen > 0.16;
 
   // Nostrils
   const noseFlarePx = nf.nostrilFlare * 5.5;
@@ -221,19 +233,23 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
   const cheekRX = 184 + cheekOut;
   const cheekY = 150 - cheekLift;
 
-  // Mouth curve (respects attachMouth)
+  // Mouth curve (respects attachMouth & mouthClose lip-sealing)
   const mCornerY = mouthAttached ? nf.mouthCornerY : 0;
   const mWidth = mouthAttached ? nf.mouthWidth : 0;
-  const mUpLift = mouthAttached ? nf.upperLipLift : 0;
-  const mLowDrop = mouthAttached ? nf.lowerLipDrop : 0;
+  const mClose = mouthAttached ? clamp(nf.mouthClose ?? 0, 0, 1) : 0;
+  const mUpLift = mouthAttached ? nf.upperLipLift * (1 - mClose) : 0;
+  const mLowDrop = mouthAttached ? nf.lowerLipDrop * (1 - mClose) : 0;
 
   const mouthYBase = 184;
   const cornerXOffset = 31 + mWidth * 10;
   const cornerY = mouthYBase - mCornerY * 14;
   const mouthL = { x: 120 - cornerXOffset, y: cornerY };
   const mouthR = { x: 120 + cornerXOffset, y: cornerY };
-  const upperMidY = mouthYBase - 3 - mUpLift * 11 - Math.max(0, mCornerY) * 2;
-  const lowerMidY = mouthYBase + 4 + mLowDrop * 14 + Math.max(0, mCornerY) * 3;
+  const openUpperMidY = mouthYBase - 3 - mUpLift * 11 - Math.max(0, mCornerY) * 2;
+  const openLowerMidY = mouthYBase + 4 + mLowDrop * 14 + Math.max(0, mCornerY) * 3;
+  const seamMidY = (openUpperMidY + openLowerMidY) * 0.5;
+  const upperMidY = openUpperMidY + (seamMidY - openUpperMidY) * mClose;
+  const lowerMidY = openLowerMidY + (seamMidY - openLowerMidY) * mClose;
   const mouthGap = Math.max(0, lowerMidY - upperMidY);
 
   const displayedHandle = activeHandle ?? hoveredHandle;
@@ -250,32 +266,34 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
     <div className="flex flex-col gap-2.5 text-xs text-[#f3ead3]">
       {/* Top Preset Dropdown & Attach Mouth Toggle */}
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-1.5">
-          <label className="flex flex-1 items-center gap-1.5 min-w-0">
-            <span className="text-[11px] font-bold text-[#f3ead3]/75 shrink-0">Preset</span>
-            <select
-              aria-label="Expression preset"
-              value={activePresetId}
-              onChange={(e) => onSelectPreset(e.target.value)}
-              className="flex-1 min-w-0 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-xs font-bold text-[#f3ead3] focus:outline-none focus:border-[#f2b84b]"
+        {!hidePresetSelector && (
+          <div className="flex items-center justify-between gap-1.5">
+            <label className="flex flex-1 items-center gap-1.5 min-w-0">
+              <span className="text-[11px] font-bold text-[#f3ead3]/75 shrink-0">Preset</span>
+              <select
+                aria-label="Expression preset"
+                value={activePresetId}
+                onChange={(e) => onSelectPreset(e.target.value)}
+                className="flex-1 min-w-0 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-xs font-bold text-[#f3ead3] focus:outline-none focus:border-[#f2b84b]"
+              >
+                {presets.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={() => onChangeFace({ ...DEFAULT_FACE, attachMouth: mouthAttached })}
+              className="rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+              title="Reset expression sliders to Neutral"
             >
-              {MOOD_PRESETS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            onClick={() => onChangeFace({ ...DEFAULT_FACE, attachMouth: mouthAttached })}
-            className="rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b] inline-flex items-center gap-1 shrink-0"
-            title="Reset expression sliders to Neutral"
-          >
-            <RotateCcw className="size-3" aria-hidden="true" />
-            <span>Reset</span>
-          </button>
-        </div>
+              <RotateCcw className="size-3" aria-hidden="true" />
+              <span>Reset</span>
+            </button>
+          </div>
+        )}
 
         {/* Attach Mouth to Expressions Toggle */}
         <div className="flex items-center justify-between gap-2 rounded-xl bg-[#0e1d18] px-2.5 py-1.5 border border-[#2d584b]">
@@ -286,7 +304,7 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
               onChange={(e) => commitFace({ attachMouth: e.target.checked })}
               className="accent-[#f2b84b]"
             />
-            <span>Attach mouth to expressions</span>
+            <span>Include mouth in expression</span>
           </label>
           <span className="text-[10px] font-semibold text-[#f3ead3]/65 shrink-0">
             {mouthAttached ? 'Full Face' : 'Brows + Eyes'}
@@ -663,10 +681,10 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
         <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[#2d584b]/70 pt-1.5">
           {(
             [
-              ['Normal', { eyeOpen: 1, eyeSquint: 0 }],
-              ['Wide', { eyeOpen: 1.42, eyeSquint: 0 }],
-              ['Sleepy', { eyeOpen: 0.6, eyeSquint: 0.72 }],
-              ['Closed', { eyeOpen: 0, eyeSquint: 0.15 }],
+              ['Normal', { upperLidOpen: 1, lowerLidOpen: 1 }],
+              ['Wide', { upperLidOpen: 1.45, lowerLidOpen: 1.38 }],
+              ['Sleepy', { upperLidOpen: 0.62, lowerLidOpen: 0.45 }],
+              ['Closed', { upperLidOpen: 0, lowerLidOpen: 0 }],
             ] as const
           ).map(([label, patch]) => (
             <button
@@ -682,11 +700,11 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
       </div>
 
       {/* Primary "Key Expression" Action */}
-      {onKeyExpression && (
+      {!hideKeyButton && onKeyExpression && (
         <button
           type="button"
           onClick={onKeyExpression}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#f2b84b] px-3 py-2 text-xs font-black text-[#0e1d18] hover:brightness-105 active:scale-[0.99] transition"
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#f2b84b] px-3 py-2 text-xs font-black text-[#0e1d18] hover:brightness-105 active:scale-[0.99] transition whitespace-nowrap"
         >
           <BookmarkPlus className="size-3.5" aria-hidden="true" />
           <span>{playheadLabel ? `Key Expression at ${playheadLabel}` : 'Key Expression'}</span>
@@ -728,6 +746,24 @@ export const FaceExpressionChart: React.FC<FaceExpressionChartProps> = ({
                 </h4>
                 {isMouthGroup && !mouthAttached && (
                   <span className="text-[10px] text-[#4fb59a] font-semibold">Detached</span>
+                )}
+                {isMouthGroup && mouthAttached && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitFace({
+                        mouthClose: mClose >= 0.9 ? 0 : 1,
+                        ...(mClose < 0.9 ? { upperLipLift: 0, lowerLipDrop: 0 } : {}),
+                      })
+                    }
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold border transition ${
+                      mClose >= 0.9
+                        ? 'bg-[#f2b84b] text-[#0e1d18] border-[#f2b84b]'
+                        : 'bg-[#16302a] text-[#f3ead3] border-[#2d584b] hover:border-[#f2b84b]'
+                    }`}
+                  >
+                    {mClose >= 0.9 ? 'Mouth Sealed' : 'Seal Lips (M)'}
+                  </button>
                 )}
               </div>
               <div className={`space-y-2 ${isMouthGroup && !mouthAttached ? 'opacity-45' : ''}`}>

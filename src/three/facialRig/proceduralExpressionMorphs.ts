@@ -20,6 +20,9 @@ export const PROC_MORPH_NAMES = [
   'proc_mouthPucker',
   'proc_upperLipLift',
   'proc_lowerLipDrop',
+  'proc_mouthClose',
+  'proc_mouthCloseSides',
+  'proc_mouthCloseTuck',
   'proc_cheekPuff',
   'proc_nostrilFlare',
 ] as const;
@@ -102,12 +105,44 @@ export const EXPRESSION_LANDMARK_META: ExpressionLandmarkVisualMeta[] = [
     mirrorPair: 'mouthCornerL',
   },
   {
+    id: 'upperLipSideL',
+    label: 'Upper Lip Side L',
+    shortLabel: 'Up Side L',
+    group: 'mouth',
+    colorHex: '#F59E0B',
+    mirrorPair: 'upperLipSideR',
+  },
+  {
+    id: 'upperLipSideR',
+    label: 'Upper Lip Side R',
+    shortLabel: 'Up Side R',
+    group: 'mouth',
+    colorHex: '#D97706',
+    mirrorPair: 'upperLipSideL',
+  },
+  {
     id: 'upperLipMid',
     label: 'Upper Lip Mid',
     shortLabel: 'Upper Lip',
     group: 'mouth',
     colorHex: '#FBBF24',
     midline: true,
+  },
+  {
+    id: 'lowerLipSideL',
+    label: 'Lower Lip Side L',
+    shortLabel: 'Lo Side L',
+    group: 'mouth',
+    colorHex: '#FB923C',
+    mirrorPair: 'lowerLipSideR',
+  },
+  {
+    id: 'lowerLipSideR',
+    label: 'Lower Lip Side R',
+    shortLabel: 'Lo Side R',
+    group: 'mouth',
+    colorHex: '#EA580C',
+    mirrorPair: 'lowerLipSideL',
   },
   {
     id: 'lowerLipMid',
@@ -177,7 +212,11 @@ export function cloneExpressionLandmarks(
     browOuterR: cloneAnchor(src.browOuterR),
     mouthCornerL: cloneAnchor(src.mouthCornerL),
     mouthCornerR: cloneAnchor(src.mouthCornerR),
+    ...(src.upperLipSideL ? { upperLipSideL: cloneAnchor(src.upperLipSideL) } : {}),
+    ...(src.upperLipSideR ? { upperLipSideR: cloneAnchor(src.upperLipSideR) } : {}),
     upperLipMid: cloneAnchor(src.upperLipMid),
+    ...(src.lowerLipSideL ? { lowerLipSideL: cloneAnchor(src.lowerLipSideL) } : {}),
+    ...(src.lowerLipSideR ? { lowerLipSideR: cloneAnchor(src.lowerLipSideR) } : {}),
     lowerLipMid: cloneAnchor(src.lowerLipMid),
     nostrilL: cloneAnchor(src.nostrilL),
     nostrilR: cloneAnchor(src.nostrilR),
@@ -192,7 +231,7 @@ export function cloneExpressionLandmarks(
  */
 export function deriveLandmarksFromCoreAnchors(
   cfg: Pick<ProceduralFaceRigSettings, 'eyeL' | 'eyeR' | 'mouthCavity'>
-): FaceExpressionLandmarks {
+): Required<FaceExpressionLandmarks> {
   const eyeX = Math.max(0.02, Math.abs(cfg.eyeL.position[0]));
   const eyeY = cfg.eyeL.position[1];
   const eyeZ = cfg.eyeL.position[2];
@@ -213,6 +252,8 @@ export function deriveLandmarksFromCoreAnchors(
   const cornerY = round4(mY + mH * 0.04);
   const cornerZ = round4(mZ + mD * 0.34);
   const lipFrontZ = round4(mZ + mD * 0.62);
+  const lipSideX = round4(cornerX * 0.56);
+  const lipSideZ = round4((cornerZ + lipFrontZ * 1.35) / 2.35);
   const lipRad = round4(Math.max(0.028, mW * 0.72));
 
   // Nostril sits between eyes and upper lip (forward on snout if snouted)
@@ -241,7 +282,9 @@ export function deriveLandmarksFromCoreAnchors(
   const browOuterL = makeL(eyeX * 1.52, browY - eyeR * 0.06, browZ - eyeR * 0.22, browRad);
 
   const mouthCornerL = makeL(cornerX, cornerY, cornerZ, lipRad);
+  const upperLipSideL = makeL(lipSideX, mY + mH * 0.36, lipSideZ, round4(lipRad * 0.92));
   const upperLipMid = makeL(mX, mY + mH * 0.48, lipFrontZ, lipRad);
+  const lowerLipSideL = makeL(lipSideX, mY - mH * 0.36, lipSideZ - mD * 0.04, round4(lipRad * 0.92));
   const lowerLipMid = makeL(mX, mY - mH * 0.48, lipFrontZ - mD * 0.06, lipRad);
   const nostrilL = makeL(noseX, noseY, noseZ, noseRad);
   const cheekL = makeL(cheekX, cheekY, cheekZ, cheekRad);
@@ -255,7 +298,11 @@ export function deriveLandmarksFromCoreAnchors(
     browOuterR: makeR(browOuterL),
     mouthCornerL,
     mouthCornerR: makeR(mouthCornerL),
+    upperLipSideL,
+    upperLipSideR: makeR(upperLipSideL),
     upperLipMid,
+    lowerLipSideL,
+    lowerLipSideR: makeR(lowerLipSideL),
     lowerLipMid,
     nostrilL,
     nostrilR: makeR(nostrilL),
@@ -264,11 +311,38 @@ export function deriveLandmarksFromCoreAnchors(
   };
 }
 
+function interpLipSideFromArch(
+  corner: FaceAnchorPoint,
+  mid: FaceAnchorPoint,
+  oppositeCorner: FaceAnchorPoint,
+  uFromCorner: number
+): FaceAnchorPoint {
+  const out: [number, number, number] = [0, 0, 0];
+  evalQuadCurveThroughMid(corner.position, mid.position, oppositeCorner.position, uFromCorner, out);
+  return {
+    position: [round4(out[0]), round4(out[1]), round4(out[2])],
+    radius: round4((corner.radius + mid.radius) * 0.5),
+  };
+}
+
 export function ensureExpressionLandmarks(
   cfg: Pick<ProceduralFaceRigSettings, 'eyeL' | 'eyeR' | 'mouthCavity' | 'landmarks'>
-): FaceExpressionLandmarks {
+): Required<FaceExpressionLandmarks> {
   const fallback = deriveLandmarksFromCoreAnchors(cfg);
   if (!cfg.landmarks) return fallback;
+  const mouthCornerL = cfg.landmarks.mouthCornerL
+    ? cloneAnchor(cfg.landmarks.mouthCornerL)
+    : fallback.mouthCornerL;
+  const mouthCornerR = cfg.landmarks.mouthCornerR
+    ? cloneAnchor(cfg.landmarks.mouthCornerR)
+    : fallback.mouthCornerR;
+  const upperLipMid = cfg.landmarks.upperLipMid
+    ? cloneAnchor(cfg.landmarks.upperLipMid)
+    : fallback.upperLipMid;
+  const lowerLipMid = cfg.landmarks.lowerLipMid
+    ? cloneAnchor(cfg.landmarks.lowerLipMid)
+    : fallback.lowerLipMid;
+
   return {
     browInnerL: cfg.landmarks.browInnerL ? cloneAnchor(cfg.landmarks.browInnerL) : fallback.browInnerL,
     browMidL: cfg.landmarks.browMidL ? cloneAnchor(cfg.landmarks.browMidL) : fallback.browMidL,
@@ -276,18 +350,22 @@ export function ensureExpressionLandmarks(
     browInnerR: cfg.landmarks.browInnerR ? cloneAnchor(cfg.landmarks.browInnerR) : fallback.browInnerR,
     browMidR: cfg.landmarks.browMidR ? cloneAnchor(cfg.landmarks.browMidR) : fallback.browMidR,
     browOuterR: cfg.landmarks.browOuterR ? cloneAnchor(cfg.landmarks.browOuterR) : fallback.browOuterR,
-    mouthCornerL: cfg.landmarks.mouthCornerL
-      ? cloneAnchor(cfg.landmarks.mouthCornerL)
-      : fallback.mouthCornerL,
-    mouthCornerR: cfg.landmarks.mouthCornerR
-      ? cloneAnchor(cfg.landmarks.mouthCornerR)
-      : fallback.mouthCornerR,
-    upperLipMid: cfg.landmarks.upperLipMid
-      ? cloneAnchor(cfg.landmarks.upperLipMid)
-      : fallback.upperLipMid,
-    lowerLipMid: cfg.landmarks.lowerLipMid
-      ? cloneAnchor(cfg.landmarks.lowerLipMid)
-      : fallback.lowerLipMid,
+    mouthCornerL,
+    mouthCornerR,
+    upperLipSideL: cfg.landmarks.upperLipSideL
+      ? cloneAnchor(cfg.landmarks.upperLipSideL)
+      : interpLipSideFromArch(mouthCornerL, upperLipMid, mouthCornerR, 0.25),
+    upperLipSideR: cfg.landmarks.upperLipSideR
+      ? cloneAnchor(cfg.landmarks.upperLipSideR)
+      : interpLipSideFromArch(mouthCornerR, upperLipMid, mouthCornerL, 0.25),
+    upperLipMid,
+    lowerLipSideL: cfg.landmarks.lowerLipSideL
+      ? cloneAnchor(cfg.landmarks.lowerLipSideL)
+      : interpLipSideFromArch(mouthCornerL, lowerLipMid, mouthCornerR, 0.25),
+    lowerLipSideR: cfg.landmarks.lowerLipSideR
+      ? cloneAnchor(cfg.landmarks.lowerLipSideR)
+      : interpLipSideFromArch(mouthCornerR, lowerLipMid, mouthCornerL, 0.25),
+    lowerLipMid,
     nostrilL: cfg.landmarks.nostrilL ? cloneAnchor(cfg.landmarks.nostrilL) : fallback.nostrilL,
     nostrilR: cfg.landmarks.nostrilR ? cloneAnchor(cfg.landmarks.nostrilR) : fallback.nostrilR,
     cheekL: cfg.landmarks.cheekL ? cloneAnchor(cfg.landmarks.cheekL) : fallback.cheekL,
@@ -348,8 +426,16 @@ export function snapLandmarksToHeadVertices(
   const browMidL = snapSingle(landmarks.browMidL);
   const browOuterL = snapSingle(landmarks.browOuterL);
   const mouthCornerL = snapSingle(landmarks.mouthCornerL);
+  const upperLipSideL = snapSingle(
+    landmarks.upperLipSideL ??
+      interpLipSideFromArch(landmarks.mouthCornerL, landmarks.upperLipMid, landmarks.mouthCornerR, 0.25)
+  );
   const upperLipMid = snapSingle(landmarks.upperLipMid);
   upperLipMid.position[0] = 0;
+  const lowerLipSideL = snapSingle(
+    landmarks.lowerLipSideL ??
+      interpLipSideFromArch(landmarks.mouthCornerL, landmarks.lowerLipMid, landmarks.mouthCornerR, 0.25)
+  );
   const lowerLipMid = snapSingle(landmarks.lowerLipMid);
   lowerLipMid.position[0] = 0;
   const nostrilL = snapSingle(landmarks.nostrilL);
@@ -364,7 +450,11 @@ export function snapLandmarksToHeadVertices(
     browOuterR: mirrorR(browOuterL),
     mouthCornerL,
     mouthCornerR: mirrorR(mouthCornerL),
+    upperLipSideL,
+    upperLipSideR: mirrorR(upperLipSideL),
     upperLipMid,
+    lowerLipSideL,
+    lowerLipSideR: mirrorR(lowerLipSideL),
     lowerLipMid,
     nostrilL,
     nostrilR: mirrorR(nostrilL),
@@ -399,7 +489,7 @@ function evalQuadCurveThroughMid(
   out[2] = inv * inv * p0[2] + 2 * inv * u * cz + u * u * p2[2];
 }
 
-interface CurveSample {
+export interface CurveSample {
   x: number;
   y: number;
   z: number;
@@ -427,28 +517,124 @@ function sampleCurve3(
   return out;
 }
 
+/**
+ * Samples a smooth 5-point Catmull-Rom lip contour (cornerR -> sideR -> mid -> sideL -> cornerL)
+ * so long/U-shaped muzzles trace accurately from back corners all the way to front teeth.
+ */
+export function sampleLipCurve5(
+  pts: [FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint, FaceAnchorPoint],
+  steps = 24
+): CurveSample[] {
+  const curve = new THREE.CatmullRomCurve3(
+    pts.map((p) => new THREE.Vector3(p.position[0], p.position[1], p.position[2])),
+    false,
+    'centripetal',
+    0.5
+  );
+  const out: CurveSample[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const pos = curve.getPoint(u);
+    const segF = u * 4;
+    const idx0 = Math.min(3, Math.floor(segF));
+    const frac = segF - idx0;
+    const r = pts[idx0].radius + (pts[idx0 + 1].radius - pts[idx0].radius) * frac;
+    out.push({ x: pos.x, y: pos.y, z: pos.z, u, r: Math.max(0.015, r) });
+  }
+  return out;
+}
+
+function evalCurveAtU(samples: CurveSample[], u: number): CurveSample {
+  const clamped = Math.max(0, Math.min(1, u));
+  const fIdx = clamped * (samples.length - 1);
+  const i0 = Math.min(samples.length - 2, Math.floor(fIdx));
+  const f = fIdx - i0;
+  const a = samples[i0];
+  const b = samples[i0 + 1];
+  return {
+    x: a.x + (b.x - a.x) * f,
+    y: a.y + (b.y - a.y) * f,
+    z: a.z + (b.z - a.z) * f,
+    u: clamped,
+    r: a.r + (b.r - a.r) * f,
+  };
+}
+
 function closestOnCurve(
   vx: number,
   vy: number,
   vz: number,
   samples: CurveSample[]
 ): { dist: number; u: number; r: number } {
+  if (samples.length === 1) {
+    const s = samples[0];
+    return { dist: Math.hypot(vx - s.x, vy - s.y, vz - s.z), u: s.u, r: s.r };
+  }
   let bestDistSq = Infinity;
   let bestU = 0;
   let bestR = samples[0].r;
-  for (let i = 0; i < samples.length; i++) {
-    const s = samples[i];
-    const dx = vx - s.x;
-    const dy = vy - s.y;
-    const dz = vz - s.z;
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abz = b.z - a.z;
+    const lenSq = abx * abx + aby * aby + abz * abz;
+    const t =
+      lenSq > 1e-10
+        ? THREE.MathUtils.clamp(
+            ((vx - a.x) * abx + (vy - a.y) * aby + (vz - a.z) * abz) / lenSq,
+            0,
+            1
+          )
+        : 0;
+    const cx = a.x + abx * t;
+    const cy = a.y + aby * t;
+    const cz = a.z + abz * t;
+    const dx = vx - cx;
+    const dy = vy - cy;
+    const dz = vz - cz;
     const dSq = dx * dx + dy * dy + dz * dz;
     if (dSq < bestDistSq) {
       bestDistSq = dSq;
-      bestU = s.u;
-      bestR = s.r;
+      bestU = a.u + (b.u - a.u) * t;
+      bestR = a.r + (b.r - a.r) * t;
     }
   }
   return { dist: Math.sqrt(bestDistSq), u: bestU, r: bestR };
+}
+
+function closestOnCurveXZ(
+  vx: number,
+  vz: number,
+  samples: CurveSample[]
+): { u: number; r: number } {
+  if (samples.length === 1) {
+    return { u: samples[0].u, r: samples[0].r };
+  }
+  let bestDistSq = Infinity;
+  let bestU = 0;
+  let bestR = samples[0].r;
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const abx = b.x - a.x;
+    const abz = b.z - a.z;
+    const lenSq = abx * abx + abz * abz;
+    const t =
+      lenSq > 1e-10
+        ? THREE.MathUtils.clamp(((vx - a.x) * abx + (vz - a.z) * abz) / lenSq, 0, 1)
+        : 0;
+    const cx = a.x + abx * t;
+    const cz = a.z + abz * t;
+    const dSq = (vx - cx) * (vx - cx) + (vz - cz) * (vz - cz);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestU = a.u + (b.u - a.u) * t;
+      bestR = a.r + (b.r - a.r) * t;
+    }
+  }
+  return { u: bestU, r: bestR };
 }
 
 export interface BakedExpressionMorphBinding {
@@ -492,20 +678,28 @@ export function bakeProceduralExpressionMorphsOnMesh(
   const deltaAnchorToMesh = new THREE.Matrix3().setFromMatrix4(anchorToMesh);
   const normalMeshToAnchor = new THREE.Matrix3().getNormalMatrix(meshToAnchor);
 
-  // Sample smooth 3-point curves for both brows and upper/lower lips
+  // Sample smooth 3-point brow curves and 5-point Catmull-Rom upper/lower lip contours
   const browCurveL = sampleCurve3(landmarks.browInnerL, landmarks.browMidL, landmarks.browOuterL, 12);
   const browCurveR = sampleCurve3(landmarks.browInnerR, landmarks.browMidR, landmarks.browOuterR, 12);
-  const upperLipCurve = sampleCurve3(
-    landmarks.mouthCornerL,
-    landmarks.upperLipMid,
-    landmarks.mouthCornerR,
-    14
+  const upperLipCurve = sampleLipCurve5(
+    [
+      landmarks.mouthCornerL,
+      landmarks.upperLipSideL!,
+      landmarks.upperLipMid,
+      landmarks.upperLipSideR!,
+      landmarks.mouthCornerR,
+    ],
+    22
   );
-  const lowerLipCurve = sampleCurve3(
-    landmarks.mouthCornerL,
-    landmarks.lowerLipMid,
-    landmarks.mouthCornerR,
-    14
+  const lowerLipCurve = sampleLipCurve5(
+    [
+      landmarks.mouthCornerL,
+      landmarks.lowerLipSideL!,
+      landmarks.lowerLipMid,
+      landmarks.lowerLipSideR!,
+      landmarks.mouthCornerR,
+    ],
+    22
   );
 
   // Proportional displacement amplitudes derived from character head dimensions (scales automatically to any GLB!)
@@ -739,13 +933,65 @@ export function bakeProceduralExpressionMorphsOnMesh(
         mouthPuckerAmpZ * 0.95 * lipEnv * (0.45 + 0.55 * midBellW)
       );
 
-      // Upper lip lift (sneer/arch) — isolated smoothly to upper lip region
-      const upRegion = THREE.MathUtils.smoothstep(
+      // Upper & lower lip morph channels with disjoint Voronoi ownership + synced XZ lip-station lookup
+      const closeReach = THREE.MathUtils.clamp(cfg.mouthCloseReach ?? 1.45, 0.8, 2.4);
+      const closeBalance = THREE.MathUtils.clamp(cfg.mouthCloseBalance ?? 0.15, -1, 1);
+      const upperShare = THREE.MathUtils.clamp(0.5 - closeBalance * 0.42, 0.08, 0.92);
+      const lowerShare = THREE.MathUtils.clamp(0.5 + closeBalance * 0.42, 0.08, 0.92);
+
+      // Evaluate curve station u along the horizontal (X, Z) mouth contour so outer ridge & inner bevel
+      // vertices at the same muzzle slice move synchronously instead of sliding back toward the corners
+      const hitUpStation = closestOnCurveXZ(vx, vz, upperLipCurve);
+      const hitLoStation = closestOnCurveXZ(vx, vz, lowerLipCurve);
+
+      const seamAtUp = evalCurveAtU(lowerLipCurve, hitUpStation.u);
+      const upAtUp = evalCurveAtU(upperLipCurve, hitUpStation.u);
+      const localMidYUp = (upAtUp.y + seamAtUp.y) * 0.5;
+      const gapUp = Math.max(0.004, upAtUp.y - seamAtUp.y);
+
+      const seamAtLo = evalCurveAtU(upperLipCurve, hitLoStation.u);
+      const loAtLo = evalCurveAtU(lowerLipCurve, hitLoStation.u);
+      const localMidYLo = (seamAtLo.y + loAtLo.y) * 0.5;
+      const gapLo = Math.max(0.004, seamAtLo.y - loAtLo.y);
+
+      // Strict disjoint Voronoi separation + local seam guard: an upper-lip vertex NEVER pulls up,
+      // and a lower-lip vertex NEVER pulls down (eliminates opposite-direction zig-zagging!)
+      const localGap = hitUp.dist <= hitLo.dist ? gapUp : gapLo;
+      const localMidY = hitUp.dist <= hitLo.dist ? localMidYUp : localMidYLo;
+      const voronoiDiff = hitLo.dist - hitUp.dist;
+      const sepBand = Math.max(0.003, Math.min(bestLip.r * 0.16, localGap * 0.24));
+
+      const upVoronoiClear = THREE.MathUtils.smoothstep(voronoiDiff, sepBand * 0.05, sepBand);
+      const loVoronoiClear = THREE.MathUtils.smoothstep(-voronoiDiff, sepBand * 0.05, sepBand);
+
+      const upEnvRegion = THREE.MathUtils.smoothstep(
         vy,
-        mouthCenterY - bestLip.r * 0.22,
-        mouthCenterY + bestLip.r * 0.32
+        localMidY - sepBand * 0.25,
+        localMidY + sepBand * 0.85
       );
-      const upEnv = smoothFalloff(hitUp.dist / (hitUp.r * 1.35)) * upRegion * hw;
+      const loEnvRegion =
+        1 -
+        THREE.MathUtils.smoothstep(
+          vy,
+          localMidY - sepBand * 0.85,
+          localMidY + sepBand * 0.25
+        );
+
+      // Inside the lip flange thickness (between localMidY and lip ridge), clamp vertical distance
+      // so the outer lip ridge & inner bevel translate coherently as one soft edge instead of folding!
+      const upRadialDist =
+        vy < upAtUp.y && vy >= localMidYUp
+          ? Math.hypot(vx - upAtUp.x, vz - upAtUp.z)
+          : hitUp.dist;
+      const loRadialDist =
+        vy > loAtLo.y && vy <= localMidYLo
+          ? Math.hypot(vx - loAtLo.x, vz - loAtLo.z)
+          : hitLo.dist;
+
+      const upEnv = smoothFalloff(hitUp.dist / (hitUp.r * 1.38)) * upEnvRegion * hw;
+      const upCloseEnv =
+        smoothFalloff(upRadialDist / (hitUp.r * closeReach)) * upVoronoiClear * hw;
+
       if (upEnv > 1e-4) {
         const upMidBell = Math.pow(Math.max(0, 1 - Math.abs(hitUp.u * 2 - 1)), 1.2);
         addDelta(
@@ -756,16 +1002,45 @@ export function bakeProceduralExpressionMorphsOnMesh(
           mouthPuckerAmpZ * 0.28 * upEnv * upMidBell
         );
       }
+      if (upCloseEnv > 1e-4) {
+        const u = hitUpStation.u;
+        const upGapY = Math.max(eyeScale * 0.06, upAtUp.y - seamAtUp.y);
+        const cornerEase = Math.sin(u * Math.PI);
+        const frontArchW =
+          (0.24 + 0.76 * Math.pow(cornerEase, 2.2)) * THREE.MathUtils.smoothstep(cornerEase, 0, 0.35);
+        const closePullY = -upGapY * upperShare * 0.98 * upCloseEnv * frontArchW;
+        const closeShiftZ =
+          ((seamAtUp.z - upAtUp.z) * 0.22 + mouthPuckerAmpZ * 0.04) * upCloseEnv * cornerEase;
+        addDelta('proc_mouthClose', v, 0, closePullY, closeShiftZ);
 
-      // Lower lip drop / pout — isolated smoothly to lower lip region
-      const loRegion =
-        1 -
-        THREE.MathUtils.smoothstep(
-          vy,
-          mouthCenterY - bestLip.r * 0.32,
-          mouthCenterY + bestLip.r * 0.22
+        // Mid-side lip seal bell (peaks near u=0.25 & 0.75, 0 at front midline u=0.5 & corners u=0,1)
+        const s2 = Math.sin(u * Math.PI * 2);
+        const sideBell = Math.min(1, s2 * s2 * (0.45 + 0.85 * cornerEase)) * 0.76;
+        if (sideBell > 1e-4) {
+          addDelta(
+            'proc_mouthCloseSides',
+            v,
+            0,
+            -upGapY * upperShare * 0.98 * upCloseEnv * sideBell,
+            (seamAtUp.z - upAtUp.z) * 0.16 * upCloseEnv * sideBell
+          );
+        }
+
+        // Inward lateral/depth lip tuck along arch
+        const tuckMag = Math.max(eyeScale * 0.12, mouthHalfW * 0.085);
+        addDelta(
+          'proc_mouthCloseTuck',
+          v,
+          -sideSign * tuckMag * upCloseEnv * (0.25 + 0.75 * cornerEase),
+          0,
+          (seamAtUp.z - upAtUp.z) * 0.35 * upCloseEnv * cornerEase
         );
-      const loEnv = smoothFalloff(hitLo.dist / (hitLo.r * 1.35)) * loRegion * hw;
+      }
+
+      const loEnv = smoothFalloff(hitLo.dist / (hitLo.r * 1.38)) * loEnvRegion * hw;
+      const loCloseEnv =
+        smoothFalloff(loRadialDist / (hitLo.r * closeReach)) * loVoronoiClear * hw;
+
       if (loEnv > 1e-4) {
         const loMidBell = Math.pow(Math.max(0, 1 - Math.abs(hitLo.u * 2 - 1)), 1.2);
         addDelta(
@@ -774,6 +1049,40 @@ export function bakeProceduralExpressionMorphsOnMesh(
           0,
           -lipMidAmpY * 1.15 * loEnv * (0.18 + 0.82 * loMidBell),
           mouthPuckerAmpZ * 0.22 * loEnv * loMidBell
+        );
+      }
+      if (loCloseEnv > 1e-4) {
+        const u = hitLoStation.u;
+        const loGapY = Math.max(eyeScale * 0.06, seamAtLo.y - loAtLo.y);
+        const cornerEase = Math.sin(u * Math.PI);
+        const frontArchW =
+          (0.24 + 0.76 * Math.pow(cornerEase, 2.2)) * THREE.MathUtils.smoothstep(cornerEase, 0, 0.35);
+        const closePullY = loGapY * lowerShare * 0.98 * loCloseEnv * frontArchW;
+        const closeShiftZ =
+          ((seamAtLo.z - loAtLo.z) * 0.22 + mouthPuckerAmpZ * 0.04) * loCloseEnv * cornerEase;
+        addDelta('proc_mouthClose', v, 0, closePullY, closeShiftZ);
+
+        // Mid-side lip seal bell (peaks near u=0.25 & 0.75, 0 at front midline u=0.5 & corners u=0,1)
+        const s2 = Math.sin(u * Math.PI * 2);
+        const sideBell = Math.min(1, s2 * s2 * (0.45 + 0.85 * cornerEase)) * 0.76;
+        if (sideBell > 1e-4) {
+          addDelta(
+            'proc_mouthCloseSides',
+            v,
+            0,
+            loGapY * lowerShare * 0.98 * loCloseEnv * sideBell,
+            (seamAtLo.z - loAtLo.z) * 0.16 * loCloseEnv * sideBell
+          );
+        }
+
+        // Inward lateral/depth lip tuck along arch
+        const tuckMag = Math.max(eyeScale * 0.12, mouthHalfW * 0.085);
+        addDelta(
+          'proc_mouthCloseTuck',
+          v,
+          -sideSign * tuckMag * loCloseEnv * (0.25 + 0.75 * cornerEase),
+          0,
+          (seamAtLo.z - loAtLo.z) * 0.35 * loCloseEnv * cornerEase
         );
       }
     }
@@ -886,6 +1195,9 @@ export function resolveExpressionMorphTargets(
     proc_mouthPucker: 0,
     proc_upperLipLift: 0,
     proc_lowerLipDrop: 0,
+    proc_mouthClose: 0,
+    proc_mouthCloseSides: 0,
+    proc_mouthCloseTuck: 0,
     proc_cheekPuff: 0,
     proc_nostrilFlare: 0,
   };
@@ -920,6 +1232,12 @@ export function resolveExpressionMorphTargets(
   out.proc_mouthPucker = Math.max(0, -mWidth) * mouthScale;
   out.proc_upperLipLift = THREE.MathUtils.clamp(uLip, -0.5, 1) * mouthScale;
   out.proc_lowerLipDrop = THREE.MathUtils.clamp(lLip, -0.5, 1) * mouthScale;
+  const baseClose = attachMouth
+    ? THREE.MathUtils.clamp(f.mouthClose ?? 0, 0, 1) * Math.min(1.35, strength) * speechFade
+    : 0;
+  out.proc_mouthClose = baseClose;
+  out.proc_mouthCloseSides = baseClose;
+  out.proc_mouthCloseTuck = baseClose * 0.4;
 
   out.proc_cheekPuff = THREE.MathUtils.clamp(f.cheekPuff ?? 0, -0.5, 1) * strength;
   out.proc_nostrilFlare = THREE.MathUtils.clamp(f.nostrilFlare ?? 0, 0, 1) * strength;

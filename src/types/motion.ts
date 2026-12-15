@@ -243,7 +243,11 @@ export type FaceExpressionLandmarkId =
   | 'browOuterR'
   | 'mouthCornerL'
   | 'mouthCornerR'
+  | 'upperLipSideL'
+  | 'upperLipSideR'
   | 'upperLipMid'
+  | 'lowerLipSideL'
+  | 'lowerLipSideR'
   | 'lowerLipMid'
   | 'nostrilL'
   | 'nostrilR'
@@ -281,7 +285,15 @@ export interface FaceExpressionLandmarks {
   browOuterR: FaceAnchorPoint;
   mouthCornerL: FaceAnchorPoint;
   mouthCornerR: FaceAnchorPoint;
+  /** Left side lip edge between mouth corner and center upper lip (for curved/long muzzles) */
+  upperLipSideL?: FaceAnchorPoint;
+  /** Right side lip edge between mouth corner and center upper lip */
+  upperLipSideR?: FaceAnchorPoint;
   upperLipMid: FaceAnchorPoint;
+  /** Left side lip edge between mouth corner and center lower lip */
+  lowerLipSideL?: FaceAnchorPoint;
+  /** Right side lip edge between mouth corner and center lower lip */
+  lowerLipSideR?: FaceAnchorPoint;
   lowerLipMid: FaceAnchorPoint;
   nostrilL: FaceAnchorPoint;
   nostrilR: FaceAnchorPoint;
@@ -324,6 +336,10 @@ export interface ProceduralFaceRigSettings {
   landmarks?: FaceExpressionLandmarks;
   /** Spawn procedural Eye_L / Eye_R spheres + upper/lower eyelid hemispheres */
   showEyes: boolean;
+  /** Fill dark eye sockets behind eyeballs with skin-matched matte cup (default true) */
+  showEyeSocketFill?: boolean;
+  /** Outer radius multiplier for behind-the-eye skin fill cup (1.05..1.85, default 1.32) */
+  eyeSocketSize?: number;
   /** Spawn dark mouth cavity dome, upper/lower teeth, and procedural tongue */
   showMouthInternals: boolean;
   /** Spawn the dark concave inner mouth cavity dome behind teeth/tongue (default true; disable if model already has a sculpted mouth interior) */
@@ -334,6 +350,8 @@ export interface ProceduralFaceRigSettings {
   enableExpressionMorphs?: boolean;
   /** Show 3D wireframe radius spheres on selected anchor gizmos during Face Setup (default false) */
   showWireframe?: boolean;
+  /** Show only the currently selected pin/part gizmo and hide all other facial dots & unrelated curves (default false) */
+  isolateSelectedGuide?: boolean;
   /** Show colored iris ring on procedural eyeballs (default true) */
   showIris?: boolean;
   /** Iris color hex (e.g. '#3B82F6', '#7C4A22', '#22C55E') */
@@ -346,14 +364,42 @@ export interface ProceduralFaceRigSettings {
   pupilColor?: string;
   /** Pupil radius fraction relative to iris (0.15..0.85) */
   pupilSize: number;
-  /** Upper/lower eyelid shell color hex */
+  /** Main skin / eyelid shell color hex (also fills behind the eyes when Fill Eye Sockets is on) */
   eyelidColor: string;
+  /** Show procedural upper eyelid shell (default true) */
+  showUpperLid?: boolean;
+  /** Show procedural lower eyelid shell (default true) */
+  showLowerLid?: boolean;
+  /** Resting upper eyelid openness (0 = closed, 1 = normal open, 1.5 = wide, default 1.0) */
+  upperLidRest?: number;
+  /** Resting lower eyelid openness (0 = raised/closed, 1 = normal open, 1.5 = dropped wide, default 1.0) */
+  lowerLidRest?: number;
   /** Runtime eye gaze mode ('camera' tracks viewport/player camera, 'target' tracks speaker, 'manual' uses sliders) */
   gazeMode: FaceGazeMode;
   /** Automatic periodic blink every 2–5 seconds */
   autoBlink: boolean;
   /** Max lower jaw open rotation in degrees (default 28) */
   lowerJawMaxDeg?: number;
+  /** Max upward lower-jaw closure rotation in degrees past rest for M/B/P & open-mouth GLBs (0..45, default 20) */
+  jawCloseMaxDeg?: number;
+  /** Whole lower-jaw bone upward translation multiplier when closing mouth (0..1.8, default 0.35) */
+  jawCloseLift?: number;
+  /** Resting mouth closure seal (0 = GLB sculpted rest, 1 = tightly closed lips & raised lower jaw, default 0) */
+  restMouthClose?: number;
+  /** Front center lip seal multiplier when closing mouth (0..2.2, default 1.0) */
+  mouthCloseFront?: number;
+  /** Mid-side lip seal multiplier centered on upperLipSide/lowerLipSide pins to fix side mesh leaks (0..2.8, default 1.25) */
+  mouthCloseSides?: number;
+  /** Inward X/Z lip-edge tuck & seam press when closing thick or flared muzzles (-0.4..1.8, default 0.4) */
+  mouthCloseTuck?: number;
+  /** Radial capture reach multiplier around the 5-point lip pins for mouth close morphs (0.8..2.4, default 1.45) */
+  mouthCloseReach?: number;
+  /** Vertical meet balance for closed mouth (-1 = upper lip drops to lower, 0 = middle, +1 = lower lip lifts to upper, default 0.15) */
+  mouthCloseBalance?: number;
+  /** Automatic upward upper-teeth tuck when mouth seals shut (0 = none, 0.25 = gentle slide up, 1.5 = deep tuck) */
+  upperTeethCloseSlide?: number;
+  /** Automatic backward upper-teeth tuck when mouth seals shut (0..1.5, default 0.15) */
+  upperTeethCloseDepth?: number;
   /** Max subtle upper jaw lift rotation in degrees (default 8) */
   upperJawMaxDeg?: number;
   /** Overall displacement strength multiplier for baked facial expression blendshapes (0.4..1.8, default 1.0) */
@@ -365,8 +411,14 @@ export interface FaceRigTestPose {
   active: boolean;
   lowerJawOpen: number; // 0..1
   upperJawLift: number; // 0..1
+  /** Live test mouth close / M-B-P lip seal (0..1) */
+  mouthClose?: number;
   eyeOpen: number; // 0..1.5
   eyeSquint?: number; // 0..1
+  /** Independent upper eyelid open amount (0 = closed, 1 = normal, 1.5 = wide) */
+  upperLidOpen?: number;
+  /** Independent lower eyelid open amount (0 = raised/closed, 1 = normal, 1.5 = dropped wide) */
+  lowerLidOpen?: number;
   eyeYaw: number; // -1..1
   eyePitch: number; // -1..1
   tongueTip: number; // -1..1
@@ -381,6 +433,12 @@ export interface FaceRigTestPose {
   lowerLipDrop?: number; // -1..1
   cheekPuff?: number; // -0.5..1
   nostrilFlare?: number; // 0..1
+  /** Manual upper teeth vertical slide (-1 = up/hidden, +1 = dropped down) */
+  upperTeethSlide?: number;
+  /** Manual upper teeth depth (-1 = back inside mouth, +1 = forward) */
+  upperTeethDepth?: number;
+  /** Manual lower teeth vertical slide (-1 = down/hidden, +1 = raised) */
+  lowerTeethSlide?: number;
   attachMouth?: boolean;
   /** Automated talking demo wave (lower jaw + upper jaw + tongue + blink + gaze) */
   talkWave?: boolean;

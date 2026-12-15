@@ -1,13 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   BoxSelect,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
   Copy,
   Download,
+  Eye,
+  FolderOpen,
   Link2,
   Mic,
+  MoreHorizontal,
   Pause,
   Play,
   Plus,
@@ -16,6 +22,7 @@ import {
   Scissors,
   Search,
   SlidersHorizontal,
+  Smile,
   Sparkles,
   Square,
   Trash2,
@@ -52,6 +59,7 @@ import { listStudioActors } from '../../three/animation/universalMotionAdapter';
 import {
   DEFAULT_FACE,
   DEFAULT_HEAD,
+  FACE_SLIDERS,
   HEAD_SLIDERS,
   MOOD_PRESETS,
   MOUTH_SHAPE_KEYS,
@@ -63,20 +71,24 @@ import {
   findVoicedSpans,
   chipsForWord,
   getPhoneme,
+  isMoodPresetCustomized,
   loadCharacterMouthIntensity,
   loadSavedLibrary,
+  loadSavedMoodPresets,
   makeId,
   makeWord,
   phonemeWeight,
   resolveMouthAt,
   saveCharacterMouthIntensity,
   saveLibraryAsDefault,
+  saveMoodPresetsForCharacter,
   sampleKeys,
   seedDirectMorphsFromAutoShape,
   type DialogueWord,
   type DirectorKey,
   type FaceParams,
   type HeadParams,
+  type MoodPreset,
   type MouthShape,
   type Phoneme,
   type VoiceOverrideFrame,
@@ -99,6 +111,57 @@ const DEFAULT_RIG: CustomRigSettings = {
 const WAVE_H = 70;
 const WORD_H = 64;
 const ENVELOPE_PEAK = 0.25;
+
+const ExpressionIcon: React.FC<{ face: FaceParams }> = ({ face }) => {
+  const nf = normalizeFaceParams(face);
+  const attach = nf.attachMouth !== false;
+  const close = attach ? Math.max(0, Math.min(1, nf.mouthClose ?? 0)) : 0;
+  const cornerDy = attach ? -nf.mouthCornerY * 3.2 : 0;
+  const mouthW = attach ? 6.2 + nf.mouthWidth * 2.2 : 6.2;
+  const openGap = attach ? Math.max(0, (nf.lowerLipDrop + Math.max(0, nf.upperLipLift) * 0.4) * 2.6 * (1 - close)) : 0;
+  const browLY = 5.2 - nf.browOuter * 1.4;
+  const browMY = 4.6 - nf.browMid * 1.5;
+  const browRY = 5.2 - nf.browInner * 1.4;
+  const eyeScaleY = Math.max(0.12, Math.min(1.35, (nf.upperLidOpen + nf.lowerLidOpen) * 0.5));
+  const gazeX = (nf.eyeYaw ?? 0) * 1.1;
+  const gazeY = -(nf.eyePitch ?? 0) * 0.9;
+  return (
+    <svg viewBox="0 0 36 28" className="h-8 w-10 shrink-0" aria-hidden="true">
+      <circle cx="18" cy="14" r="12" fill="#0e1d18" stroke="#4c8473" strokeWidth="1.25" />
+      <path d={`M 9.5 ${browLY} Q 12 ${browMY} 15.2 ${browRY}`} fill="none" stroke="#C084FC" strokeWidth="1.4" strokeLinecap="round" />
+      <path d={`M 20.8 ${browRY} Q 24 ${browMY} 26.5 ${browLY}`} fill="none" stroke="#C084FC" strokeWidth="1.4" strokeLinecap="round" />
+      {eyeScaleY <= 0.18 ? (
+        <>
+          <path d="M 10.5 11.2 L 15 11.2" stroke="#f3ead3" strokeWidth="1.4" strokeLinecap="round" />
+          <path d="M 21 11.2 L 25.5 11.2" stroke="#f3ead3" strokeWidth="1.4" strokeLinecap="round" />
+        </>
+      ) : (
+        <>
+          <ellipse cx="12.8" cy="11.2" rx="2.3" ry={2.2 * eyeScaleY} fill="#f3ead3" />
+          <ellipse cx="23.2" cy="11.2" rx="2.3" ry={2.2 * eyeScaleY} fill="#f3ead3" />
+          <circle cx={12.8 + gazeX} cy={11.2 + gazeY} r="1.05" fill="#0e1d18" />
+          <circle cx={23.2 + gazeX} cy={11.2 + gazeY} r="1.05" fill="#0e1d18" />
+        </>
+      )}
+      {openGap > 0.7 ? (
+        <path
+          d={`M ${18 - mouthW} ${19 + cornerDy} Q 18 ${19 - cornerDy * 0.4 - openGap * 0.45} ${18 + mouthW} ${19 + cornerDy} Q 18 ${19 - cornerDy * 0.6 + openGap * 1.1} ${18 - mouthW} ${19 + cornerDy} Z`}
+          fill="#2b0f12"
+          stroke="#F472B6"
+          strokeWidth="1.3"
+        />
+      ) : (
+        <path
+          d={`M ${18 - mouthW} ${19 + cornerDy} Q 18 ${19 - cornerDy * 0.9} ${18 + mouthW} ${19 + cornerDy}`}
+          fill="none"
+          stroke={close >= 0.85 ? '#f2b84b' : '#F472B6'}
+          strokeWidth={close >= 0.85 ? '1.8' : '1.5'}
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
+};
 
 const MouthIcon: React.FC<{ shape: MouthShape }> = ({ shape }) => {
   const pur = shape.pursed ?? 0;
@@ -302,8 +365,14 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const [mouthIntensity, setMouthIntensity] = useState<number>(() =>
     loadCharacterMouthIntensity(actor?.id, actor?.label, isExternalActor)
   );
-  const [sculptTab, setSculptTab] = useState<'character' | 'simple'>('character');
-  const [rightPanelTab, setRightPanelTab] = useState<'mouth' | 'faceChart'>('mouth');
+  const [sculptTab, setSculptTab] = useState<'character' | 'simple'>('simple');
+  const [leftTab, setLeftTab] = useState<'visemes' | 'expressions'>('visemes');
+  const [visemePartTab, setVisemePartTab] = useState<'all' | 'lips' | 'teeth' | 'tongue'>('all');
+  const [exprEditorMode, setExprEditorMode] = useState<'easy' | 'faceChart'>('easy');
+  const [exprGroupTab, setExprGroupTab] = useState<'mouth' | 'eyes' | 'head' | 'all'>('all');
+  const [timelineExpanded, setTimelineExpanded] = useState(false);
+  const [clipsPopoverOpen, setClipsPopoverOpen] = useState(false);
+  const [rigToolsMenuOpen, setRigToolsMenuOpen] = useState(false);
   const [morphFilter, setMorphFilter] = useState<MorphFilterTab>('mouth');
   const [morphSearch, setMorphSearch] = useState('');
   const [linkSymmetry, setLinkSymmetry] = useState(true);
@@ -330,6 +399,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     setFaceRigStats(null);
     setJawHingeAxis(asset?.rigSettings?.jawHingeAxis ?? 'auto');
     setLibrary(loadSavedLibrary(actor?.id, actor?.label));
+    setMoodPresets(loadSavedMoodPresets(actor?.id, actor?.label));
+    setMood('neutral');
+    setFace({ ...DEFAULT_FACE });
+    setHead({ ...DEFAULT_HEAD });
     setMouthIntensity(loadCharacterMouthIntensity(actor?.id, actor?.label, Boolean(actor && actor.target.kind === 'customAsset')));
   }, [actor?.id, actor?.label, actor?.target.kind]);
 
@@ -482,13 +555,22 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   // Inline dialogs (avoiding window.prompt / window.confirm in iframe environment)
   const [customNameOpen, setCustomNameOpen] = useState(false);
   const [customNameDraft, setCustomNameDraft] = useState('');
+  const [moodNameOpen, setMoodNameOpen] = useState(false);
+  const [moodNameDraft, setMoodNameDraft] = useState('');
+  const [moodMsg, setMoodMsg] = useState('');
   const [confirmReRecord, setConfirmReRecord] = useState(false);
 
   // Performance
+  const [moodPresets, setMoodPresets] = useState<MoodPreset[]>(() => loadSavedMoodPresets(actor?.id, actor?.label));
   const [face, setFace] = useState<FaceParams>({ ...DEFAULT_FACE });
   const [head, setHead] = useState<HeadParams>({ ...DEFAULT_HEAD });
   const [keys, setKeys] = useState<DirectorKey[]>([]);
   const [mood, setMood] = useState('neutral');
+
+  const activeMoodPreset = useMemo(
+    () => moodPresets.find((m) => m.id === mood) ?? moodPresets[0] ?? MOOD_PRESETS[0],
+    [moodPresets, mood]
+  );
 
   const selWord = words.find((w) => w.id === selWordId) ?? null;
   const selChip = selWord?.chips.find((c) => c.id === selChipId) ?? selWord?.chips[0] ?? null;
@@ -499,7 +581,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const selShape: MouthShape = activePhoneme?.shape ?? NEUTRAL_MOUTH;
 
   const hasExternalMorphs = Boolean(
-    rigReport && rigReport.mode !== 'characterMaker' && rigReport.allMorphNames.length > 0
+    rigReport &&
+      rigReport.mode !== 'characterMaker' &&
+      rigReport.mode !== 'proceduralFaceRig' &&
+      rigReport.allMorphNames.length > 0
   );
   const showExternalFacialRigPanel = Boolean(
     isExternalActor &&
@@ -517,6 +602,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     words,
     library,
     selChipShape: selShape as MouthShape | null,
+    leftTab,
     face,
     head,
     keys,
@@ -535,6 +621,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     words,
     library,
     selChipShape: selShape,
+    leftTab,
     face,
     head,
     keys,
@@ -562,6 +649,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     setAudioName(file.name);
     setPlaying(false);
     setTime(0);
+    setTimelineExpanded(true);
     try {
       const ctx = new AudioContext();
       const buf = await ctx.decodeAudioData(await file.arrayBuffer());
@@ -761,9 +849,12 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
           useDirectMorphs: false,
         };
         speaking = true;
-      } else if (L.selChipShape) {
+      } else if (L.leftTab === 'visemes' && L.selChipShape) {
         mouth = L.selChipShape;
         speaking = true;
+      } else {
+        mouth = NEUTRAL_MOUTH;
+        speaking = false;
       }
       if (L.testEyeSweep) {
         const nowSec = performance.now() / 1000;
@@ -781,6 +872,13 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
           mouthWidth: 0,
           upperLipLift: 0,
           lowerLipDrop: 0,
+          mouthClose: 0,
+          upperTeethSlide: 0,
+          upperTeethDepth: 0,
+          upperTeethHeight: 0,
+          lowerTeethSlide: 0,
+          lowerTeethDepth: 0,
+          lowerTeethHeight: 0,
         };
       }
       const pitch = -h.lookPitch * 0.35 + Math.sin(t * 7.3) * energy * h.nod * 0.07 + energy * h.nod * 0.04;
@@ -1042,6 +1140,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
       if (e.key === 'Escape') {
         setToolboxOpen(false);
         setCustomNameOpen(false);
+        setMoodNameOpen(false);
+        setClipsPopoverOpen(false);
+        setRigToolsMenuOpen(false);
         setConfirmReRecord(false);
         return;
       }
@@ -1106,7 +1207,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const pickPhoneme = (id: string) => {
     setTestJawWave(false);
     setFaceTestPose((cur) => (cur.active ? DEFAULT_FACE_RIG_TEST_POSE : cur));
+    setFaceSetupOpen(false);
     previewSourceRef.current = 'phoneme';
+    setLeftTab('visemes');
     setActivePhonemeId(id);
     if (selWord && selChip) {
       lastAssignRef.current = { wordId: selWord.id, chipId: selChip.id, prev: selChip.phoneme };
@@ -1384,67 +1487,97 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
 
   const exportVisemeProfile = () => {
     const safeName = (actor?.label || 'character').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const payload = JSON.stringify({ character: actor?.label, mouthIntensity, library }, null, 2);
+    const payload = JSON.stringify({ character: actor?.label, mouthIntensity, library, moodPresets }, null, 2);
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${safeName}-visemes.json`;
+    a.download = `${safeName}-face-poses.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setLibMsg(`Exported ${safeName}-visemes.json`);
+    setLibMsg(`Exported ${safeName}-face-poses.json`);
     window.setTimeout(() => setLibMsg(''), 2500);
   };
 
   const importVisemeProfile = async (file: File) => {
     try {
-      const parsed = JSON.parse(await file.text()) as { mouthIntensity?: number; library?: Phoneme[] } | Phoneme[];
+      const parsed = JSON.parse(await file.text()) as {
+        mouthIntensity?: number;
+        library?: Phoneme[];
+        moodPresets?: MoodPreset[];
+      } | Phoneme[];
       const importedLib = Array.isArray(parsed) ? parsed : parsed.library;
-      if (!Array.isArray(importedLib) || importedLib.length === 0) throw new Error('Invalid file');
-      const merged: Phoneme[] = PHONEME_LIBRARY.map((p) => {
-        const hit = importedLib.find((s) => s.id === p.id);
-        return {
-          ...p,
-          shape: hit
-            ? {
+      if (Array.isArray(importedLib) && importedLib.length > 0) {
+        const merged: Phoneme[] = PHONEME_LIBRARY.map((p) => {
+          const hit = importedLib.find((s) => s.id === p.id);
+          return {
+            ...p,
+            shape: hit
+              ? {
+                  ...NEUTRAL_MOUTH,
+                  ...hit.shape,
+                  morphOverrides: hit.shape?.morphOverrides ? { ...hit.shape.morphOverrides } : undefined,
+                }
+              : { ...p.shape },
+          };
+        });
+        importedLib
+          .filter((s) => s.custom)
+          .forEach((s) =>
+            merged.push({
+              id: s.id,
+              label: s.label,
+              sounds: s.sounds,
+              shape: {
                 ...NEUTRAL_MOUTH,
-                ...hit.shape,
-                morphOverrides: hit.shape?.morphOverrides ? { ...hit.shape.morphOverrides } : undefined,
-              }
-            : { ...p.shape },
-        };
-      });
-      importedLib
-        .filter((s) => s.custom)
-        .forEach((s) =>
-          merged.push({
-            id: s.id,
-            label: s.label,
-            sounds: s.sounds,
-            shape: {
-              ...NEUTRAL_MOUTH,
-              ...s.shape,
-              morphOverrides: s.shape?.morphOverrides ? { ...s.shape.morphOverrides } : undefined,
-            },
-            custom: true,
-          })
-        );
-      setLibrary(merged);
+                ...s.shape,
+                morphOverrides: s.shape?.morphOverrides ? { ...s.shape.morphOverrides } : undefined,
+              },
+              custom: true,
+            })
+          );
+        setLibrary(merged);
+        saveLibraryAsDefault(merged, actor?.id, actor?.label);
+      }
       if (!Array.isArray(parsed) && typeof parsed.mouthIntensity === 'number') {
         setMouthIntensity(parsed.mouthIntensity);
       }
-      saveLibraryAsDefault(merged, actor?.id, actor?.label);
-      setLibMsg(`Loaded visemes from ${file.name}`);
+      if (!Array.isArray(parsed) && Array.isArray(parsed.moodPresets) && parsed.moodPresets.length > 0) {
+        const nextMoods: MoodPreset[] = MOOD_PRESETS.map((p) => {
+          const hit = parsed.moodPresets!.find((s) => s.id === p.id);
+          return hit
+            ? { ...p, face: normalizeFaceParams(hit.face), head: { ...p.head, ...(hit.head ?? {}) } }
+            : { ...p, face: normalizeFaceParams(p.face), head: { ...p.head } };
+        });
+        parsed.moodPresets
+          .filter((s) => s.custom && s.id && s.label)
+          .forEach((s) =>
+            nextMoods.push({
+              id: s.id,
+              label: s.label,
+              face: normalizeFaceParams(s.face),
+              head: { ...(s.head ?? {}) },
+              custom: true,
+            })
+          );
+        setMoodPresets(nextMoods);
+        saveMoodPresetsForCharacter(nextMoods, actor?.id, actor?.label);
+      }
+      setLibMsg(`Loaded poses from ${file.name}`);
       window.setTimeout(() => setLibMsg(''), 3000);
     } catch {
-      setLibMsg('Could not read viseme JSON file.');
+      setLibMsg('Could not read pose JSON file.');
       window.setTimeout(() => setLibMsg(''), 2800);
     }
   };
 
   const applyMood = (id: string) => {
-    const m = MOOD_PRESETS.find((p) => p.id === id);
+    const m = moodPresets.find((p) => p.id === id) ?? MOOD_PRESETS.find((p) => p.id === id);
     if (!m) return;
+    setTestJawWave(false);
+    setFaceSetupOpen(false);
+    previewSourceRef.current = 'phoneme';
+    setLeftTab('expressions');
     setMood(id);
     setFace((prev) => {
       const keepAttach = prev.attachMouth !== false;
@@ -1459,17 +1592,94 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             mouthWidth: 0,
             upperLipLift: 0,
             lowerLipDrop: 0,
+            mouthClose: 0,
+            upperTeethSlide: 0,
+            upperTeethDepth: 0,
+            upperTeethHeight: 0,
+            lowerTeethSlide: 0,
+            lowerTeethDepth: 0,
+            lowerTeethHeight: 0,
           };
     });
-    setHead((h) => ({ ...h, ...m.head }));
+    setHead({ ...DEFAULT_HEAD, ...m.head });
   };
 
-  const addKey = () =>
+  const saveCurrentMoodAsDefault = () => {
+    const cleanFace = normalizeFaceParams(face);
+    const cleanHead: Partial<HeadParams> = { ...head };
+    const nextPresets = moodPresets.map((p) =>
+      p.id === mood ? { ...p, face: cleanFace, head: cleanHead } : p
+    );
+    setMoodPresets(nextPresets);
+    saveMoodPresetsForCharacter(nextPresets, actor?.id, actor?.label);
+    const targetLabel = activeMoodPreset?.label ?? 'Expression';
+    setMoodMsg(
+      actor?.label
+        ? `Saved "${targetLabel}" as default for ${actor.label}!`
+        : `Saved "${targetLabel}" preset!`
+    );
+    window.setTimeout(() => setMoodMsg(''), 3000);
+  };
+
+  const resetActiveMoodPreset = () => {
+    const factory = MOOD_PRESETS.find((p) => p.id === mood);
+    const resetFace = factory ? normalizeFaceParams(factory.face) : { ...DEFAULT_FACE };
+    const resetHead = factory ? { ...DEFAULT_HEAD, ...factory.head } : { ...DEFAULT_HEAD };
+    setFace(resetFace);
+    setHead(resetHead);
+    if (factory) {
+      const nextPresets = moodPresets.map((p) =>
+        p.id === mood
+          ? { ...p, face: resetFace, head: { ...factory.head } }
+          : p
+      );
+      setMoodPresets(nextPresets);
+      saveMoodPresetsForCharacter(nextPresets, actor?.id, actor?.label);
+      setMoodMsg(`Reset "${factory.label}" to factory pose.`);
+      window.setTimeout(() => setMoodMsg(''), 2500);
+    }
+  };
+
+  const commitSaveAsNewMood = () => {
+    const name = moodNameDraft.trim();
+    if (!name) return;
+    const id = makeId('mood');
+    const created: MoodPreset = {
+      id,
+      label: name,
+      face: normalizeFaceParams(face),
+      head: { ...head },
+      custom: true,
+    };
+    const nextPresets = [...moodPresets, created];
+    setMoodPresets(nextPresets);
+    saveMoodPresetsForCharacter(nextPresets, actor?.id, actor?.label);
+    setMood(id);
+    setMoodNameOpen(false);
+    setMoodNameDraft('');
+    setMoodMsg(`Saved new expression "${name}"${actor?.label ? ` for ${actor.label}` : ''}!`);
+    window.setTimeout(() => setMoodMsg(''), 2800);
+  };
+
+  const deleteCustomMood = () => {
+    if (!activeMoodPreset?.custom) return;
+    const nextPresets = moodPresets.filter((p) => p.id !== mood);
+    setMoodPresets(nextPresets);
+    saveMoodPresetsForCharacter(nextPresets, actor?.id, actor?.label);
+    const fallbackId = nextPresets[0]?.id ?? 'neutral';
+    applyMood(fallbackId);
+    setMoodMsg(`Removed "${activeMoodPreset.label}".`);
+    window.setTimeout(() => setMoodMsg(''), 2400);
+  };
+
+  const addKey = () => {
+    setTimelineExpanded(true);
     setKeys((ks) =>
       [...ks.filter((k) => Math.abs(k.t - time) > 0.05), { id: makeId('k'), t: time, face: { ...face }, head: { ...head } }].sort(
         (a, b) => a.t - b.t
       )
     );
+  };
 
   const executeReRecord = () => {
     setConfirmReRecord(false);
@@ -1482,85 +1692,38 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   };
 
   const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
-  const panel = 'flex w-72 shrink-0 flex-col gap-3 overflow-y-auto rounded-2xl bg-[#16302a] p-3 text-[#f3ead3] border border-[#2d584b]';
+  const panel = 'flex shrink-0 flex-col overflow-hidden rounded-2xl bg-[#16302a] text-[#f3ead3] border border-[#2d584b]';
   const btn =
-    'inline-flex items-center gap-1.5 rounded-xl bg-[#16302a] border border-[#2d584b] px-3 py-1.5 text-xs font-bold text-[#f3ead3] hover:ring-2 hover:ring-[#f2b84b] focus-visible:outline-2 focus-visible:outline-[#f2b84b] disabled:opacity-45 disabled:pointer-events-none';
+    'inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-[#16302a] border border-[#2d584b] px-3 py-1.5 text-xs font-bold text-[#f3ead3] hover:ring-2 hover:ring-[#f2b84b] focus-visible:outline-2 focus-visible:outline-[#f2b84b] disabled:opacity-45 disabled:pointer-events-none';
+  const actorShortName = actor?.label || 'Character';
+  const nfLive = normalizeFaceParams(face);
+  const mouthAttachedToExpr = nfLive.attachMouth !== false;
+  const activeMoodEdited = useMemo(
+    () => isMoodPresetCustomized({ ...activeMoodPreset, face: nfLive, head }),
+    [activeMoodPreset, nfLive, head]
+  );
 
   return (
     <div className="flex flex-1 min-h-0 flex-col gap-2 bg-[#0e1d18] p-3 text-[#f3ead3] overflow-hidden">
-      {/* Top Voice Controls Strip */}
-      <div className="flex flex-wrap items-center gap-2 shrink-0">
-        <select
-          aria-label="Character"
-          value={actor?.id ?? ''}
-          onChange={(e) => setActorId(e.target.value)}
-          className="rounded-xl bg-[#16302a] border border-[#2d584b] px-3 py-1.5 text-xs font-bold text-[#f3ead3]"
-        >
-          {actors.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.label}
-            </option>
-          ))}
-        </select>
-        <label className={`${btn} cursor-pointer`}>
-          <Upload className="size-3.5" aria-hidden="true" />
-          <span className="max-w-44 truncate">{audioName || 'Load voice-over'}</span>
-          <input
-            type="file"
-            accept="audio/*"
-            className="sr-only"
-            onChange={(e) => e.target.files?.[0] && void loadAudio(e.target.files[0])}
-          />
-        </label>
-        <input
-          aria-label="Dialogue name"
-          value={saveName}
-          onChange={(e) => setSaveName(e.target.value)}
-          placeholder="Dialogue name"
-          className="w-40 rounded-xl bg-[#16302a] border border-[#2d584b] px-3 py-1.5 text-xs font-bold text-[#f3ead3] placeholder:text-[#f3ead3]/50"
-        />
-        <button type="button" className={btn} onClick={() => void saveToLibrary()}>
-          Save to library
-        </button>
-        <select
-          aria-label="Saved dialogue"
-          value={savedId}
-          onChange={(e) => e.target.value && void loadFromLibrary(e.target.value)}
-          className="rounded-xl bg-[#16302a] border border-[#2d584b] px-3 py-1.5 text-xs font-bold text-[#f3ead3]"
-        >
-          <option value="">{savedClips.length ? 'Open saved dialogue' : 'No saved dialogue yet'}</option>
-          {savedClips.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        {savedId && (
-          <button type="button" className={btn} onClick={() => void removeFromLibrary()}>
-            <Trash2 className="size-3.5" aria-hidden="true" />
-            Delete saved
-          </button>
-        )}
-        {saveMsg && (
-          <span role="status" className="text-xs font-bold text-[#f2b84b]">
-            {saveMsg}
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-1.5">
-          {asset && embeddedClipNames.length > 0 && (
-            <button
-              type="button"
-              disabled={strippingAnims}
-              onClick={() => void handleStripEmbeddedAnimations()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#3a2415] border border-[#f2b84b]/70 px-3 py-1.5 text-xs font-black text-[#ffd79a] hover:bg-[#4e301c] disabled:opacity-50"
-              title={`Permanently remove ${embeddedClipNames.length} embedded iClone/FBX animation clip(s) from this GLB while keeping all meshes, textures, bones, and shape keys`}
+      {/* Clean Contextual Top Bar: Character & Setup (Left) · Voice & Clips (Right) */}
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 shrink-0 rounded-2xl bg-[#16302a] px-3 py-2 border border-[#2d584b]">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#f3ead3]/65 whitespace-nowrap">Model</span>
+            <select
+              aria-label="Character"
+              value={actor?.id ?? ''}
+              onChange={(e) => setActorId(e.target.value)}
+              className="rounded-xl bg-[#0e1d18] border border-[#2d584b] px-2.5 py-1.5 text-xs font-black text-[#f3ead3] focus:outline-none focus:border-[#f2b84b]"
             >
-              <Scissors className="size-3.5" aria-hidden="true" />
-              {strippingAnims
-                ? 'Stripping...'
-                : `Strip Animations (${embeddedClipNames.length})`}
-            </button>
-          )}
+              {actors.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
           {asset && (
             <button
               type="button"
@@ -1585,23 +1748,169 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                   return next;
                 });
               }}
-              title="Place Eye sockets, Upper/Lower Jaw pivots, and Mouth Cavity anchors to skin a procedural facial rig onto this GLB"
+              title="Place Eye, Jaw, Lip and Teeth pins on this 3D character"
             >
               <Sparkles className="size-3.5" aria-hidden="true" />
-              {voiceRigSettings.proceduralFaceRig?.enabled ? 'Face Setup ✓' : 'Face Setup'}
+              {voiceRigSettings.proceduralFaceRig?.enabled ? 'Face Pins' : 'Set Up Face Pins'}
             </button>
+          )}
+
+          <button
+            type="button"
+            className={`${btn} ${rigInspectorOpen ? '!bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]' : ''}`}
+            aria-pressed={rigInspectorOpen}
+            onClick={() => setRigInspectorOpen((v) => !v)}
+            title="Inspect facial blendshapes, jaw/tongue bones, and rig stats"
+          >
+            <ScanSearch className="size-3.5" aria-hidden="true" />
+            Rig Details
+          </button>
+
+          {asset && embeddedClipNames.length > 0 && (
+            <button
+              type="button"
+              disabled={strippingAnims}
+              onClick={() => void handleStripEmbeddedAnimations()}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-[#3a2415] border border-[#f2b84b]/70 px-2.5 py-1.5 text-xs font-black text-[#ffd79a] hover:bg-[#4e301c] disabled:opacity-50"
+              title={`Permanently remove ${embeddedClipNames.length} embedded animation clip(s) from this GLB`}
+            >
+              <Scissors className="size-3.5" aria-hidden="true" />
+              {strippingAnims ? 'Stripping...' : `Strip Clips (${embeddedClipNames.length})`}
+            </button>
+          )}
+        </div>
+
+        {/* Right: Quick Voice & Timeline Controls */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {saveMsg && (
+            <span role="status" className="text-xs font-bold text-[#f2b84b] mr-1">
+              {saveMsg}
+            </span>
           )}
           <button
             type="button"
-            className={`${btn} ${rigInspectorOpen ? '!bg-[#f2b84b] !text-[#0e1d18]' : ''}`}
-            aria-pressed={rigInspectorOpen}
-            onClick={() => setRigInspectorOpen((v) => !v)}
-            title="Inspect this character's facial blendshapes, jaw/tongue bones, and lip-sync mode"
+            className={`${btn} ${recording ? '!bg-[#b3261e] !border-[#ef5350] text-white' : ''}`}
+            aria-pressed={recording}
+            onClick={() => {
+              setTimelineExpanded(true);
+              void toggleRecord();
+            }}
           >
-            <ScanSearch className="size-3.5" aria-hidden="true" />
-            Inspect Rig
+            {recording ? <Square className="size-3.5" aria-hidden="true" /> : <Mic className="size-3.5" aria-hidden="true" />}
+            {recording ? 'Stop Rec' : 'Record'}
+          </button>
+          <label className={`${btn} cursor-pointer`}>
+            <Upload className="size-3.5" aria-hidden="true" />
+            <span className="max-w-36 truncate">{audioName || 'Load Audio'}</span>
+            <input
+              type="file"
+              accept="audio/*"
+              className="sr-only"
+              onChange={(e) => e.target.files?.[0] && void loadAudio(e.target.files[0])}
+            />
+          </label>
+          {audioUrl && (
+            <button
+              type="button"
+              className={`${btn} !bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]`}
+              disabled={recording}
+              onClick={() => {
+                previewSourceRef.current = 'timeline';
+                setPlaying((p) => !p);
+              }}
+            >
+              {playing ? <Pause className="size-3.5" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
+              {playing ? 'Pause' : 'Play'}
+            </button>
+          )}
+
+          {/* Dialogue Clips Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              className={`${btn} ${clipsPopoverOpen ? 'ring-2 ring-[#f2b84b]' : ''}`}
+              aria-expanded={clipsPopoverOpen}
+              onClick={() => setClipsPopoverOpen((v) => !v)}
+            >
+              <FolderOpen className="size-3.5" aria-hidden="true" />
+              Clips
+              <ChevronDown className="size-3" aria-hidden="true" />
+            </button>
+            {clipsPopoverOpen && (
+              <div className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-2xl border border-[#2d584b] bg-[#132924] p-3 shadow-2xl space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-[#f2b84b]">Saved Voice Clips</span>
+                  <button
+                    type="button"
+                    onClick={() => setClipsPopoverOpen(false)}
+                    aria-label="Close clips drawer"
+                    className="rounded-lg p-0.5 text-[#f3ead3]/70 hover:text-[#f3ead3]"
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  <input
+                    aria-label="Dialogue name"
+                    value={saveName}
+                    onChange={(e) => setSaveName(e.target.value)}
+                    placeholder="Name this recording..."
+                    className="w-full rounded-xl bg-[#0e1d18] border border-[#2d584b] px-2.5 py-1.5 text-xs font-bold text-[#f3ead3] placeholder:text-[#f3ead3]/45"
+                  />
+                  <button
+                    type="button"
+                    disabled={!audioUrl}
+                    onClick={() => void saveToLibrary()}
+                    className="w-full rounded-xl bg-[#f2b84b] px-3 py-1.5 text-xs font-black text-[#0e1d18] disabled:opacity-40"
+                  >
+                    Save Clip to Library
+                  </button>
+                </div>
+                <div className="border-t border-[#2d584b] pt-2 space-y-1.5">
+                  <select
+                    aria-label="Saved dialogue"
+                    value={savedId}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        void loadFromLibrary(e.target.value);
+                        setClipsPopoverOpen(false);
+                      }
+                    }}
+                    className="w-full rounded-xl bg-[#0e1d18] border border-[#2d584b] px-2.5 py-1.5 text-xs font-bold text-[#f3ead3]"
+                  >
+                    <option value="">{savedClips.length ? 'Open saved clip...' : 'No saved clips yet'}</option>
+                    {savedClips.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  {savedId && (
+                    <button
+                      type="button"
+                      className={`${btn} w-full justify-center`}
+                      onClick={() => void removeFromLibrary()}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      Delete Selected Clip
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`${btn} ${timelineExpanded ? '!bg-[#22473e] border-[#4fb59a] text-[#9be4cb]' : ''}`}
+            aria-expanded={timelineExpanded}
+            onClick={() => setTimelineExpanded((v) => !v)}
+          >
+            {timelineExpanded ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronUp className="size-3.5" aria-hidden="true" />}
+            Timeline
           </button>
         </div>
+
         {audioUrl && (
           <audio
             ref={audioRef}
@@ -1612,54 +1921,182 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
         )}
       </div>
 
-      {/* Main 3-Column Stage: Left Phoneme Library | Center 3D Face Preview | Right Sliders & Mood */}
+      {/* Main 3-Column Stage: Left Poses (Speech Shapes | Expressions) | Center 3D Viewport | Right Contextual Inspector */}
       <div className="flex min-h-0 flex-1 gap-2">
-        <aside className={panel} aria-label="Phoneme library">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-black tracking-tight">Mouth shapes</h3>
-            <button
-              type="button"
-              onClick={() => setToolboxOpen((o) => !o)}
-              className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
-                toolboxOpen ? 'bg-[#f2b84b] text-[#0e1d18]' : 'bg-[#0e1d18] text-[#f3ead3]/85 hover:ring-1 hover:ring-[#f2b84b]'
-              }`}
-              title="Open floating phoneme toolbox over the timeline"
-            >
-              Popup
-            </button>
+        <aside className={`${panel} w-72`} aria-label="Poses and expressions library">
+          {/* Segmented Left Tabs: Speech Shapes vs Expressions */}
+          <div className="p-2.5 border-b border-[#2d584b] shrink-0 space-y-2">
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b]">
+              <button
+                type="button"
+                onClick={() => {
+                  setFaceSetupOpen(false);
+                  setLeftTab('visemes');
+                  previewSourceRef.current = 'phoneme';
+                }}
+                className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-black whitespace-nowrap transition-colors ${
+                  leftTab === 'visemes'
+                    ? 'bg-[#f2b84b] text-[#0e1d18]'
+                    : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                }`}
+              >
+                <Wand2 className="size-3.5" aria-hidden="true" />
+                Visemes
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFaceSetupOpen(false);
+                  setLeftTab('expressions');
+                  previewSourceRef.current = 'phoneme';
+                }}
+                className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-black whitespace-nowrap transition-colors ${
+                  leftTab === 'expressions'
+                    ? 'bg-[#f2b84b] text-[#0e1d18]'
+                    : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                }`}
+              >
+                <Smile className="size-3.5" aria-hidden="true" />
+                Expressions
+              </button>
+            </div>
+            <p className="text-[11px] leading-snug text-[#f3ead3]/75">
+              {leftTab === 'visemes'
+                ? `Pick a speech mouth shape to preview & tweak on the right${selChip ? ' (or assign to beat)' : ''}.`
+                : `Pick any expression (like Mouth Closed or Happy), tweak it on the right, and save it for ${actorShortName}.`}
+            </p>
           </div>
-          <p className="text-xs text-[#f3ead3]/70">
-            Click a shape to edit it on the right{selChip ? ' and assign it to the selected beat.' : '. Double-click to drop at the playhead.'}
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            {library.map((p) => {
-              const isCustomSculpted = Boolean(p.shape.useDirectMorphs);
-              return (
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
+            {leftTab === 'visemes' ? (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  {library.map((p) => {
+                    const isCustomSculpted = Boolean(p.shape.useDirectMorphs);
+                    const factory = PHONEME_LIBRARY.find((f) => f.id === p.id);
+                    const isEdited =
+                      p.custom ||
+                      isCustomSculpted ||
+                      Boolean(
+                        factory &&
+                          (Math.abs(p.shape.openAh - factory.shape.openAh) > 0.01 ||
+                            Math.abs(p.shape.close - factory.shape.close) > 0.01 ||
+                            Math.abs((p.shape.upperTeeth ?? 0) - (factory.shape.upperTeeth ?? 0)) > 0.01 ||
+                            Math.abs((p.shape.upperTeethDepth ?? 0) - (factory.shape.upperTeethDepth ?? 0)) > 0.01)
+                      );
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => pickPhoneme(p.id)}
+                        onDoubleClick={() => {
+                          setTimelineExpanded(true);
+                          insertPhonemeAtPlayhead(p.id);
+                        }}
+                        title={`${p.sounds}${isEdited ? ' · Customized' : ''} (double-click to drop onto timeline)`}
+                        aria-pressed={activePhonemeId === p.id}
+                        className={`relative flex flex-col items-center rounded-xl p-1.5 text-xs font-bold transition-shadow border ${
+                          activePhonemeId === p.id
+                            ? 'bg-[#f2b84b] text-[#0e1d18] border-[#f2b84b]'
+                            : 'bg-[#0e1d18] border-transparent hover:border-[#f2b84b]/60'
+                        } ${selChip?.phoneme === p.id ? 'ring-2 ring-[#4fb59a]' : ''}`}
+                      >
+                        {isEdited && (
+                          <span
+                            title="Customized shape"
+                            className={`absolute right-1.5 top-1.5 size-1.5 rounded-full ${
+                              activePhonemeId === p.id ? 'bg-[#0e1d18]' : 'bg-[#4fb59a]'
+                            }`}
+                          />
+                        )}
+                        <MouthIcon shape={p.shape} />
+                        <span className="truncate max-w-full">{p.label}</span>
+                        <span className="text-[10px] font-normal opacity-75 truncate max-w-full">{p.sounds}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  {moodPresets.map((m) => {
+                    const isCustomOrEdited = isMoodPresetCustomized(m);
+                    const active = mood === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => applyMood(m.id)}
+                        className={`relative flex flex-col items-center gap-0.5 rounded-xl p-2 text-xs font-bold transition-shadow border ${
+                          active
+                            ? 'bg-[#f2b84b] text-[#0e1d18] border-[#f2b84b]'
+                            : 'bg-[#0e1d18] border-transparent hover:border-[#f2b84b]/60'
+                        }`}
+                      >
+                        {isCustomOrEdited && (
+                          <span
+                            title={m.custom ? 'Custom expression' : `Saved default for ${actorShortName}`}
+                            className={`absolute right-1.5 top-1.5 size-1.5 rounded-full ${
+                              active ? 'bg-[#0e1d18]' : 'bg-[#4fb59a]'
+                            }`}
+                          />
+                        )}
+                        <ExpressionIcon face={m.face} />
+                        <span className="truncate max-w-full">{m.label}</span>
+                        {isCustomOrEdited && (
+                          <span className="text-[10px] font-normal opacity-75 truncate max-w-full">
+                            {m.custom ? 'Custom' : `Saved · ${actorShortName}`}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
                 <button
-                  key={p.id}
                   type="button"
-                  onClick={() => pickPhoneme(p.id)}
-                  onDoubleClick={() => insertPhonemeAtPlayhead(p.id)}
-                  title={`${p.sounds}${isCustomSculpted ? ' · Custom morph sculpt' : ''} (double-click to add at the playhead)`}
-                  aria-pressed={activePhonemeId === p.id}
-                  className={`relative flex flex-col items-center rounded-xl p-1.5 text-xs font-bold transition-shadow ${
-                    activePhonemeId === p.id ? 'bg-[#f2b84b] text-[#0e1d18]' : 'bg-[#0e1d18] hover:ring-2 hover:ring-[#f2b84b]'
-                  } ${selChip?.phoneme === p.id ? 'ring-2 ring-[#4fb59a]' : ''}`}
+                  onClick={() => {
+                    setMoodNameDraft(`${activeMoodPreset?.label ?? 'Pose'} Custom`);
+                    setMoodNameOpen((v) => !v);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0e1d18] border border-dashed border-[#4fb59a]/60 px-3 py-2 text-xs font-bold text-[#9be4cb] hover:border-[#f2b84b] hover:text-[#f2b84b]"
                 >
-                  {isCustomSculpted && (
-                    <span
-                      title="Custom character morph sculpt"
-                      className={`absolute right-1.5 top-1.5 size-2 rounded-full ${
-                        activePhonemeId === p.id ? 'bg-[#0e1d18]' : 'bg-[#4fb59a]'
-                      }`}
-                    />
-                  )}
-                  <MouthIcon shape={p.shape} />
-                  <span>{p.label}</span>
-                  <span className="text-[10px] font-normal opacity-70 truncate max-w-full">{p.sounds}</span>
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  New Custom Expression
                 </button>
-              );
-            })}
+              </>
+            )}
+          </div>
+
+          {/* Left Footer: Contextual Global Action */}
+          <div className="p-2.5 border-t border-[#2d584b] bg-[#132924]/70 shrink-0">
+            {leftTab === 'visemes' ? (
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setToolboxOpen((o) => !o)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2.5 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b] whitespace-nowrap"
+                >
+                  <Sparkles className="size-3" aria-hidden="true" />
+                  {toolboxOpen ? 'Hide Popup' : 'Quick Popup'}
+                </button>
+                <span className="text-[10px] font-semibold text-[#f3ead3]/65 truncate">
+                  Active: {activePhoneme?.label}
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={addKey}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2.5 py-1.5 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b] whitespace-nowrap"
+                >
+                  <BookmarkPlus className="size-3.5 text-[#f2b84b]" aria-hidden="true" />
+                  Drop Key at {fmt(time)}
+                </button>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -2011,7 +2448,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
               </button>
             </div>
           )}
-          {/* Compact camera view toggle overlay */}
+          {/* Compact camera & eye quick-action overlay */}
           <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-xl bg-[#0e1d18]/85 p-1 border border-[#2d584b]">
             <button
               type="button"
@@ -2019,7 +2456,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                 setCameraPreset('head');
                 setCameraResetNonce((n) => n + 1);
               }}
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold whitespace-nowrap ${
                 cameraPreset === 'head' ? 'bg-[#f2b84b] text-[#0e1d18]' : 'text-[#f3ead3] hover:bg-[#16302a]'
               }`}
               title="Frame face and mouth close-up"
@@ -2033,7 +2470,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                 setCameraPreset('threeQuarter');
                 setCameraResetNonce((n) => n + 1);
               }}
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold whitespace-nowrap ${
                 cameraPreset === 'threeQuarter' ? 'bg-[#f2b84b] text-[#0e1d18]' : 'text-[#f3ead3] hover:bg-[#16302a]'
               }`}
               title="Frame full character"
@@ -2043,16 +2480,39 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             <button
               type="button"
               onClick={() => setHoldBodyStill((s) => !s)}
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold whitespace-nowrap ${
                 holdBodyStill ? 'bg-[#4fb59a] text-[#0e1d18]' : 'text-[#f3ead3] hover:bg-[#16302a]'
               }`}
               title={
                 holdBodyStill
-                  ? 'Body is held still (only Voice mouth, blinks, eyebrows, and head move). Click to enable idle body movement.'
-                  : 'Body is in calm idle motion. Click to freeze body completely still.'
+                  ? 'Body is held still (only mouth, eyes, eyebrows, and head move). Click to enable idle sway.'
+                  : 'Body is in calm idle motion. Click to hold body still.'
               }
             >
               {holdBodyStill ? 'Still' : 'Idle'}
+            </button>
+            <span className="h-4 w-px bg-[#2d584b]" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => {
+                manualBlinkStartRef.current = performance.now();
+              }}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold whitespace-nowrap text-[#f3ead3] hover:bg-[#16302a]"
+              title="Trigger a natural eye blink now"
+            >
+              <Eye className="size-3" aria-hidden="true" />
+              Blink
+            </button>
+            <button
+              type="button"
+              aria-pressed={autoBlink}
+              onClick={() => setAutoBlink((v) => !v)}
+              className={`rounded-lg px-2 py-1 text-[11px] font-bold whitespace-nowrap ${
+                autoBlink ? 'bg-[#22473e] text-[#9be4cb]' : 'text-[#f3ead3]/70 hover:bg-[#16302a]'
+              }`}
+              title="Toggle automatic blinking"
+            >
+              Auto
             </button>
             <button
               type="button"
@@ -2064,981 +2524,1068 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
               <RotateCcw className="size-3" aria-hidden="true" />
             </button>
           </div>
-          {!audioUrl && (
-            <p className="pointer-events-none absolute inset-x-0 bottom-8 text-center text-xs font-bold text-[#f3ead3]/85">
-              Load or record a voice-over below — or click any mouth shape to test live.
+          {!audioUrl && !faceSetupOpen && (
+            <p className="pointer-events-none absolute inset-x-4 bottom-3 text-center text-xs font-bold text-[#f3ead3]/80">
+              {leftTab === 'visemes'
+                ? `Pick a Viseme on the left to shape ${actorShortName}'s mouth — or load or record audio above.`
+                : `Pick an Expression on the left (like Mouth Closed or Happy), tweak sliders on the right, and click Save.`}
             </p>
           )}
         </div>
 
-        <aside className={panel} aria-label={faceSetupOpen && asset ? 'Procedural face rig setup' : 'Face and head controls'}>
+        <aside
+          className={`${panel} w-80`}
+          aria-label={
+            faceSetupOpen && asset
+              ? 'Face Pins Setup'
+              : leftTab === 'visemes'
+              ? 'Viseme Editor'
+              : 'Expression Editor'
+          }
+        >
           {faceSetupOpen && asset ? (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-black tracking-tight text-[#4fb59a] truncate">Face Setup</h3>
+            <>
+              <div className="flex items-center justify-between gap-2 p-3 border-b border-[#2d584b] shrink-0">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-[#4fb59a]">Rig Setup</div>
+                  <h3 className="text-sm font-black tracking-tight text-[#f3ead3] truncate">Face Pins &amp; Fit</h3>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
                     setFaceSetupOpen(false);
                     setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
                   }}
-                  className="rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-0.5 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                  className="rounded-lg bg-[#4fb59a] px-3 py-1 text-xs font-black text-[#0e1d18] whitespace-nowrap"
                 >
                   Done
                 </button>
               </div>
-              <FaceSetupPanel
-                variant="voice"
-                settings={voiceRigSettings.proceduralFaceRig}
-                stats={faceRigStats}
-                selectedAnchor={selectedFaceAnchor}
-                gizmoMode={faceGizmoMode}
-                showGuides={showFaceGuides}
-                testPose={faceTestPose}
-                onSelectAnchor={setSelectedFaceAnchor}
-                onChangeGizmoMode={setFaceGizmoMode}
-                onToggleGuides={() => setShowFaceGuides((v) => !v)}
-                onChangeSettings={(next) => updateAssetFacialRig({ proceduralFaceRig: next })}
-                onAutoFit={() => {
-                  const est = autoFitFaceRigRef.current?.();
-                  if (est) {
-                    updateAssetFacialRig({
-                      proceduralFaceRig: {
-                        ...est,
-                        enabled: true,
-                      },
-                    });
-                  }
-                }}
-                onFrameHead={() => {
-                  setCameraPreset('head');
-                  setCameraResetNonce((n) => n + 1);
-                }}
-                onChangeTestPose={setFaceTestPose}
-              />
-            </div>
-          ) : (
-            <>
-          {/* Right Inspector Mode Switcher: Mouth Shapes vs Interactive 2D Face Chart */}
-          <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b] shrink-0">
-            <button
-              type="button"
-              onClick={() => setRightPanelTab('mouth')}
-              className={`rounded-lg px-2 py-1 text-[11px] font-black transition-colors ${
-                rightPanelTab === 'mouth'
-                  ? 'bg-[#f2b84b] text-[#0e1d18]'
-                  : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
-              }`}
-            >
-              Mouth Shapes
-            </button>
-            <button
-              type="button"
-              onClick={() => setRightPanelTab('faceChart')}
-              className={`rounded-lg px-2 py-1 text-[11px] font-black transition-colors ${
-                rightPanelTab === 'faceChart'
-                  ? 'bg-[#f2b84b] text-[#0e1d18]'
-                  : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
-              }`}
-            >
-              Face Chart
-            </button>
-          </div>
-
-          {rightPanelTab === 'faceChart' ? (
-            <>
-              <FaceExpressionChart
-                face={face}
-                activePresetId={mood}
-                autoBlink={autoBlink}
-                playheadLabel={fmt(time)}
-                onSelectPreset={applyMood}
-                onChangeFace={(next) => setFace(next)}
-                onToggleAutoBlink={setAutoBlink}
-                onTriggerBlink={() => {
-                  manualBlinkStartRef.current = performance.now();
-                }}
-                onKeyExpression={addKey}
-              />
-              <h3 className="mt-1 text-sm font-black tracking-tight">Head movement</h3>
-              {HEAD_SLIDERS.map((s) => (
-                <Slider
-                  key={s.key}
-                  label={s.label}
-                  min={s.min}
-                  max={s.max}
-                  lo={s.lo}
-                  hi={s.hi}
-                  value={head[s.key]}
-                  onChange={(v) => setHead((h) => ({ ...h, [s.key]: v }))}
-                />
-              ))}
-              <button type="button" className={btn} onClick={addKey}>
-                <Plus className="size-3.5" aria-hidden="true" />
-                Set mood and head here
-              </button>
-            </>
-          ) : (
-            <>
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-black tracking-tight truncate">Shape: {activePhoneme?.label}</h3>
-            {selShape.useDirectMorphs && (
-              <span className="shrink-0 rounded-md bg-[#4fb59a]/20 px-1.5 py-0.5 text-[10px] font-black text-[#4fb59a] border border-[#4fb59a]/40">
-                Sculpted
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <button type="button" className={btn} onClick={resetPhoneme}>
-              Reset
-            </button>
-            <button
-              type="button"
-              className={btn}
-              onClick={() => {
-                setCustomNameDraft(`${activePhoneme?.label ?? 'Shape'} custom`);
-                setCustomNameOpen((v) => !v);
-              }}
-            >
-              Save as custom
-            </button>
-            <button
-              type="button"
-              className={`${btn} !bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]`}
-              onClick={saveDefault}
-              title="Saves all viseme shapes as the default for this character"
-            >
-              {isExternalActor && actor?.label ? `Save for ${actor.label}` : 'Save as default'}
-            </button>
-            {activePhoneme?.custom && (
-              <button type="button" className={btn} onClick={deleteCustom}>
-                Remove
-              </button>
-            )}
-          </div>
-          {isExternalActor && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={exportVisemeProfile}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
-                title="Download this character's sculpted viseme set as JSON"
-              >
-                <Download className="size-3" aria-hidden="true" />
-                Export visemes
-              </button>
-              <button
-                type="button"
-                onClick={() => visemeImportRef.current?.click()}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
-                title="Load a saved viseme JSON profile onto this character"
-              >
-                <Upload className="size-3" aria-hidden="true" />
-                Import visemes
-              </button>
-              <input
-                ref={visemeImportRef}
-                type="file"
-                accept=".json,application/json"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void importVisemeProfile(f);
-                  e.target.value = '';
-                }}
-              />
-            </div>
-          )}
-          {customNameOpen && (
-            <div className="flex flex-col gap-1.5 rounded-xl bg-[#0e1d18] p-2 border border-[#f2b84b]/60">
-              <label className="text-[11px] font-bold text-[#f2b84b]">Name this mouth shape</label>
-              <input
-                value={customNameDraft}
-                onChange={(e) => setCustomNameDraft(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && commitSaveAsCustom()}
-                placeholder="My shape"
-                autoFocus
-                className="rounded-lg bg-[#16302a] px-2 py-1 text-xs font-bold text-[#f3ead3] border border-[#2d584b]"
-              />
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={commitSaveAsCustom}
-                  className="flex-1 rounded-lg bg-[#f2b84b] px-2 py-1 text-xs font-black text-[#0e1d18]"
-                >
-                  Create
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCustomNameOpen(false)}
-                  className="rounded-lg bg-[#16302a] px-2 py-1 text-xs font-bold text-[#f3ead3]"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-          {libMsg && (
-            <p role="status" className="text-xs font-bold text-[#f2b84b]">
-              {libMsg}
-            </p>
-          )}
-
-          {showExternalFacialRigPanel && (
-            <div className="flex flex-col gap-2 rounded-xl bg-[#0e1d18] p-2.5 border border-[#2d584b]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-black text-[#f2b84b]">Facial Rig</span>
-                <span
-                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-black ${
-                    rigReport?.proceduralFaceRigActive ||
-                    rigReport?.meshJawActive ||
-                    (rigReport?.jawBoneName && (rigReport?.jawBoneVertexCount ?? 0) > 0)
-                      ? 'bg-[#4fb59a]/20 text-[#4fb59a]'
-                      : 'bg-[#f2b84b]/20 text-[#f2b84b]'
-                  }`}
-                >
-                  {rigReport?.proceduralFaceRigActive
-                    ? 'Procedural Face'
-                    : rigReport?.meshJawActive
-                    ? `Mesh-Jaw (${rigReport.meshJawVertexCount}v)`
-                    : rigReport?.jawBoneName && (rigReport?.jawBoneVertexCount ?? 0) > 0
-                    ? `Jaw Bone (${rigReport.jawBoneVertexCount}v)`
-                    : rigReport?.jawBoneName
-                    ? 'Jaw 0 weights'
-                    : 'Assign Bones'}
-                </span>
-              </div>
-
-              {asset && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFaceSetupOpen(true);
-                    setRigInspectorOpen(false);
+              <div className="flex-1 overflow-y-auto p-3">
+                <FaceSetupPanel
+                  variant="voice"
+                  settings={voiceRigSettings.proceduralFaceRig}
+                  stats={faceRigStats}
+                  selectedAnchor={selectedFaceAnchor}
+                  gizmoMode={faceGizmoMode}
+                  showGuides={showFaceGuides}
+                  testPose={faceTestPose}
+                  onSelectAnchor={setSelectedFaceAnchor}
+                  onChangeGizmoMode={setFaceGizmoMode}
+                  onToggleGuides={() => setShowFaceGuides((v) => !v)}
+                  onChangeSettings={(next) => updateAssetFacialRig({ proceduralFaceRig: next })}
+                  onAutoFit={() => {
+                    const est = autoFitFaceRigRef.current?.();
+                    if (est) {
+                      updateAssetFacialRig({
+                        proceduralFaceRig: {
+                          ...est,
+                          enabled: true,
+                        },
+                      });
+                    }
+                  }}
+                  onFrameHead={() => {
                     setCameraPreset('head');
                     setCameraResetNonce((n) => n + 1);
                   }}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#4fb59a]/20 border border-[#4fb59a]/60 px-2.5 py-1.5 text-[11px] font-black text-[#9be4cb] hover:bg-[#4fb59a]/30"
-                >
-                  <Sparkles className="size-3.5" aria-hidden="true" />
-                  {voiceRigSettings.proceduralFaceRig?.enabled
-                    ? 'Edit Procedural Face Setup'
-                    : 'Build Procedural Face Rig (Eyes, Jaw & Tongue)'}
-                </button>
-              )}
-
-              {/* 1-click Live Test Buttons */}
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  aria-pressed={testJawWave}
-                  onClick={() => {
-                    previewSourceRef.current = 'phoneme';
-                    setTestJawWave((v) => !v);
-                  }}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-black border transition-colors ${
-                    testJawWave
-                      ? 'bg-[#f2b84b] text-[#0e1d18] border-[#f2b84b]'
-                      : 'bg-[#16302a] text-[#f3ead3] border-[#2d584b] hover:border-[#f2b84b]'
-                  }`}
-                >
-                  {testJawWave ? 'Stop Jaw Test' : 'Test Jaw'}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={testEyeSweep}
-                  onClick={() => setTestEyeSweep((v) => !v)}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-black border transition-colors ${
-                    testEyeSweep
-                      ? 'bg-[#4fb59a] text-[#0e1d18] border-[#4fb59a]'
-                      : 'bg-[#16302a] text-[#f3ead3] border-[#2d584b] hover:border-[#4fb59a]'
-                  }`}
-                >
-                  {testEyeSweep ? 'Stop Eye Test' : 'Test Eyes'}
-                </button>
+                  onChangeTestPose={setFaceTestPose}
+                />
               </div>
-
-              {rigReport && !hasExternalMorphs && (
-                <>
-                  {rigReport.meshJawActive && (
-                    <p className="rounded-lg bg-[#113127] px-2 py-1.5 text-[10px] leading-snug text-[#9be4cb] border border-[#4fb59a]/35">
-                      {rigReport.jawBoneName && rigReport.jawBoneVertexCount === 0
-                        ? `${rigReport.jawBoneName} has 0 mesh weights in this GLB — Mesh-Jaw is driving the lower jaw automatically.`
-                        : 'No weighted jaw bone found in this GLB — Mesh-Jaw is driving the lower jaw automatically.'}
-                    </p>
-                  )}
-                  {rigReport.eyeBoneNames.length > 0 &&
-                    rigReport.eyeBoneNames.every((en) => (rigReport.eyeBoneVertexCounts[en] ?? 0) === 0) && (
-                      <p className="rounded-lg bg-[#3a2415] px-2 py-1 text-[10px] leading-snug text-[#ffd79a] border border-[#f2b84b]/35">
-                        Eye bones ({rigReport.eyeBoneNames.join(', ')}) have 0 skinned mesh weights in this GLB.
-                      </p>
-                    )}
-                </>
-              )}
-
-              {/* Mesh-Jaw Fallback Toggle & Hinge Alignment Sliders (for unweighted / boneless GLBs) */}
-              {!hasExternalMorphs && (
-                <div className="flex flex-col gap-1.5 rounded-lg bg-[#16302a]/70 p-2 border border-[#2d584b]/70">
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                    <span className="text-[#f3ead3]/90">Mesh-Jaw Mode</span>
-                    <div className="flex items-center gap-1">
-                      {(['auto', 'on', 'off'] as const).map((m) => (
+            </>
+          ) : leftTab === 'visemes' ? (
+            <>
+              {/* Sticky Viseme Header & Save Controls */}
+              <div className="p-3 border-b border-[#2d584b] shrink-0 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-[#f2b84b]">
+                      Editing Viseme
+                    </div>
+                    <h3 className="text-sm font-black tracking-tight truncate">
+                      {activePhoneme?.label}
+                      {selShape.useDirectMorphs && (
+                        <span className="ml-2 text-[10px] font-bold text-[#4fb59a]">· Sculpted</span>
+                      )}
+                    </h3>
+                  </div>
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setRigToolsMenuOpen((v) => !v)}
+                      aria-expanded={rigToolsMenuOpen}
+                      aria-label="More viseme and rig actions"
+                      className="rounded-lg bg-[#0e1d18] border border-[#2d584b] p-1.5 text-[#f3ead3] hover:border-[#f2b84b]"
+                    >
+                      <MoreHorizontal className="size-4" aria-hidden="true" />
+                    </button>
+                    {rigToolsMenuOpen && (
+                      <div className="absolute right-0 top-full z-30 mt-1 w-52 rounded-xl border border-[#2d584b] bg-[#132924] p-2 shadow-2xl space-y-1.5">
                         <button
-                          key={m}
                           type="button"
-                          onClick={() => updateAssetFacialRig({ meshJawRig: { mode: m } })}
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-black uppercase ${
-                            effectiveMeshJaw.mode === m
-                              ? 'bg-[#f2b84b] text-[#0e1d18]'
-                              : 'bg-[#0e1d18] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                          onClick={() => {
+                            previewSourceRef.current = 'phoneme';
+                            setTestJawWave((v) => !v);
+                          }}
+                          className={`w-full rounded-lg px-2.5 py-1.5 text-left text-xs font-bold ${
+                            testJawWave ? 'bg-[#f2b84b] text-[#0e1d18]' : 'bg-[#0e1d18] text-[#f3ead3] hover:ring-1 hover:ring-[#f2b84b]'
                           }`}
                         >
-                          {m}
+                          {testJawWave ? 'Stop Jaw Wave Test' : 'Run Jaw Wave Test'}
                         </button>
-                      ))}
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => setTestEyeSweep((v) => !v)}
+                          className={`w-full rounded-lg px-2.5 py-1.5 text-left text-xs font-bold ${
+                            testEyeSweep ? 'bg-[#4fb59a] text-[#0e1d18]' : 'bg-[#0e1d18] text-[#f3ead3] hover:ring-1 hover:ring-[#4fb59a]'
+                          }`}
+                        >
+                          {testEyeSweep ? 'Stop Eye Look Test' : 'Run Eye Look Test'}
+                        </button>
+                        {isExternalActor && (
+                          <div className="border-t border-[#2d584b] pt-1.5 space-y-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                exportVisemeProfile();
+                                setRigToolsMenuOpen(false);
+                              }}
+                              className="flex w-full items-center gap-1.5 rounded-lg bg-[#0e1d18] px-2.5 py-1.5 text-xs font-bold text-[#f3ead3] hover:ring-1 hover:ring-[#f2b84b]"
+                            >
+                              <Download className="size-3.5" aria-hidden="true" />
+                              Export Face Poses JSON
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => visemeImportRef.current?.click()}
+                              className="flex w-full items-center gap-1.5 rounded-lg bg-[#0e1d18] px-2.5 py-1.5 text-xs font-bold text-[#f3ead3] hover:ring-1 hover:ring-[#f2b84b]"
+                            >
+                              <Upload className="size-3.5" aria-hidden="true" />
+                              Import Face Poses JSON
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  {(rigReport?.meshJawActive || effectiveMeshJaw.mode === 'on') && (
-                    <>
-                      <label className="block">
-                        <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
-                          <span>Mouth Split Height</span>
-                          <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.splitY * 100)}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.12}
-                          max={0.82}
-                          step={0.02}
-                          value={effectiveMeshJaw.splitY}
-                          onChange={(e) =>
-                            updateAssetFacialRig({ meshJawRig: { splitY: Number(e.target.value) } })
-                          }
-                          className="w-full accent-[#f2b84b]"
-                        />
-                      </label>
-                      <label className="block">
-                        <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
-                          <span>Jaw Hinge Depth</span>
-                          <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.pivotZ * 100)}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.05}
-                          max={0.88}
-                          step={0.02}
-                          value={effectiveMeshJaw.pivotZ}
-                          onChange={(e) =>
-                            updateAssetFacialRig({ meshJawRig: { pivotZ: Number(e.target.value) } })
-                          }
-                          className="w-full accent-[#f2b84b]"
-                        />
-                      </label>
-                      <label className="block">
-                        <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
-                          <span>Jaw Hinge Height</span>
-                          <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.pivotY * 100)}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.08}
-                          max={0.8}
-                          step={0.02}
-                          value={effectiveMeshJaw.pivotY}
-                          onChange={(e) =>
-                            updateAssetFacialRig({ meshJawRig: { pivotY: Number(e.target.value) } })
-                          }
-                          className="w-full accent-[#f2b84b]"
-                        />
-                      </label>
-                    </>
+                </div>
+                <input
+                  ref={visemeImportRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void importVisemeProfile(f);
+                    setRigToolsMenuOpen(false);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    className={`${btn} flex-1 justify-center !bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]`}
+                    onClick={saveDefault}
+                    title={`Save all mouth shapes as default for ${actorShortName}`}
+                  >
+                    {isExternalActor ? `Save for ${actorShortName}` : 'Save as Default'}
+                  </button>
+                  <button type="button" className={btn} onClick={resetPhoneme} title="Reset this viseme shape">
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={() => {
+                      setCustomNameDraft(`${activePhoneme?.label ?? 'Shape'} Copy`);
+                      setCustomNameOpen((v) => !v);
+                    }}
+                    title="Duplicate into a new custom viseme shape"
+                  >
+                    + Copy
+                  </button>
+                  {activePhoneme?.custom && (
+                    <button type="button" className={btn} onClick={deleteCustom}>
+                      Remove
+                    </button>
                   )}
                 </div>
-              )}
 
-              {(
-                [
-                  ['jaw', 'Jaw / Mouth'],
-                  ['leftEye', 'Left Eye'],
-                  ['rightEye', 'Right Eye'],
-                ] as const
-              ).map(([role, label]) => {
-                const currentVal = voiceRigSettings.boneMap[role] ?? '';
-                return (
-                  <label key={role} className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                    <span className="shrink-0 text-[#f3ead3]/85 w-20">{label}</span>
-                    <select
-                      value={currentVal}
-                      onChange={(e) =>
-                        updateAssetFacialRig({ boneRole: { role, boneName: e.target.value } })
-                      }
-                      className="min-w-0 flex-1 rounded-lg bg-[#16302a] border border-[#2d584b] px-2 py-1 text-[11px] font-semibold text-[#f3ead3]"
-                    >
-                      <option value="">Auto / None</option>
-                      {availableBoneNames.map((bn) => {
-                        const vc = rigReport?.boneVertexCounts?.[bn];
-                        return (
-                          <option key={bn} value={bn}>
-                            {vc !== undefined ? `${bn} (${vc}v)` : bn}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </label>
-                );
-              })}
+                {customNameOpen && (
+                  <div className="flex flex-col gap-1.5 rounded-xl bg-[#0e1d18] p-2 border border-[#f2b84b]/60">
+                    <label className="text-[11px] font-bold text-[#f2b84b]">Name custom mouth shape</label>
+                    <input
+                      value={customNameDraft}
+                      onChange={(e) => setCustomNameDraft(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && commitSaveAsCustom()}
+                      placeholder="My shape"
+                      autoFocus
+                      className="rounded-lg bg-[#16302a] px-2 py-1 text-xs font-bold text-[#f3ead3] border border-[#2d584b]"
+                    />
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={commitSaveAsCustom}
+                        className="flex-1 rounded-lg bg-[#f2b84b] px-2 py-1 text-xs font-black text-[#0e1d18]"
+                      >
+                        Create
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomNameOpen(false)}
+                        className="rounded-lg bg-[#16302a] px-2 py-1 text-xs font-bold text-[#f3ead3]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {libMsg && (
+                  <p role="status" className="text-xs font-bold text-[#4fb59a]">
+                    {libMsg}
+                  </p>
+                )}
+              </div>
 
-              <details className="rounded-lg bg-[#16302a]/70 px-2 py-1.5 border border-[#2d584b]/70">
-                <summary className="cursor-pointer text-[11px] font-bold text-[#f3ead3]/85">
-                  More face bones (Eyelids, Brows, Teeth, Tongue)
-                </summary>
-                <div className="mt-2 flex flex-col gap-1.5">
-                  {(
-                    [
-                      ['leftUpperEyelid', 'L Upper Lid'],
-                      ['rightUpperEyelid', 'R Upper Lid'],
-                      ['leftLowerEyelid', 'L Lower Lid'],
-                      ['rightLowerEyelid', 'R Lower Lid'],
-                      ['leftBrow', 'Left Brow'],
-                      ['rightBrow', 'Right Brow'],
-                      ['upperTeeth', 'Upper Teeth'],
-                      ['lowerTeeth', 'Lower Teeth'],
-                      ['tongue', 'Tongue'],
-                    ] as const
-                  ).map(([role, label]) => {
-                    const currentVal = voiceRigSettings.boneMap[role] ?? '';
-                    return (
-                      <label key={role} className="flex items-center justify-between gap-2 text-[11px] font-semibold">
-                        <span className="shrink-0 text-[#f3ead3]/75 w-20">{label}</span>
-                        <select
-                          value={currentVal}
-                          onChange={(e) =>
-                            updateAssetFacialRig({ boneRole: { role, boneName: e.target.value } })
-                          }
-                          className="min-w-0 flex-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-1.5 py-0.5 text-[11px] font-semibold text-[#f3ead3]"
-                        >
-                          <option value="">Auto / None</option>
-                          {availableBoneNames.map((bn) => {
-                            const vc = rigReport?.boneVertexCounts?.[bn];
-                            return (
-                              <option key={bn} value={bn}>
-                                {vc !== undefined ? `${bn} (${vc}v)` : bn}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </label>
-                    );
-                  })}
-                </div>
-              </details>
-
-              <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                <span className="text-[#f3ead3]/85">Jaw hinge axis</span>
-                <div className="flex items-center gap-1">
-                  {(['auto', 'x', 'y', 'z'] as const).map((ax) => (
+              {/* Scrollable Viseme Sliders */}
+              <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                {hasExternalMorphs && (
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b]">
                     <button
-                      key={ax}
                       type="button"
-                      onClick={() => updateAssetFacialRig({ jawHingeAxis: ax })}
-                      className={`rounded px-2 py-0.5 text-[10px] font-black uppercase ${
-                        jawHingeAxis === ax
+                      onClick={() => setSculptTab('simple')}
+                      className={`rounded-lg px-2 py-1 text-[11px] font-black transition-colors ${
+                        sculptTab === 'simple'
                           ? 'bg-[#f2b84b] text-[#0e1d18]'
-                          : 'bg-[#16302a] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                          : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
                       }`}
                     >
-                      {ax}
+                      Easy Sliders
                     </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="flex items-center justify-between gap-2 text-[11px] font-bold cursor-pointer">
-                <span className="text-[#f3ead3]/85">Flip jaw direction</span>
-                <input
-                  type="checkbox"
-                  checked={effectiveJawFlipped}
-                  onChange={() => updateAssetFacialRig({ toggleFlipJaw: true })}
-                  className="accent-[#f2b84b]"
-                />
-              </label>
-
-              <label className="block">
-                <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]/85">
-                  <span>Jaw open strength</span>
-                  <span className="tabular-nums text-[#f2b84b]">{Math.round(mouthIntensity * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1.4}
-                  step={0.05}
-                  value={mouthIntensity}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    setMouthIntensity(next);
-                    saveCharacterMouthIntensity(next, actor?.id, actor?.label);
-                  }}
-                  className="w-full accent-[#f2b84b]"
-                />
-              </label>
-            </div>
-          )}
-
-          {hasExternalMorphs && (
-            <div className="flex flex-col gap-2 rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
-              <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#16302a] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setSculptTab('character')}
-                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-black transition-colors ${
-                    sculptTab === 'character'
-                      ? 'bg-[#f2b84b] text-[#0e1d18]'
-                      : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
-                  }`}
-                >
-                  <SlidersHorizontal className="size-3" aria-hidden="true" />
-                  Character Morphs
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSculptTab('simple')}
-                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-black transition-colors ${
-                    sculptTab === 'simple'
-                      ? 'bg-[#f2b84b] text-[#0e1d18]'
-                      : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
-                  }`}
-                >
-                  Simple Sliders
-                </button>
-              </div>
-
-              {!selShape.useDirectMorphs && (
-                <label className="block">
-                  <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]/85">
-                    <span>Auto-preset strength</span>
-                    <span className="tabular-nums text-[#f2b84b]">{Math.round(mouthIntensity * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.15}
-                    max={1.4}
-                    step={0.05}
-                    value={mouthIntensity}
-                    onChange={(e) => {
-                      const next = Number(e.target.value);
-                      setMouthIntensity(next);
-                      saveCharacterMouthIntensity(next, actor?.id, actor?.label);
-                    }}
-                    className="w-full accent-[#f2b84b]"
-                  />
-                </label>
-              )}
-            </div>
-          )}
-
-          {hasExternalMorphs && sculptTab === 'character' ? (
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-center gap-1">
-                {!selShape.useDirectMorphs ? (
-                  <button
-                    type="button"
-                    onClick={startSculptFromAuto}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#4fb59a] px-2 py-1 text-[11px] font-black text-[#0e1d18]"
-                    title="Copy the current auto-mapped mouth into editable direct morph sliders"
-                  >
-                    <Wand2 className="size-3" aria-hidden="true" />
-                    Copy current pose
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={switchVisemeBackToAuto}
-                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
-                    title="Return this viseme to auto-mapped preset mode"
-                  >
-                    Use auto
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={zeroDirectSculpt}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
-                  title="Zero every mouth morph and jaw angle to sculpt from neutral"
-                >
-                  <RotateCcw className="size-3" aria-hidden="true" />
-                  Zero all
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLinkSymmetry((v) => !v)}
-                  aria-pressed={linkSymmetry}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold border ${
-                    linkSymmetry
-                      ? 'bg-[#22473e] border-[#4fb59a] text-[#4fb59a]'
-                      : 'bg-[#0e1d18] border-[#2d584b] text-[#f3ead3]/75'
-                  }`}
-                  title={
-                    linkSymmetry
-                      ? 'Left & Right morph pairs move together. Click to sculpt asymmetric shapes.'
-                      : 'Left & Right morphs are unlocked independently.'
-                  }
-                >
-                  {linkSymmetry ? <Link2 className="size-3" aria-hidden="true" /> : <Unlink2 className="size-3" aria-hidden="true" />}
-                  L/R
-                </button>
-              </div>
-
-              <div className="rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
-                <label className="block" title="Shrinks or enlarges the whole mouth shape around its center while keeping its current pose">
-                  <div className="flex justify-between text-xs font-black text-[#f2b84b]">
-                    <span>Mouth size</span>
-                    <span className="tabular-nums">{Math.round((1 + (selShape.mouthSize ?? 0)) * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-0.65}
-                    max={0.55}
-                    step={0.01}
-                    value={selShape.mouthSize ?? 0}
-                    onChange={(e) => setMouthSizeSlider(Number(e.target.value))}
-                    className="w-full accent-[#f2b84b]"
-                  />
-                  <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
-                    <span>Smaller</span>
-                    <span>Larger</span>
-                  </div>
-                </label>
-              </div>
-
-              {rigReport?.jawBoneName && (
-                <div className="rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
-                  <label className="block">
-                    <div className="flex justify-between text-xs font-black text-[#f2b84b]">
-                      <span>Jaw bone ({rigReport.jawBoneName})</span>
-                      <span className="tabular-nums">{(selShape.jawBoneAmount ?? 0).toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1.25}
-                      step={0.01}
-                      value={selShape.jawBoneAmount ?? 0}
-                      onChange={(e) => setDirectJawAmount(Number(e.target.value))}
-                      className="w-full accent-[#f2b84b]"
-                    />
-                  </label>
-                </div>
-              )}
-
-              {rigReport && rigReport.teethBoneNames.length > 0 && (
-                <div className="flex flex-col gap-1.5 rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
-                  <div className="flex items-center justify-between text-xs font-black text-[#f2b84b]">
-                    <span>Teeth bones</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTeethBoneSlider('upperTeeth', 0);
-                        setTeethBoneSlider('upperTeethThickness', 0);
-                        setTeethBoneSlider('upperTeethDepth', 0);
-                        setTeethBoneSlider('lowerTeeth', 0);
-                        setTeethBoneSlider('lowerTeethThickness', 0);
-                        setTeethBoneSlider('lowerTeethDepth', 0);
-                      }}
-                      className="text-[10px] font-bold text-[#f3ead3]/70 hover:text-[#f2b84b]"
+                      onClick={() => setSculptTab('character')}
+                      className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11px] font-black transition-colors ${
+                        sculptTab === 'character'
+                          ? 'bg-[#f2b84b] text-[#0e1d18]'
+                          : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                      }`}
                     >
-                      Reset teeth
+                      <SlidersHorizontal className="size-3" aria-hidden="true" />
+                      GLB Morphs
                     </button>
                   </div>
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-black uppercase tracking-wider text-[#4fb59a]">Top teeth</div>
-                    <label className="block">
-                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
-                        <span>Up / Down</span>
-                        <span className="tabular-nums text-[#f2b84b]">{(selShape.upperTeeth ?? 0).toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.01}
-                        value={selShape.upperTeeth ?? 0}
-                        onChange={(e) => setTeethBoneSlider('upperTeeth', Number(e.target.value))}
-                        className="w-full accent-[#f2b84b]"
-                      />
-                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
-                        <span>Up</span>
-                        <span>Down</span>
-                      </div>
-                    </label>
-                    <label className="block">
-                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
-                        <span>Height</span>
-                        <span className="tabular-nums text-[#f2b84b]">{(selShape.upperTeethThickness ?? 0).toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.01}
-                        value={selShape.upperTeethThickness ?? 0}
-                        onChange={(e) => setTeethBoneSlider('upperTeethThickness', Number(e.target.value))}
-                        className="w-full accent-[#f2b84b]"
-                      />
-                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
-                        <span>Short</span>
-                        <span>Tall</span>
-                      </div>
-                    </label>
-                    <label className="block">
-                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
-                        <span>Back / Forward</span>
-                        <span className="tabular-nums text-[#f2b84b]">{(selShape.upperTeethDepth ?? 0).toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.01}
-                        value={selShape.upperTeethDepth ?? 0}
-                        onChange={(e) => setTeethBoneSlider('upperTeethDepth', Number(e.target.value))}
-                        className="w-full accent-[#f2b84b]"
-                      />
-                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
-                        <span>Back</span>
-                        <span>Forward</span>
-                      </div>
-                    </label>
-                  </div>
-                  <div className="space-y-1 border-t border-[#2d584b]/60 pt-1.5">
-                    <div className="text-[10px] font-black uppercase tracking-wider text-[#4fb59a]">Bottom teeth</div>
-                    <label className="block">
-                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
-                        <span>Down / Up</span>
-                        <span className="tabular-nums text-[#f2b84b]">{(selShape.lowerTeeth ?? 0).toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.01}
-                        value={selShape.lowerTeeth ?? 0}
-                        onChange={(e) => setTeethBoneSlider('lowerTeeth', Number(e.target.value))}
-                        className="w-full accent-[#f2b84b]"
-                      />
-                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
-                        <span>Down</span>
-                        <span>Up</span>
-                      </div>
-                    </label>
-                    <label className="block">
-                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
-                        <span>Height</span>
-                        <span className="tabular-nums text-[#f2b84b]">{(selShape.lowerTeethThickness ?? 0).toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.01}
-                        value={selShape.lowerTeethThickness ?? 0}
-                        onChange={(e) => setTeethBoneSlider('lowerTeethThickness', Number(e.target.value))}
-                        className="w-full accent-[#f2b84b]"
-                      />
-                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
-                        <span>Short</span>
-                        <span>Tall</span>
-                      </div>
-                    </label>
-                    <label className="block">
-                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
-                        <span>Back / Forward</span>
-                        <span className="tabular-nums text-[#f2b84b]">{(selShape.lowerTeethDepth ?? 0).toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.01}
-                        value={selShape.lowerTeethDepth ?? 0}
-                        onChange={(e) => setTeethBoneSlider('lowerTeethDepth', Number(e.target.value))}
-                        className="w-full accent-[#f2b84b]"
-                      />
-                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
-                        <span>Back</span>
-                        <span>Forward</span>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-              )}
-
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[#f3ead3]/50" aria-hidden="true" />
-                <input
-                  value={morphSearch}
-                  onChange={(e) => setMorphSearch(e.target.value)}
-                  placeholder="Filter shape keys (lip, jaw, funnel, V_...)"
-                  aria-label="Filter character shape keys"
-                  className="w-full rounded-lg bg-[#0e1d18] border border-[#2d584b] pl-7 pr-6 py-1 text-xs font-semibold text-[#f3ead3] placeholder:text-[#f3ead3]/45"
-                />
-                {morphSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setMorphSearch('')}
-                    aria-label="Clear filter"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#f3ead3]/60 hover:text-[#f3ead3]"
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </button>
                 )}
-              </div>
 
-              {(() => {
-                const overrides = selShape.morphOverrides ?? {};
-                const activeCount = directMorphSliders.filter((item) =>
-                  item.keys.some((k) => (overrides[k] ?? 0) > 0.005)
-                ).length;
-                const tabs: { id: MorphFilterTab; label: string }[] = [
-                  { id: 'mouth', label: 'All Mouth' },
-                  { id: 'lips', label: 'Lips' },
-                  { id: 'jaw', label: 'Jaw' },
-                  { id: 'viseme', label: 'Visemes' },
-                  { id: 'tongueTeeth', label: 'Tongue/Teeth' },
-                  { id: 'active', label: `Active (${activeCount})` },
-                  { id: 'all', label: 'All Keys' },
-                ];
-                const q = morphSearch.trim().toLowerCase();
-                const visible = directMorphSliders.filter((item) => {
-                  const val = Math.max(...item.keys.map((k) => overrides[k] ?? 0));
-                  if (q) {
-                    const hitLabel = item.label.toLowerCase().includes(q);
-                    const hitRaw = item.keys.some((k) => k.toLowerCase().includes(q));
-                    if (!hitLabel && !hitRaw) return false;
-                  }
-                  if (morphFilter === 'all') return true;
-                  if (morphFilter === 'active') return val > 0.005;
-                  if (morphFilter === 'mouth') return item.category !== 'other';
-                  return item.category === morphFilter;
-                });
-
-                return (
-                  <>
-                    <div className="flex flex-wrap gap-1">
-                      {tabs.map((t) => (
+                {hasExternalMorphs && sculptTab === 'character' ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {!selShape.useDirectMorphs ? (
                         <button
-                          key={t.id}
                           type="button"
-                          onClick={() => setMorphFilter(t.id)}
-                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                            morphFilter === t.id
+                          onClick={startSculptFromAuto}
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#4fb59a] px-2 py-1 text-[11px] font-black text-[#0e1d18]"
+                          title="Copy the current auto-mapped mouth into editable direct morph sliders"
+                        >
+                          <Wand2 className="size-3" aria-hidden="true" />
+                          Copy current pose
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={switchVisemeBackToAuto}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                        >
+                          Use auto
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={zeroDirectSculpt}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                      >
+                        <RotateCcw className="size-3" aria-hidden="true" />
+                        Zero all
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLinkSymmetry((v) => !v)}
+                        aria-pressed={linkSymmetry}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold border ${
+                          linkSymmetry
+                            ? 'bg-[#22473e] border-[#4fb59a] text-[#4fb59a]'
+                            : 'bg-[#0e1d18] border-[#2d584b] text-[#f3ead3]/75'
+                        }`}
+                      >
+                        {linkSymmetry ? <Link2 className="size-3" aria-hidden="true" /> : <Unlink2 className="size-3" aria-hidden="true" />}
+                        L/R
+                      </button>
+                    </div>
+
+                    <div className="rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
+                      <label className="block">
+                        <div className="flex justify-between text-xs font-black text-[#f2b84b]">
+                          <span>Mouth size</span>
+                          <span className="tabular-nums">{Math.round((1 + (selShape.mouthSize ?? 0)) * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-0.65}
+                          max={0.55}
+                          step={0.01}
+                          value={selShape.mouthSize ?? 0}
+                          onChange={(e) => setMouthSizeSlider(Number(e.target.value))}
+                          className="w-full accent-[#f2b84b]"
+                        />
+                      </label>
+                    </div>
+
+                    {rigReport?.jawBoneName && (
+                      <div className="rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
+                        <label className="block">
+                          <div className="flex justify-between text-xs font-black text-[#f2b84b]">
+                            <span>Jaw bone ({rigReport.jawBoneName})</span>
+                            <span className="tabular-nums">{(selShape.jawBoneAmount ?? 0).toFixed(2)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1.25}
+                            step={0.01}
+                            value={selShape.jawBoneAmount ?? 0}
+                            onChange={(e) => setDirectJawAmount(Number(e.target.value))}
+                            className="w-full accent-[#f2b84b]"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {rigReport && rigReport.teethBoneNames.length > 0 && (
+                      <div className="flex flex-col gap-1.5 rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
+                        <div className="flex items-center justify-between text-xs font-black text-[#f2b84b]">
+                          <span>Teeth bones</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTeethBoneSlider('upperTeeth', 0);
+                              setTeethBoneSlider('upperTeethThickness', 0);
+                              setTeethBoneSlider('upperTeethDepth', 0);
+                              setTeethBoneSlider('lowerTeeth', 0);
+                              setTeethBoneSlider('lowerTeethThickness', 0);
+                              setTeethBoneSlider('lowerTeethDepth', 0);
+                            }}
+                            className="text-[10px] font-bold text-[#f3ead3]/70 hover:text-[#f2b84b]"
+                          >
+                            Reset teeth
+                          </button>
+                        </div>
+                        <Slider
+                          label="Top Teeth Up / Down"
+                          min={-1}
+                          max={1}
+                          lo="Up"
+                          hi="Down"
+                          value={selShape.upperTeeth ?? 0}
+                          onChange={(v) => setTeethBoneSlider('upperTeeth', v)}
+                        />
+                        <Slider
+                          label="Bottom Teeth Down / Up"
+                          min={-1}
+                          max={1}
+                          lo="Down"
+                          hi="Up"
+                          value={selShape.lowerTeeth ?? 0}
+                          onChange={(v) => setTeethBoneSlider('lowerTeeth', v)}
+                        />
+                      </div>
+                    )}
+
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[#f3ead3]/50" aria-hidden="true" />
+                      <input
+                        value={morphSearch}
+                        onChange={(e) => setMorphSearch(e.target.value)}
+                        placeholder="Filter shape keys..."
+                        aria-label="Filter character shape keys"
+                        className="w-full rounded-lg bg-[#0e1d18] border border-[#2d584b] pl-7 pr-6 py-1 text-xs font-semibold text-[#f3ead3] placeholder:text-[#f3ead3]/45"
+                      />
+                      {morphSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setMorphSearch('')}
+                          aria-label="Clear filter"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#f3ead3]/60 hover:text-[#f3ead3]"
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    {(() => {
+                      const overrides = selShape.morphOverrides ?? {};
+                      const activeCount = directMorphSliders.filter((item) =>
+                        item.keys.some((k) => (overrides[k] ?? 0) > 0.005)
+                      ).length;
+                      const tabs: { id: MorphFilterTab; label: string }[] = [
+                        { id: 'mouth', label: 'All Mouth' },
+                        { id: 'lips', label: 'Lips' },
+                        { id: 'jaw', label: 'Jaw' },
+                        { id: 'viseme', label: 'Visemes' },
+                        { id: 'tongueTeeth', label: 'Tongue/Teeth' },
+                        { id: 'active', label: `Active (${activeCount})` },
+                        { id: 'all', label: 'All Keys' },
+                      ];
+                      const q = morphSearch.trim().toLowerCase();
+                      const visible = directMorphSliders.filter((item) => {
+                        const val = Math.max(...item.keys.map((k) => overrides[k] ?? 0));
+                        if (q) {
+                          const hitLabel = item.label.toLowerCase().includes(q);
+                          const hitRaw = item.keys.some((k) => k.toLowerCase().includes(q));
+                          if (!hitLabel && !hitRaw) return false;
+                        }
+                        if (morphFilter === 'all') return true;
+                        if (morphFilter === 'active') return val > 0.005;
+                        if (morphFilter === 'mouth') return item.category !== 'other';
+                        return item.category === morphFilter;
+                      });
+
+                      return (
+                        <>
+                          <div className="flex flex-wrap gap-1">
+                            {tabs.map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => setMorphFilter(t.id)}
+                                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                  morphFilter === t.id
+                                    ? 'bg-[#f2b84b] text-[#0e1d18]'
+                                    : 'bg-[#0e1d18] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                                }`}
+                              >
+                                {t.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex max-h-80 flex-col gap-1.5 overflow-y-auto rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
+                            {visible.length === 0 ? (
+                              <p className="py-3 text-center text-[11px] text-[#f3ead3]/60">
+                                {morphFilter === 'active'
+                                  ? 'No active morphs yet — switch to All Mouth or click Copy current pose.'
+                                  : 'No matching shape keys.'}
+                              </p>
+                            ) : (
+                              visible.map((item) => {
+                                const val = Math.max(...item.keys.map((k) => overrides[k] ?? 0));
+                                return (
+                                  <label key={item.id} className="block" title={item.keys.join(' + ')}>
+                                    <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-[#f3ead3]">
+                                      <span className="truncate">
+                                        {item.label}
+                                        {item.isPaired && (
+                                          <span className="ml-1 text-[9px] font-normal text-[#4fb59a]">L+R</span>
+                                        )}
+                                      </span>
+                                      <span className={`shrink-0 tabular-nums ${val > 0.005 ? 'text-[#f2b84b]' : 'text-[#f3ead3]/45'}`}>
+                                        {val.toFixed(2)}
+                                      </span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={1.25}
+                                      step={0.01}
+                                      value={val}
+                                      onChange={(e) => setDirectMorphKeys(item.keys, Number(e.target.value))}
+                                      className="w-full accent-[#f2b84b]"
+                                    />
+                                  </label>
+                                );
+                              })
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+                ) : (
+                  <>
+                    {/* Kid-friendly Part Filter Tabs for Viseme Sliders */}
+                    <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b]">
+                      {(
+                        [
+                          ['all', 'All'],
+                          ['lips', 'Lips'],
+                          ['teeth', 'Teeth'],
+                          ['tongue', 'Tongue'],
+                        ] as const
+                      ).map(([tabId, label]) => (
+                        <button
+                          key={tabId}
+                          type="button"
+                          onClick={() => setVisemePartTab(tabId)}
+                          className={`rounded-lg py-1 text-[11px] font-black transition-colors ${
+                            visemePartTab === tabId
                               ? 'bg-[#f2b84b] text-[#0e1d18]'
-                              : 'bg-[#0e1d18] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                              : 'text-[#f3ead3]/75 hover:text-[#f3ead3]'
                           }`}
                         >
-                          {t.label}
+                          {label}
                         </button>
                       ))}
                     </div>
-                    <div className="flex max-h-80 flex-col gap-1.5 overflow-y-auto rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
-                      {visible.length === 0 ? (
-                        <p className="py-3 text-center text-[11px] text-[#f3ead3]/60">
-                          {morphFilter === 'active'
-                            ? 'No active morphs yet — switch to All Mouth or click Copy current pose.'
-                            : 'No matching shape keys.'}
-                        </p>
-                      ) : (
-                        visible.map((item) => {
-                          const val = Math.max(...item.keys.map((k) => overrides[k] ?? 0));
-                          return (
-                            <label key={item.id} className="block" title={item.keys.join(' + ')}>
-                              <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-[#f3ead3]">
-                                <span className="truncate">
-                                  {item.label}
-                                  {item.isPaired && (
-                                    <span className="ml-1 text-[9px] font-normal text-[#4fb59a]">L+R</span>
-                                  )}
-                                </span>
-                                <span className={`shrink-0 tabular-nums ${val > 0.005 ? 'text-[#f2b84b]' : 'text-[#f3ead3]/45'}`}>
-                                  {val.toFixed(2)}
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0}
-                                max={1.25}
-                                step={0.01}
-                                value={val}
-                                onChange={(e) => setDirectMorphKeys(item.keys, Number(e.target.value))}
-                                className="w-full accent-[#f2b84b]"
-                              />
-                            </label>
-                          );
-                        })
+
+                    <div className="rounded-xl bg-[#0e1d18] p-2.5 border border-[#2d584b]">
+                      <label className="block">
+                        <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
+                          <span>Mouth Open Strength</span>
+                          <span className="tabular-nums text-[#f2b84b]">{Math.round(mouthIntensity * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.15}
+                          max={1.4}
+                          step={0.05}
+                          value={mouthIntensity}
+                          onChange={(e) => {
+                            const next = Number(e.target.value);
+                            setMouthIntensity(next);
+                            saveCharacterMouthIntensity(next, actor?.id, actor?.label);
+                          }}
+                          className="w-full accent-[#f2b84b]"
+                        />
+                      </label>
+                    </div>
+
+                    {(
+                      [
+                        ['lips', 'Lips and jaw'],
+                        ['teeth', 'Teeth'],
+                        ['tongue', 'Tongue'],
+                      ] as const
+                    )
+                      .filter(([id]) => visemePartTab === 'all' || visemePartTab === id)
+                      .map(([, groupName]) => (
+                        <div key={groupName} className="flex flex-col gap-2">
+                          <h4 className="text-xs font-black uppercase tracking-wider text-[#f2b84b]">{groupName}</h4>
+                          {MOUTH_SHAPE_KEYS.filter((k) => k.group === groupName).map((k) => (
+                            <Slider
+                              key={k.key}
+                              label={k.label}
+                              hint={k.hint}
+                              min={k.min}
+                              max={k.max}
+                              lo={k.lo}
+                              hi={k.hi}
+                              value={(selShape[k.key] as number | undefined) ?? 0}
+                              onChange={(v) => setLibShape(k.key, v)}
+                            />
+                          ))}
+                        </div>
+                      ))}
+                  </>
+                )}
+
+                {/* Collapsible Rig & Bone Alignment (only shown for non-procedural external GLBs so UI stays uncluttered) */}
+                {showExternalFacialRigPanel && !rigReport?.proceduralFaceRigActive && (
+                  <details className="rounded-xl bg-[#0e1d18] p-2.5 border border-[#2d584b]">
+                    <summary className="cursor-pointer flex items-center justify-between text-xs font-black text-[#f2b84b]">
+                      <span>Advanced Bone &amp; Mesh-Jaw Rig</span>
+                      <span className="text-[10px] font-bold text-[#4fb59a]">
+                        {rigReport?.meshJawActive
+                          ? `Mesh-Jaw (${rigReport.meshJawVertexCount}v)`
+                          : rigReport?.jawBoneName
+                          ? rigReport.jawBoneName
+                          : 'Configure'}
+                      </span>
+                    </summary>
+                    <div className="mt-2.5 space-y-2 border-t border-[#2d584b] pt-2">
+                      {!hasExternalMorphs && (
+                        <div className="flex flex-col gap-1.5 rounded-lg bg-[#16302a]/70 p-2 border border-[#2d584b]/70">
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                            <span className="text-[#f3ead3]/90">Mesh-Jaw Mode</span>
+                            <div className="flex items-center gap-1">
+                              {(['auto', 'on', 'off'] as const).map((m) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => updateAssetFacialRig({ meshJawRig: { mode: m } })}
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-black uppercase ${
+                                    effectiveMeshJaw.mode === m
+                                      ? 'bg-[#f2b84b] text-[#0e1d18]'
+                                      : 'bg-[#0e1d18] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                                  }`}
+                                >
+                                  {m}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          {(rigReport?.meshJawActive || effectiveMeshJaw.mode === 'on') && (
+                            <>
+                              <label className="block">
+                                <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
+                                  <span>Mouth Split Height</span>
+                                  <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.splitY * 100)}%</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0.12}
+                                  max={0.82}
+                                  step={0.02}
+                                  value={effectiveMeshJaw.splitY}
+                                  onChange={(e) => updateAssetFacialRig({ meshJawRig: { splitY: Number(e.target.value) } })}
+                                  className="w-full accent-[#f2b84b]"
+                                />
+                              </label>
+                              <label className="block">
+                                <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
+                                  <span>Jaw Hinge Depth</span>
+                                  <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.pivotZ * 100)}%</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0.05}
+                                  max={0.88}
+                                  step={0.02}
+                                  value={effectiveMeshJaw.pivotZ}
+                                  onChange={(e) => updateAssetFacialRig({ meshJawRig: { pivotZ: Number(e.target.value) } })}
+                                  className="w-full accent-[#f2b84b]"
+                                />
+                              </label>
+                              <label className="block">
+                                <div className="flex justify-between text-[10px] font-bold text-[#f3ead3]/85">
+                                  <span>Jaw Hinge Height</span>
+                                  <span className="tabular-nums text-[#f2b84b]">{Math.round(effectiveMeshJaw.pivotY * 100)}%</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0.08}
+                                  max={0.8}
+                                  step={0.02}
+                                  value={effectiveMeshJaw.pivotY}
+                                  onChange={(e) => updateAssetFacialRig({ meshJawRig: { pivotY: Number(e.target.value) } })}
+                                  className="w-full accent-[#f2b84b]"
+                                />
+                              </label>
+                            </>
+                          )}
+                        </div>
                       )}
+                      {(
+                        [
+                          ['jaw', 'Jaw / Mouth'],
+                          ['leftEye', 'Left Eye'],
+                          ['rightEye', 'Right Eye'],
+                        ] as const
+                      ).map(([role, label]) => (
+                        <label key={role} className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                          <span className="shrink-0 text-[#f3ead3]/85 w-20">{label}</span>
+                          <select
+                            value={voiceRigSettings.boneMap[role] ?? ''}
+                            onChange={(e) => updateAssetFacialRig({ boneRole: { role, boneName: e.target.value } })}
+                            className="min-w-0 flex-1 rounded-lg bg-[#16302a] border border-[#2d584b] px-2 py-1 text-[11px] font-semibold text-[#f3ead3]"
+                          >
+                            <option value="">Auto / None</option>
+                            {availableBoneNames.map((bn) => (
+                              <option key={bn} value={bn}>
+                                {bn}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                        <span className="text-[#f3ead3]/85">Jaw hinge axis</span>
+                        <div className="flex items-center gap-1">
+                          {(['auto', 'x', 'y', 'z'] as const).map((ax) => (
+                            <button
+                              key={ax}
+                              type="button"
+                              onClick={() => updateAssetFacialRig({ jawHingeAxis: ax })}
+                              className={`rounded px-2 py-0.5 text-[10px] font-black uppercase ${
+                                jawHingeAxis === ax
+                                  ? 'bg-[#f2b84b] text-[#0e1d18]'
+                                  : 'bg-[#16302a] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                              }`}
+                            >
+                              {ax}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <label className="flex items-center justify-between gap-2 text-[11px] font-bold cursor-pointer">
+                        <span className="text-[#f3ead3]/85">Flip jaw direction</span>
+                        <input
+                          type="checkbox"
+                          checked={effectiveJawFlipped}
+                          onChange={() => updateAssetFacialRig({ toggleFlipJaw: true })}
+                          className="accent-[#f2b84b]"
+                        />
+                      </label>
+                    </div>
+                  </details>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Sticky Expression Editor Header & Save-as-Default Controls */}
+              <div className="p-3 border-b border-[#2d584b] shrink-0 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-[#f2b84b]">
+                      Editing Expression
+                    </div>
+                    <h3 className="text-sm font-black tracking-tight truncate">
+                      {activeMoodPreset?.label}
+                      {activeMoodEdited && (
+                        <span className="ml-2 text-[10px] font-bold text-[#4fb59a]">
+                          · {activeMoodPreset?.custom ? 'Custom' : `Saved`}
+                        </span>
+                      )}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addKey}
+                    className={btn}
+                    title={`Key "${activeMoodPreset?.label}" at ${fmt(time)} on the timeline`}
+                  >
+                    <BookmarkPlus className="size-3.5 text-[#f2b84b]" aria-hidden="true" />
+                    Key
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={saveCurrentMoodAsDefault}
+                    className={`${btn} flex-1 justify-center !bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]`}
+                    title={`Save your mouth, teeth, eyelid & head tweaks as the default "${activeMoodPreset?.label}" for ${actorShortName}`}
+                  >
+                    Save &ldquo;{activeMoodPreset?.label}&rdquo;
+                  </button>
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={resetActiveMoodPreset}
+                    title="Restore factory default for this expression"
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={() => {
+                      setMoodNameDraft(`${activeMoodPreset?.label ?? 'Pose'} Custom`);
+                      setMoodNameOpen((v) => !v);
+                    }}
+                    title="Create a brand-new saved expression preset"
+                  >
+                    + New
+                  </button>
+                  {activeMoodPreset?.custom && (
+                    <button type="button" className={btn} onClick={deleteCustomMood} title="Delete this custom expression">
+                      Delete
+                    </button>
+                  )}
+                </div>
+
+                {moodNameOpen && (
+                  <div className="flex flex-col gap-1.5 rounded-xl bg-[#0e1d18] p-2 border border-[#f2b84b]/60">
+                    <label className="text-[11px] font-bold text-[#f2b84b]">Name this expression</label>
+                    <input
+                      value={moodNameDraft}
+                      onChange={(e) => setMoodNameDraft(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && commitSaveAsNewMood()}
+                      placeholder="e.g. Grumpy Nigel"
+                      autoFocus
+                      className="rounded-lg bg-[#16302a] px-2 py-1 text-xs font-bold text-[#f3ead3] border border-[#2d584b]"
+                    />
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={commitSaveAsNewMood}
+                        className="flex-1 rounded-lg bg-[#f2b84b] px-2 py-1 text-xs font-black text-[#0e1d18]"
+                      >
+                        Create
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMoodNameOpen(false)}
+                        className="rounded-lg bg-[#16302a] px-2 py-1 text-xs font-bold text-[#f3ead3]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {moodMsg && (
+                  <p role="status" className="text-xs font-bold text-[#4fb59a]">
+                    {moodMsg}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b]">
+                  <button
+                    type="button"
+                    onClick={() => setExprEditorMode('easy')}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-black transition-colors ${
+                      exprEditorMode === 'easy'
+                        ? 'bg-[#f2b84b] text-[#0e1d18]'
+                        : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                    }`}
+                  >
+                    Easy Sliders
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExprEditorMode('faceChart')}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-black transition-colors ${
+                      exprEditorMode === 'faceChart'
+                        ? 'bg-[#f2b84b] text-[#0e1d18]'
+                        : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                    }`}
+                  >
+                    2D Face Chart
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable Expression Controls */}
+              <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                {exprEditorMode === 'faceChart' ? (
+                  <>
+                    <FaceExpressionChart
+                      face={face}
+                      activePresetId={mood}
+                      presets={moodPresets}
+                      autoBlink={autoBlink}
+                      playheadLabel={fmt(time)}
+                      hidePresetSelector
+                      hideKeyButton
+                      onSelectPreset={applyMood}
+                      onChangeFace={(next) => setFace(next)}
+                      onToggleAutoBlink={setAutoBlink}
+                      onTriggerBlink={() => {
+                        manualBlinkStartRef.current = performance.now();
+                      }}
+                      onKeyExpression={addKey}
+                    />
+                    <div className="space-y-2 border-t border-[#2d584b] pt-2">
+                      <h4 className="text-xs font-black uppercase tracking-wider text-[#f2b84b]">Head Movement</h4>
+                      {HEAD_SLIDERS.map((s) => (
+                        <Slider
+                          key={s.key}
+                          label={s.label}
+                          min={s.min}
+                          max={s.max}
+                          lo={s.lo}
+                          hi={s.hi}
+                          value={head[s.key]}
+                          onChange={(v) => setHead((h) => ({ ...h, [s.key]: v }))}
+                        />
+                      ))}
                     </div>
                   </>
-                );
-              })()}
-            </div>
-          ) : (
-            (['Lips and jaw', 'Teeth', 'Tongue'] as const).map((g) => (
-              <div key={g} className="flex flex-col gap-2">
-                <h4 className="mt-1 text-xs font-black uppercase tracking-wider text-[#f2b84b]">{g}</h4>
-                {MOUTH_SHAPE_KEYS.filter((k) => k.group === g).map((k) => (
-                  <Slider
-                    key={k.key}
-                    label={k.label}
-                    hint={k.hint}
-                    min={k.min}
-                    max={k.max}
-                    lo={k.lo}
-                    hi={k.hi}
-                    value={(selShape[k.key] as number | undefined) ?? 0}
-                    onChange={(v) => setLibShape(k.key, v)}
-                  />
-                ))}
-              </div>
-            ))
-          )}
+                ) : (
+                  <>
+                    {/* Contextual Group Filter Tabs */}
+                    <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b]">
+                      {(
+                        [
+                          ['all', 'All'],
+                          ['mouth', 'Mouth'],
+                          ['eyes', 'Eyes'],
+                          ['head', 'Head'],
+                        ] as const
+                      ).map(([gid, label]) => (
+                        <button
+                          key={gid}
+                          type="button"
+                          onClick={() => setExprGroupTab(gid)}
+                          className={`rounded-lg py-1 text-[11px] font-black transition-colors ${
+                            exprGroupTab === gid
+                              ? 'bg-[#f2b84b] text-[#0e1d18]'
+                              : 'text-[#f3ead3]/75 hover:text-[#f3ead3]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
 
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <h3 className="text-sm font-black tracking-tight">Expression Preset</h3>
-            <button
-              type="button"
-              onClick={() => setRightPanelTab('faceChart')}
-              className="text-[11px] font-bold text-[#f2b84b] hover:underline"
-            >
-              Open Face Chart →
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {MOOD_PRESETS.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                aria-pressed={mood === m.id}
-                onClick={() => applyMood(m.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                  mood === m.id ? 'bg-[#f2b84b] text-[#0e1d18]' : 'bg-[#0e1d18] hover:ring-2 hover:ring-[#f2b84b]'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-          <button type="button" className={btn} onClick={addKey}>
-            <Plus className="size-3.5" aria-hidden="true" />
-            Key expression here
-          </button>
-            </>
-          )}
+                    {(exprGroupTab === 'all' || exprGroupTab === 'mouth') && (
+                      <div className="flex flex-col gap-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-black uppercase tracking-wider text-[#f2b84b]">
+                            Mouth &amp; Teeth
+                          </h4>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFace((cur) => ({
+                                  ...normalizeFaceParams(cur),
+                                  attachMouth: true,
+                                  mouthClose: 1,
+                                  upperLipLift: 0,
+                                  lowerLipDrop: 0,
+                                  upperTeethSlide: Math.min(cur.upperTeethSlide ?? 0, -0.35),
+                                }))
+                              }
+                              className="rounded-lg bg-[#22473e] border border-[#4fb59a]/60 px-2 py-0.5 text-[10px] font-black text-[#9be4cb] hover:border-[#f2b84b]"
+                              title="Close mouth & slide upper teeth up behind lips"
+                            >
+                              Seal Mouth
+                            </button>
+                            <label
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-[#f3ead3]/80 cursor-pointer"
+                              title="When checked, mouth corners, lip seal and teeth follow this expression"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={mouthAttachedToExpr}
+                                onChange={(e) => {
+                                  const on = e.target.checked;
+                                  setFace((cur) => ({ ...normalizeFaceParams(cur), attachMouth: on }));
+                                }}
+                                className="accent-[#f2b84b]"
+                              />
+                              Pose mouth
+                            </label>
+                          </div>
+                        </div>
+
+                        {FACE_SLIDERS.filter((s) => s.group === 'Mouth' || s.group === 'Cheeks & Nose').map((s) => (
+                          <Slider
+                            key={s.key}
+                            label={s.label}
+                            min={s.min}
+                            max={s.max}
+                            lo={s.lo}
+                            hi={s.hi}
+                            value={(nfLive[s.key] as number | undefined) ?? 0}
+                            onChange={(v) =>
+                              setFace((cur) => ({
+                                ...normalizeFaceParams(cur),
+                                attachMouth: true,
+                                [s.key]: v,
+                              }))
+                            }
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {(exprGroupTab === 'all' || exprGroupTab === 'eyes') && (
+                      <div className="flex flex-col gap-2.5 border-t border-[#2d584b]/60 pt-2.5 first:border-t-0 first:pt-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-black uppercase tracking-wider text-[#f2b84b]">
+                            Eyes &amp; Brows
+                          </h4>
+                          <div className="flex items-center gap-1">
+                            {(
+                              [
+                                ['Normal', 1.0, 1.0],
+                                ['Wide', 1.35, 1.15],
+                                ['Sleepy', 0.55, 0.85],
+                                ['Shut', 0, 0.15],
+                              ] as const
+                            ).map(([lbl, up, lo]) => (
+                              <button
+                                key={lbl}
+                                type="button"
+                                onClick={() =>
+                                  setFace((cur) => ({
+                                    ...normalizeFaceParams(cur),
+                                    eyeOpen: (up + lo) * 0.5,
+                                    upperLidOpen: up,
+                                    lowerLidOpen: lo,
+                                  }))
+                                }
+                                className="rounded bg-[#0e1d18] border border-[#2d584b] px-1.5 py-0.5 text-[10px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {FACE_SLIDERS.filter((s) => s.group === 'Eyes' || s.group === 'Brows').map((s) => (
+                          <Slider
+                            key={s.key}
+                            label={s.label}
+                            min={s.min}
+                            max={s.max}
+                            lo={s.lo}
+                            hi={s.hi}
+                            value={(nfLive[s.key] as number | undefined) ?? 0}
+                            onChange={(v) =>
+                              setFace((cur) => {
+                                const next = { ...normalizeFaceParams(cur), [s.key]: v };
+                                if (s.key === 'upperLidOpen' || s.key === 'lowerLidOpen') {
+                                  next.eyeOpen = (next.upperLidOpen + next.lowerLidOpen) * 0.5;
+                                }
+                                return next;
+                              })
+                            }
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {(exprGroupTab === 'all' || exprGroupTab === 'head') && (
+                      <div className="flex flex-col gap-2.5 border-t border-[#2d584b]/60 pt-2.5 first:border-t-0 first:pt-0">
+                        <h4 className="text-xs font-black uppercase tracking-wider text-[#f2b84b]">
+                          Head Movement
+                        </h4>
+                        {HEAD_SLIDERS.map((s) => (
+                          <Slider
+                            key={s.key}
+                            label={s.label}
+                            min={s.min}
+                            max={s.max}
+                            lo={s.lo}
+                            hi={s.hi}
+                            value={head[s.key]}
+                            onChange={(v) => setHead((h) => ({ ...h, [s.key]: v }))}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             </>
           )}
         </aside>
       </div>
 
-      {/* Bottom Dialogue & Lip-Sync Timeline with Floating Phoneme Toolbox Popup */}
+      {/* Collapsible Bottom Voice & Lip-Sync Timeline */}
+      {!timelineExpanded ? (
+        <section
+          className="relative shrink-0 rounded-2xl bg-[#16302a] px-3 py-2 border border-[#2d584b]"
+          aria-label="Dialogue timeline"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#f3ead3] min-w-0">
+              <Mic className="size-3.5 shrink-0 text-[#f2b84b]" aria-hidden="true" />
+              <span className="font-black text-[#f2b84b] whitespace-nowrap">Voice &amp; Lip-Sync Timeline</span>
+              <span className="truncate text-[#f3ead3]/70">
+                {audioUrl
+                  ? `${audioName || 'Audio'} · ${fmt(duration)} · ${words.length} word${words.length === 1 ? '' : 's'} · ${keys.length} key${keys.length === 1 ? '' : 's'}`
+                  : 'Record or load audio above to animate speech and expression keys.'}
+              </span>
+            </div>
+            <button type="button" onClick={() => setTimelineExpanded(true)} className={btn}>
+              <ChevronUp className="size-3.5" aria-hidden="true" />
+              Expand Timeline
+            </button>
+          </div>
+        </section>
+      ) : (
       <section className="relative shrink-0 rounded-2xl bg-[#16302a] p-2.5 border border-[#2d584b]" aria-label="Dialogue timeline">
         {/* Floating Popup Phoneme Toolbox */}
         {toolboxOpen && (
@@ -3223,6 +3770,15 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             </button>
             <button type="button" className={btn} aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(900, z * 1.4))}>
               <ZoomIn className="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={btn}
+              onClick={() => setTimelineExpanded(false)}
+              title="Collapse timeline to give more room to the 3D stage"
+            >
+              <ChevronDown className="size-3.5" aria-hidden="true" />
+              Hide
             </button>
           </div>
         </div>
@@ -3465,6 +4021,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
           </div>
         </div>
       </section>
+      )}
     </div>
   );
 };

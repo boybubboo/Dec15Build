@@ -9,8 +9,16 @@ import {
 import {
   EXPRESSION_LANDMARK_IDS,
   PROC_MORPH_NAMES,
+  deriveLandmarksFromCoreAnchors,
+  ensureExpressionLandmarks,
 } from './proceduralExpressionMorphs';
-import { DEFAULT_FACE, MOOD_PRESETS } from '../animation/voiceDirector';
+import {
+  DEFAULT_FACE,
+  MOOD_PRESETS,
+  isMoodPresetCustomized,
+  loadSavedMoodPresets,
+  saveMoodPresetsForCharacter,
+} from '../animation/voiceDirector';
 import type { SpeechVisemeFrame } from '../../utils/audio/gibberishSpeech';
 
 /**
@@ -354,7 +362,7 @@ test('ProceduralFaceRigController injects Upper_Jaw & Lower_Jaw bones, normalize
   assert.equal(head.getObjectByName('Lower_Jaw'), undefined);
 });
 
-test('ProceduralFaceRigController bakes 14 curve-coupled morphs, supports presets, eye states & attachMouth toggle', () => {
+test('ProceduralFaceRigController bakes all curve-coupled morphs, supports presets, eye states & attachMouth toggle', () => {
   const { root, skinnedMesh, torsoVertIndices } = buildSyntheticTripoCharacter();
   const settings = createDefaultProceduralFaceRigSettings();
   settings.enabled = true;
@@ -548,7 +556,23 @@ test('ProceduralFaceRigController applies & reads back rotationDeg for eyes, tee
   const getWireMesh = (g: THREE.Object3D) =>
     g.children.find((c) => ((c as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined)?.wireframe);
   assert.equal(getWireMesh(eyeGizmoL)?.visible, false, 'Wireframe globe should be hidden by default');
-  ctrl.applySettings({ ...noDomeSettings, showWireframe: true });
+  assert.equal(ctrl.getGizmoObject('eyeR')?.visible, true, 'All pins should be visible when isolateSelectedGuide is false');
+  assert.ok(ctrl.getPickableGizmoMeshes().length > 10, 'All pins should be pickable when isolateSelectedGuide is false');
+
+  // Verify isolateSelectedGuide shows ONLY the selected pin/part and hides all other dots
+  ctrl.applySettings({ ...noDomeSettings, isolateSelectedGuide: true });
+  ctrl.setGuidesVisible(true, 'upperTeeth');
+  assert.equal(ctrl.getGizmoObject('upperTeeth')?.visible, true, 'Selected part gizmo should stay visible');
+  assert.equal(ctrl.getGizmoObject('eyeL')?.visible, false, 'Non-selected Eye_L dot should be hidden');
+  assert.equal(ctrl.getGizmoObject('browMidL')?.visible, false, 'Non-selected brow pin should be hidden');
+  assert.equal(ctrl.getPickableGizmoMeshes().length, 1, 'Only the selected gizmo should remain pickable');
+
+  // Switching selection moves visibility to the newly selected pin
+  ctrl.setGuidesVisible(true, 'browMidL');
+  assert.equal(ctrl.getGizmoObject('browMidL')?.visible, true);
+  assert.equal(ctrl.getGizmoObject('upperTeeth')?.visible, false);
+
+  ctrl.applySettings({ ...noDomeSettings, showWireframe: true, isolateSelectedGuide: false });
   ctrl.setGuidesVisible(true, 'eyeL');
   const eyeGizmoLWithWire = ctrl.getGizmoObject('eyeL')!;
   assert.equal(
@@ -615,3 +639,626 @@ test('ProceduralFaceRigController supports flat buck teeth ends and iris/pupil s
 
   ctrl.dispose();
 });
+
+test('ProceduralFaceRigController controls upper and lower eyelids strictly independently (animation, rest pose, and visibility)', () => {
+  const { root } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const upperL = () => root.getObjectByName('Eye_L_UpperLid')!;
+  const lowerL = () => root.getObjectByName('Eye_L_LowerLid')!;
+  const sphereL = () => root.getObjectByName('Eye_L_Sphere')!;
+
+  // 1. Settle at neutral (both 1.0)
+  for (let i = 0; i < 60; i++) {
+    ctrl.update(1 / 60, null, { ...DEFAULT_FACE, upperLidOpen: 1.0, lowerLidOpen: 1.0 });
+  }
+  const baseUpper = upperL().rotation.x;
+  const baseLower = lowerL().rotation.x;
+
+  // 2. Move ONLY upperLidOpen to 0.25 -> upper lid drops significantly, lower lid remains invariant
+  for (let i = 0; i < 60; i++) {
+    ctrl.update(1 / 60, null, { ...DEFAULT_FACE, upperLidOpen: 0.25, lowerLidOpen: 1.0 });
+  }
+  assert.ok(
+    upperL().rotation.x > baseUpper + 0.5,
+    `Upper lid should close toward midline independently (was ${baseUpper}, now ${upperL().rotation.x})`
+  );
+  assert.ok(
+    Math.abs(lowerL().rotation.x - baseLower) < 1e-3,
+    `Lower lid must stay invariant when only upperLidOpen changes (base ${baseLower}, now ${lowerL().rotation.x})`
+  );
+
+  // 3. Reset upper back to 1.0 and raise ONLY lowerLidOpen -> 0.15 (closed/raised) -> lower lid raises, upper stays at normal
+  for (let i = 0; i < 60; i++) {
+    ctrl.update(1 / 60, null, { ...DEFAULT_FACE, upperLidOpen: 1.0, lowerLidOpen: 0.15 });
+  }
+  assert.ok(
+    Math.abs(upperL().rotation.x - baseUpper) < 1e-3,
+    `Upper lid must return/stay at base when only lowerLidOpen changes (base ${baseUpper}, now ${upperL().rotation.x})`
+  );
+  assert.ok(
+    lowerL().rotation.x < baseLower - 0.5,
+    `Lower lid should raise independently when lowerLidOpen decreases (base ${baseLower}, now ${lowerL().rotation.x})`
+  );
+
+  // 4. Persistent rest calibration & individual visibility toggles
+  ctrl.applySettings({
+    ...settings,
+    upperLidRest: 1.4,
+    lowerLidRest: 0.4,
+    showUpperLid: true,
+    showLowerLid: false,
+  });
+  assert.equal(upperL().visible, true, 'Upper lid should remain visible when showLowerLid is false');
+  assert.equal(lowerL().visible, false, 'Lower lid should hide when showLowerLid is false');
+  assert.equal(sphereL().visible, true, 'Eyeball should remain visible');
+  assert.ok(upperL().rotation.x < -1.1, `upperLidRest=1.4 should widen upper lid (got ${upperL().rotation.x})`);
+  assert.ok(lowerL().rotation.x < 0.35, `lowerLidRest=0.4 should raise lower lid rest angle (got ${lowerL().rotation.x})`);
+
+  // Flip visibility: hide upper lid, show lower lid
+  ctrl.applySettings({
+    ...settings,
+    showUpperLid: false,
+    showLowerLid: true,
+  });
+  assert.equal(upperL().visible, false, 'Upper lid should hide when showUpperLid is false');
+  assert.equal(lowerL().visible, true, 'Lower lid should show when showLowerLid is true');
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController spawns skin-toned eye socket backing fill and seals long muzzles via side-lip pins + M/B/P closure', () => {
+  const { root, head, skinnedMesh, upperLipVertIndices, lowerJawVertIndices } =
+    buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.eyelidColor = '#D4A484';
+  settings.showEyeSocketFill = true;
+  settings.eyeSocketSize = 1.45;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+  settings.landmarks = deriveLandmarksFromCoreAnchors(settings);
+  settings.landmarks.upperLipMid.position = [0, 0.108, 0.155];
+  settings.landmarks.lowerLipMid.position = [0, 0.026, 0.145];
+  settings.landmarks.upperLipSideL!.position = [0.045, 0.102, 0.145];
+  settings.landmarks.upperLipSideR!.position = [-0.045, 0.102, 0.145];
+  settings.landmarks.lowerLipSideL!.position = [0.045, 0.032, 0.138];
+  settings.landmarks.lowerLipSideR!.position = [-0.045, 0.032, 0.138];
+
+  // Legacy-compatibility: strip side-lip pins and verify ensureExpressionLandmarks fills them along the lip contour
+  const partialLandmarks = { ...settings.landmarks! };
+  delete partialLandmarks.upperLipSideL;
+  delete partialLandmarks.upperLipSideR;
+  delete partialLandmarks.lowerLipSideL;
+  delete partialLandmarks.lowerLipSideR;
+  const restored = ensureExpressionLandmarks({ ...settings, landmarks: partialLandmarks });
+  assert.ok(restored.upperLipSideL && restored.upperLipSideR, 'Missing upperLipSide pins should auto-populate');
+  assert.ok(restored.lowerLipSideL && restored.lowerLipSideR, 'Missing lowerLipSide pins should auto-populate');
+  assert.ok(restored.upperLipSideL!.position[0] > 0.01 && restored.upperLipSideR!.position[0] < -0.01);
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  // 1. Eye socket backing fill exists behind eyeballs, uses main skin/eyelidColor, and obeys toggle + size
+  const socketFillL = root.getObjectByName('Eye_L_SocketFill') as THREE.Mesh;
+  const socketFillR = root.getObjectByName('Eye_R_SocketFill') as THREE.Mesh;
+  assert.ok(socketFillL && socketFillL.isMesh, 'Eye_L_SocketFill mesh should spawn');
+  assert.ok(socketFillR && socketFillR.isMesh, 'Eye_R_SocketFill mesh should spawn');
+  assert.equal(socketFillL.visible, true);
+  assert.ok(Math.abs(socketFillL.scale.x - 1.45) < 1e-4, 'Socket fill X scale should track eyeSocketSize');
+  assert.ok(socketFillL.position.z < 0, 'Socket fill should sit behind eyeball equator');
+  const fillMat = socketFillL.material as THREE.MeshStandardMaterial;
+  assert.equal(fillMat.side, THREE.DoubleSide);
+  assert.equal(`#${fillMat.color.getHexString().toUpperCase()}`, '#D4A484');
+
+  // Verify disabling showEyeSocketFill hides the socket fill meshes
+  ctrl.applySettings({ ...settings, showEyeSocketFill: false });
+  assert.equal((root.getObjectByName('Eye_L_SocketFill') as THREE.Mesh).visible, false);
+  ctrl.applySettings(settings);
+
+  // 2. Verify proc_mouthClose morph pulls upper lip down and lower lip up along the seam
+  const dict = skinnedMesh.morphTargetDictionary ?? {};
+  const closeIdx = dict.proc_mouthClose;
+  assert.notEqual(closeIdx, undefined, 'proc_mouthClose morph must be baked');
+  const closeAttr = skinnedMesh.geometry.morphAttributes.position![closeIdx] as THREE.BufferAttribute;
+  let upperCloseDeltaY = 0;
+  for (const vi of upperLipVertIndices) upperCloseDeltaY += closeAttr.getY(vi);
+  let lowerCloseDeltaY = 0;
+  for (const vi of lowerJawVertIndices) lowerCloseDeltaY += closeAttr.getY(vi);
+  assert.ok(
+    upperCloseDeltaY / upperLipVertIndices.length < -0.005,
+    `proc_mouthClose should pull upper lip vertices downward (got ${upperCloseDeltaY / upperLipVertIndices.length})`
+  );
+  assert.ok(
+    lowerCloseDeltaY / lowerJawVertIndices.length > 0.005,
+    `proc_mouthClose should pull lower lip vertices upward (got ${lowerCloseDeltaY / lowerJawVertIndices.length})`
+  );
+
+  // 3. Verify M/B/P viseme closes Lower_Jaw upward (negative X) and drives proc_mouthClose near 1.0
+  const lowerBone = head.getObjectByName('Lower_Jaw') as THREE.Bone;
+  const mbpViseme: SpeechVisemeFrame = {
+    openAh: 0,
+    roundOo: 0,
+    wideEe: 0,
+    close: 1,
+    teeth: 0,
+    smile: 0,
+    snarl: 0,
+    energy: 0.5,
+    headBob: 0,
+    headTilt: 0,
+    isSpeaking: true,
+    mood: 'whimsical',
+  };
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, mbpViseme, DEFAULT_FACE);
+  }
+  const inf = skinnedMesh.morphTargetInfluences!;
+  assert.ok(inf[closeIdx] > 0.85, `M/B/P viseme should drive proc_mouthClose (got ${inf[closeIdx]})`);
+  assert.ok(
+    lowerBone.rotation.x < -0.08,
+    `M/B/P closure should rotate Lower_Jaw upward past rest (got ${lowerBone.rotation.x})`
+  );
+
+  // 4. Verify persistent restMouthClose seals mouth at neutral idle and yields cleanly when AA opens
+  ctrl.applySettings({ ...settings, restMouthClose: 1.0, jawCloseMaxDeg: 16 });
+  const lowerBone2 = head.getObjectByName('Lower_Jaw') as THREE.Bone;
+  const inf2 = skinnedMesh.morphTargetInfluences!;
+  const closeIdx2 = skinnedMesh.morphTargetDictionary!.proc_mouthClose;
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+  assert.ok(inf2[closeIdx2] > 0.85, `restMouthClose=1 should seal lips in neutral rest (got ${inf2[closeIdx2]})`);
+  assert.ok(lowerBone2.rotation.x < -0.1, `restMouthClose=1 should elevate Lower_Jaw at rest (got ${lowerBone2.rotation.x})`);
+
+  const aaViseme: SpeechVisemeFrame = {
+    ...mbpViseme,
+    openAh: 0.9,
+    close: 0,
+    energy: 0.85,
+  };
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, aaViseme, DEFAULT_FACE);
+  }
+  assert.ok(inf2[closeIdx2] < 0.1, `proc_mouthClose must yield on wide AA vowel (got ${inf2[closeIdx2]})`);
+  assert.ok(lowerBone2.rotation.x > 0.15, `Lower_Jaw must open on AA vowel even with restMouthClose=1 (got ${lowerBone2.rotation.x})`);
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController isolates mid-side lip sealing (proc_mouthCloseSides), inward tuck, and meet-line balance without snap reset', () => {
+  const { root, skinnedMesh, upperLipVertIndices, lowerJawVertIndices } =
+    buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+  settings.landmarks = deriveLandmarksFromCoreAnchors(settings);
+  settings.landmarks.upperLipMid.position = [0, 0.108, 0.155];
+  settings.landmarks.lowerLipMid.position = [0, 0.026, 0.145];
+  settings.landmarks.upperLipSideL!.position = [0.048, 0.104, 0.145];
+  settings.landmarks.upperLipSideR!.position = [-0.048, 0.104, 0.145];
+  settings.landmarks.lowerLipSideL!.position = [0.048, 0.03, 0.138];
+  settings.landmarks.lowerLipSideR!.position = [-0.048, 0.03, 0.138];
+  settings.restMouthClose = 1.0;
+  settings.mouthCloseFront = 0.85;
+  settings.mouthCloseSides = 1.9;
+  settings.mouthCloseTuck = 0.8;
+  settings.mouthCloseReach = 1.75;
+  settings.mouthCloseBalance = 0.5;
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const dict = skinnedMesh.morphTargetDictionary ?? {};
+  const closeIdx = dict.proc_mouthClose;
+  const sidesIdx = dict.proc_mouthCloseSides;
+  const tuckIdx = dict.proc_mouthCloseTuck;
+  assert.notEqual(sidesIdx, undefined, 'proc_mouthCloseSides should be baked');
+  assert.notEqual(tuckIdx, undefined, 'proc_mouthCloseTuck should be baked');
+
+  // Verify proc_mouthCloseSides pulls side vertices strongly while keeping center X=0 quiet
+  const sidesAttr = skinnedMesh.geometry.morphAttributes.position![sidesIdx] as THREE.BufferAttribute;
+  const centerUpperIdx = upperLipVertIndices[2]; // i = 0 -> x = 0
+  const sideUpperLeftIdx = upperLipVertIndices[4]; // i = +2 -> x = +0.05
+  const centerLowerIdx = lowerJawVertIndices[2];
+  const sideLowerLeftIdx = lowerJawVertIndices[4];
+  assert.ok(
+    Math.abs(sidesAttr.getY(centerUpperIdx)) < 0.002,
+    `Front center upper lip should be isolated from proc_mouthCloseSides (got ${sidesAttr.getY(centerUpperIdx)})`
+  );
+  assert.ok(
+    sidesAttr.getY(sideUpperLeftIdx) < -0.015,
+    `Side upper lip should pull downward strongly under proc_mouthCloseSides (got ${sidesAttr.getY(sideUpperLeftIdx)})`
+  );
+  assert.ok(
+    sidesAttr.getY(sideLowerLeftIdx) > 0.025,
+    `Side lower lip should lift upward strongly under proc_mouthCloseSides (got ${sidesAttr.getY(sideLowerLeftIdx)})`
+  );
+
+  // Check mouthCloseBalance = +0.5 makes lower lip travel farther than upper lip
+  const closeAttr = skinnedMesh.geometry.morphAttributes.position![closeIdx] as THREE.BufferAttribute;
+  assert.ok(
+    Math.abs(closeAttr.getY(centerLowerIdx)) > Math.abs(closeAttr.getY(centerUpperIdx)),
+    'Positive mouthCloseBalance should favor lifting lower lip more than dropping upper lip'
+  );
+
+  // Check inward tuck pulls side X inward toward midline
+  const tuckAttr = skinnedMesh.geometry.morphAttributes.position![tuckIdx] as THREE.BufferAttribute;
+  assert.ok(tuckAttr.getX(sideUpperLeftIdx) < -0.001, 'Inward tuck should draw +X lip side inward');
+
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+  const inf = skinnedMesh.morphTargetInfluences!;
+  assert.ok(inf[closeIdx] > 0.75 && inf[closeIdx] < 0.95, `Front seal should match 0.85x (got ${inf[closeIdx]})`);
+  assert.ok(inf[sidesIdx] > 1.75, `Side seal should reflect 1.9x multiplier (got ${inf[sidesIdx]})`);
+  assert.ok(inf[tuckIdx] > 0.7, `Inward tuck should reflect 0.8x multiplier (got ${inf[tuckIdx]})`);
+
+  // Updating mouthCloseSides live while mouth is closed must NOT snap weights back to 0!
+  ctrl.applySettings({ ...settings, mouthCloseSides: 2.1, jawCloseLift: 1.0, jawCloseMaxDeg: 28 });
+  const infAfter = skinnedMesh.morphTargetInfluences!;
+  const sidesIdxAfter = skinnedMesh.morphTargetDictionary!.proc_mouthCloseSides;
+  assert.ok(
+    infAfter[sidesIdxAfter] > 1.7,
+    `Smooth closed pose must preserve across live slider re-apply (got ${infAfter[sidesIdxAfter]})`
+  );
+
+  const lowerJawBone = ctrl.getLowerJawBone()!;
+  const restJawY = settings.lowerJawPivot.position[1];
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+  assert.ok(
+    lowerJawBone.position.y > restJawY + 0.015,
+    `jawCloseLift=1.0 should physically lift Lower_Jaw bone upward (got ${lowerJawBone.position.y} vs rest ${restJawY})`
+  );
+  assert.ok(
+    lowerJawBone.rotation.x < -0.35,
+    `jawCloseMaxDeg=28 should swing Lower_Jaw strongly upward (got ${lowerJawBone.rotation.x})`
+  );
+
+  // Verify jawCloseLift yields cleanly back to rest height when opening mouth on AA vowel
+  const aaOpen: SpeechVisemeFrame = {
+    openAh: 0.95,
+    roundOo: 0,
+    wideEe: 0,
+    close: 0,
+    teeth: 0,
+    smile: 0,
+    snarl: 0,
+    energy: 0.9,
+    headBob: 0,
+    headTilt: 0,
+    isSpeaking: true,
+    mood: 'whimsical',
+  };
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, aaOpen, DEFAULT_FACE);
+  }
+  assert.ok(
+    Math.abs(lowerJawBone.position.y - restJawY) < 0.002,
+    `Lower_Jaw close lift must return to rest during open AA speech (got ${lowerJawBone.position.y} vs ${restJawY})`
+  );
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController isolates upper side-lip ridge and inner bevel from Lower_Jaw bleed and opposing morph inversion during full close', () => {
+  const { root, head, skinnedMesh } = buildSyntheticTripoCharacter();
+
+  // Add realistic curved-muzzle upper side-lip ridge + underside bevel + lower side-lip vertices
+  const origPos = skinnedMesh.geometry.attributes.position as THREE.BufferAttribute;
+  const origIdx = skinnedMesh.geometry.attributes.skinIndex as THREE.BufferAttribute;
+  const origWt = skinnedMesh.geometry.attributes.skinWeight as THREE.BufferAttribute;
+  const n = origPos.count;
+
+  const extraVerts: Array<[number, number, number]> = [
+    [0.048, 1.55 + 0.104, 0.145], // 0: upper side-lip outer ridge
+    [0.048, 1.55 + 0.088, 0.138], // 1: upper side-lip inner/underside bevel (above seam midY=0.067)
+    [0.048, 1.55 + 0.030, 0.138], // 2: lower side-lip rim
+  ];
+  const nextPos = new Float32Array((n + extraVerts.length) * 3);
+  nextPos.set(origPos.array as Float32Array, 0);
+  const nextIdx = new Uint16Array((n + extraVerts.length) * 4);
+  nextIdx.set(origIdx.array as Uint16Array, 0);
+  const nextWt = new Float32Array((n + extraVerts.length) * 4);
+  nextWt.set(origWt.array as Float32Array, 0);
+
+  for (let k = 0; k < extraVerts.length; k++) {
+    const vi = n + k;
+    nextPos[vi * 3] = extraVerts[k][0];
+    nextPos[vi * 3 + 1] = extraVerts[k][1];
+    nextPos[vi * 3 + 2] = extraVerts[k][2];
+    nextIdx[vi * 4] = 2; // Head bone
+    nextWt[vi * 4] = 1;
+  }
+
+  const nextGeo = new THREE.BufferGeometry();
+  nextGeo.setAttribute('position', new THREE.BufferAttribute(nextPos, 3));
+  nextGeo.setAttribute('skinIndex', new THREE.BufferAttribute(nextIdx, 4));
+  nextGeo.setAttribute('skinWeight', new THREE.BufferAttribute(nextWt, 4));
+  nextGeo.computeBoundingBox();
+  skinnedMesh.geometry.dispose();
+  skinnedMesh.geometry = nextGeo;
+  skinnedMesh.bind(skinnedMesh.skeleton);
+
+  const upperSideOuterIdx = n;
+  const upperSideInnerIdx = n + 1;
+  const lowerSideIdx = n + 2;
+
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+  settings.landmarks = deriveLandmarksFromCoreAnchors(settings);
+  settings.landmarks.upperLipMid.position = [0, 0.108, 0.155];
+  settings.landmarks.lowerLipMid.position = [0, 0.026, 0.145];
+  settings.landmarks.upperLipSideL!.position = [0.048, 0.104, 0.145];
+  settings.landmarks.upperLipSideR!.position = [-0.048, 0.104, 0.145];
+  settings.landmarks.lowerLipSideL!.position = [0.048, 0.030, 0.138];
+  settings.landmarks.lowerLipSideR!.position = [-0.048, 0.030, 0.138];
+  settings.restMouthClose = 1.0;
+  settings.jawCloseMaxDeg = 32;
+  settings.jawCloseLift = 1.0;
+  settings.mouthCloseSides = 1.8;
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const lowerBone = head.getObjectByName('Lower_Jaw') as THREE.Bone;
+  const lowerBoneIdx = skinnedMesh.skeleton.bones.indexOf(lowerBone);
+  const sIdx = skinnedMesh.geometry.attributes.skinIndex as THREE.BufferAttribute;
+  const sWt = skinnedMesh.geometry.attributes.skinWeight as THREE.BufferAttribute;
+  const getBoneWeight = (vi: number, boneIdx: number) => {
+    let total = 0;
+    if (sIdx.getX(vi) === boneIdx) total += sWt.getX(vi);
+    if (sIdx.getY(vi) === boneIdx) total += sWt.getY(vi);
+    if (sIdx.getZ(vi) === boneIdx) total += sWt.getZ(vi);
+    if (sIdx.getW(vi) === boneIdx) total += sWt.getW(vi);
+    return total;
+  };
+
+  assert.ok(
+    getBoneWeight(upperSideOuterIdx, lowerBoneIdx) < 0.02,
+    `Upper side-lip outer ridge must not receive Lower_Jaw bleed (got ${getBoneWeight(upperSideOuterIdx, lowerBoneIdx)})`
+  );
+  assert.ok(
+    getBoneWeight(upperSideInnerIdx, lowerBoneIdx) < 0.02,
+    `Upper side-lip inner bevel must not receive Lower_Jaw bleed (got ${getBoneWeight(upperSideInnerIdx, lowerBoneIdx)})`
+  );
+  assert.ok(
+    getBoneWeight(lowerSideIdx, lowerBoneIdx) > 0.35,
+    `Lower side-lip rim must receive strong Lower_Jaw weight (got ${getBoneWeight(lowerSideIdx, lowerBoneIdx)})`
+  );
+
+  // Morph deltas on both outer ridge & inner bevel must never point in opposite Y directions
+  const dict = skinnedMesh.morphTargetDictionary!;
+  const closeAttr = skinnedMesh.geometry.morphAttributes.position![dict.proc_mouthClose] as THREE.BufferAttribute;
+  const sidesAttr = skinnedMesh.geometry.morphAttributes.position![dict.proc_mouthCloseSides] as THREE.BufferAttribute;
+  assert.ok(closeAttr.getY(upperSideOuterIdx) <= 0, 'Upper outer close Y must not move upward');
+  assert.ok(closeAttr.getY(upperSideInnerIdx) <= 0, 'Upper inner close Y must not move upward');
+  assert.ok(sidesAttr.getY(upperSideOuterIdx) <= 0, 'Upper outer side close Y must not move upward');
+  assert.ok(sidesAttr.getY(upperSideInnerIdx) <= 0, 'Upper inner side close Y must not move upward');
+
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+
+  // Evaluate deformed positions in Three.js skeleton + morph space
+  skinnedMesh.updateMatrixWorld(true);
+  const inf = skinnedMesh.morphTargetInfluences!;
+  const posAttr = skinnedMesh.geometry.attributes.position as THREE.BufferAttribute;
+  const evalY = (vi: number) => {
+    const v = new THREE.Vector3(posAttr.getX(vi), posAttr.getY(vi), posAttr.getZ(vi));
+    for (const [mName, mIdx] of Object.entries(dict)) {
+      if (mName.startsWith('proc_') && mIdx !== undefined && inf[mIdx]) {
+        const ma = skinnedMesh.geometry.morphAttributes.position![mIdx] as THREE.BufferAttribute;
+        v.x += ma.getX(vi) * inf[mIdx];
+        v.y += ma.getY(vi) * inf[mIdx];
+        v.z += ma.getZ(vi) * inf[mIdx];
+      }
+    }
+    skinnedMesh.applyBoneTransform(vi, v);
+    return v.y;
+  };
+
+  const outerFinalY = evalY(upperSideOuterIdx);
+  const innerFinalY = evalY(upperSideInnerIdx);
+  assert.ok(
+    outerFinalY <= extraVerts[0][1] + 1e-4,
+    `Upper side-lip outer vertex must never spike upward during jaw close (got ${outerFinalY} vs rest ${extraVerts[0][1]})`
+  );
+  assert.ok(
+    innerFinalY <= extraVerts[1][1] + 1e-4,
+    `Upper side-lip inner vertex must never spike upward during jaw close (got ${innerFinalY} vs rest ${extraVerts[1][1]})`
+  );
+  assert.ok(
+    outerFinalY >= innerFinalY - 0.004,
+    `Upper side-lip outer edge should not invert far below inner bevel (outer=${outerFinalY}, inner=${innerFinalY})`
+  );
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController slides & tucks upper buck teeth upward/inward on mouth close and viseme/expression adjustments', () => {
+  const { root, head } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+  settings.upperTeethStyle = 'buck';
+  settings.upperTeeth = { position: [0, 0.095, 0.14], scale: [0.05, 0.035, 0.08] };
+  settings.upperTeethCloseSlide = 0.25;
+  settings.upperTeethCloseDepth = 0.15;
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const upperBone = head.getObjectByName('Upper_Jaw')!;
+  const upperTeethGroup = upperBone.getObjectByName('Procedural_Upper_Teeth')!;
+
+  // Settle at neutral open rest
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+  const restY = upperTeethGroup.position.y;
+  const restZ = upperTeethGroup.position.z;
+
+  // 1. Negative upperTeethSlide in face expression slides buck teeth UP (+Y) and negative upperTeethDepth tucks them IN (-Z)
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, {
+      ...DEFAULT_FACE,
+      mouthClose: 1,
+      upperTeethSlide: -0.6,
+      upperTeethDepth: -0.4,
+    });
+  }
+  assert.ok(
+    upperTeethGroup.position.y > restY + 0.01,
+    `Upper teeth should slide upward (+Y) when upperTeethSlide < 0 and mouth closes (rest=${restY}, closed=${upperTeethGroup.position.y})`
+  );
+  assert.ok(
+    upperTeethGroup.position.z < restZ - 0.004,
+    `Upper teeth should tuck inward (-Z) when upperTeethDepth < 0 (rest=${restZ}, closed=${upperTeethGroup.position.z})`
+  );
+
+  // 2. Return to neutral and test direct viseme upperTeeth & lowerTeeth sliders
+  const lowerBone = head.getObjectByName('Lower_Jaw')!;
+  const lowerTeethGroup = lowerBone.getObjectByName('Procedural_Lower_Teeth')!;
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+  const neutralLowerY = lowerTeethGroup.position.y;
+
+  const customTeethViseme: SpeechVisemeFrame = {
+    openAh: 0.4,
+    roundOo: 0,
+    wideEe: 0,
+    close: 0,
+    teeth: 0.8,
+    upperTeeth: -0.8,
+    lowerTeeth: -0.5,
+    smile: 0,
+    snarl: 0,
+    energy: 0.5,
+    headBob: 0,
+    headTilt: 0,
+    isSpeaking: true,
+    mood: 'whimsical',
+  };
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, customTeethViseme, DEFAULT_FACE);
+  }
+  assert.ok(upperTeethGroup.position.y > restY + 0.008, 'Viseme upperTeeth < 0 should lift top teeth upward');
+  assert.ok(lowerTeethGroup.position.y < neutralLowerY - 0.003, 'Viseme lowerTeeth < 0 should drop lower teeth downward');
+
+  // 3. Automatic tuck via settings.upperTeethCloseSlide alone when mouthClose = 1 (without face.upperTeethSlide override)
+  ctrl.applySettings({ ...settings, upperTeethCloseSlide: 0.65, upperTeethCloseDepth: 0.4 });
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, null, { ...DEFAULT_FACE, mouthClose: 1 });
+  }
+  assert.ok(
+    upperTeethGroup.position.y > restY + 0.008,
+    `Automatic upperTeethCloseSlide should tuck teeth upward when mouthClose=1 (rest=${restY}, closed=${upperTeethGroup.position.y})`
+  );
+
+  ctrl.dispose();
+});
+
+test('MOOD_PRESETS includes Mouth Closed and saves/restores per-character default expression tweaks', () => {
+  const closedPreset = MOOD_PRESETS.find((p) => p.id === 'closed');
+  assert.ok(closedPreset, 'MOOD_PRESETS must include "closed" (Mouth Closed)');
+  assert.equal(closedPreset.label, 'Mouth Closed');
+  assert.equal(closedPreset.face.mouthClose, 1);
+  assert.ok((closedPreset.face.upperTeethSlide ?? 0) < 0, 'Mouth Closed should tuck upper buck teeth slightly up');
+
+  const storeMap = new Map<string, string>();
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => storeMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storeMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storeMap.delete(k);
+    },
+  };
+
+  try {
+    const initial = loadSavedMoodPresets('asset:nigel-1', 'Nigel');
+    const updated = initial.map((p) => {
+      if (p.id === 'closed') {
+        return {
+          ...p,
+          face: { ...p.face, upperTeethSlide: -0.78, mouthClose: 1, upperLidOpen: 0.92 },
+          head: { ...p.head, tilt: 0.15 },
+        };
+      }
+      if (p.id === 'happy') {
+        return {
+          ...p,
+          face: { ...p.face, smile: 1.15, upperTeethSlide: -0.25 },
+        };
+      }
+      return p;
+    });
+
+    saveMoodPresetsForCharacter(updated, 'asset:nigel-1', 'Nigel');
+
+    // Reload by exact character ID
+    const reloadedById = loadSavedMoodPresets('asset:nigel-1', 'Nigel');
+    const nigelClosed = reloadedById.find((p) => p.id === 'closed')!;
+    const nigelHappy = reloadedById.find((p) => p.id === 'happy')!;
+    assert.equal(nigelClosed.face.upperTeethSlide, -0.78);
+    assert.equal(nigelClosed.face.upperLidOpen, 0.92);
+    assert.equal(nigelClosed.head.tilt, 0.15);
+    assert.equal(nigelHappy.face.smile, 1.15);
+    assert.equal(isMoodPresetCustomized(nigelClosed), true);
+    assert.equal(isMoodPresetCustomized(reloadedById.find((p) => p.id === 'sad')!), false);
+
+    // Reload across re-import of same character name ("Nigel") under a new asset ID
+    const reloadedByName = loadSavedMoodPresets(undefined, 'Nigel');
+    assert.equal(reloadedByName.find((p) => p.id === 'closed')?.face.upperTeethSlide, -0.78);
+
+    // Unrelated character stays clean factory defaults
+    const otherChar = loadSavedMoodPresets('asset:horse-2', 'Bella');
+    assert.equal(otherChar.find((p) => p.id === 'closed')?.face.upperTeethSlide, closedPreset.face.upperTeethSlide);
+  } finally {
+    if (prevStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
+  }
+});
+
+
+
+

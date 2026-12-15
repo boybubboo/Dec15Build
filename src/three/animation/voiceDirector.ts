@@ -388,6 +388,10 @@ export interface FaceParams {
   eyePitch?: number;
   /** Lower-lid / cheek squint (0 = relaxed, 1 = tight squint / sleepy / happy squint). */
   eyeSquint?: number;
+  /** Independent upper eyelid openness (0 = closed at midline, 1 = relaxed open, 1.5 = wide). */
+  upperLidOpen?: number;
+  /** Independent lower eyelid openness (0 = raised to midline, 1 = relaxed open, 1.5 = wide dropped). */
+  lowerLidOpen?: number;
   /** Inner eyebrow vertical offset (-1 = furrowed down, +1 = worried/sad lift). */
   browInner?: number;
   /** Middle eyebrow arch offset (-1 = pressed down, +1 = high arch). */
@@ -406,6 +410,20 @@ export interface FaceParams {
   cheekPuff?: number;
   /** Nostril flare (0 = neutral, 1 = flared wide). */
   nostrilFlare?: number;
+  /** Lip seal / mouth close (0 = natural/open rest, 1 = lips pressed shut for M/B/P or closed pose). */
+  mouthClose?: number;
+  /** Upper teeth vertical slide (-1 = slid up out of sight, +1 = dropped down). */
+  upperTeethSlide?: number;
+  /** Upper teeth depth (-1 = tucked back inside mouth, +1 = pushed forward). */
+  upperTeethDepth?: number;
+  /** Upper teeth height scale (-1 = shorter, +1 = taller). */
+  upperTeethHeight?: number;
+  /** Lower teeth vertical slide (-1 = lowered out of sight, +1 = raised up). */
+  lowerTeethSlide?: number;
+  /** Lower teeth depth (-1 = tucked back inside mouth, +1 = pushed forward). */
+  lowerTeethDepth?: number;
+  /** Lower teeth height scale (-1 = shorter, +1 = taller). */
+  lowerTeethHeight?: number;
   /** When false ("Eyes & Brows Only"), mouth expression channels yield to speech lip-sync. Defaults to true. */
   attachMouth?: boolean;
 }
@@ -432,6 +450,8 @@ export const DEFAULT_FACE: Required<FaceParams> = {
   eyeYaw: 0,
   eyePitch: 0,
   eyeSquint: 0,
+  upperLidOpen: 1,
+  lowerLidOpen: 1,
   browInner: 0,
   browMid: 0,
   browOuter: 0,
@@ -441,6 +461,13 @@ export const DEFAULT_FACE: Required<FaceParams> = {
   lowerLipDrop: 0,
   cheekPuff: 0,
   nostrilFlare: 0,
+  mouthClose: 0,
+  upperTeethSlide: 0,
+  upperTeethDepth: 0,
+  upperTeethHeight: 0,
+  lowerTeethSlide: 0,
+  lowerTeethDepth: 0,
+  lowerTeethHeight: 0,
   attachMouth: true,
 };
 export const DEFAULT_HEAD: HeadParams = { nod: 1, turn: 0.6, tilt: 0.5, lookYaw: 0, lookPitch: 0, lean: 0 };
@@ -450,12 +477,24 @@ export interface MoodPreset {
   label: string;
   face: FaceParams;
   head: Partial<HeadParams>;
+  custom?: boolean;
 }
 export const MOOD_PRESETS: MoodPreset[] = [
   {
     id: 'neutral',
     label: 'Neutral',
     face: { ...DEFAULT_FACE },
+    head: { lookYaw: 0, lookPitch: 0, lean: 0 },
+  },
+  {
+    id: 'closed',
+    label: 'Mouth Closed',
+    face: {
+      ...DEFAULT_FACE,
+      mouthClose: 1,
+      upperTeethSlide: -0.35,
+      upperTeethDepth: -0.18,
+    },
     head: { lookYaw: 0, lookPitch: 0, lean: 0 },
   },
   {
@@ -470,6 +509,8 @@ export const MOOD_PRESETS: MoodPreset[] = [
       browOuter: 0.25,
       eyeOpen: 1.0,
       eyeSquint: 0.32,
+      upperLidOpen: 0.96,
+      lowerLidOpen: 0.68,
       smile: 0.8,
       mouthCornerY: 0.85,
       mouthWidth: 0.45,
@@ -492,6 +533,8 @@ export const MOOD_PRESETS: MoodPreset[] = [
       browOuter: 0.22,
       eyeOpen: 0.72,
       eyeSquint: 0.45,
+      upperLidOpen: 0.62,
+      lowerLidOpen: 0.56,
       smile: 0,
       mouthCornerY: -0.7,
       mouthWidth: -0.25,
@@ -514,6 +557,8 @@ export const MOOD_PRESETS: MoodPreset[] = [
       browOuter: -0.58,
       eyeOpen: 0.68,
       eyeSquint: 0.18,
+      upperLidOpen: 0.64,
+      lowerLidOpen: 0.86,
       smile: 0,
       mouthCornerY: -0.82,
       mouthWidth: -0.32,
@@ -536,6 +581,8 @@ export const MOOD_PRESETS: MoodPreset[] = [
       browOuter: -0.18,
       eyeOpen: 0.82,
       eyeSquint: 0.22,
+      upperLidOpen: 0.78,
+      lowerLidOpen: 0.78,
       eyeYaw: 0.42,
       eyePitch: -0.22,
       smile: 0.32,
@@ -560,6 +607,8 @@ export const MOOD_PRESETS: MoodPreset[] = [
       browOuter: 0.78,
       eyeOpen: 1.45,
       eyeSquint: 0,
+      upperLidOpen: 1.45,
+      lowerLidOpen: 1.38,
       smile: 0,
       mouthCornerY: -0.12,
       mouthWidth: -0.62,
@@ -582,6 +631,8 @@ export const MOOD_PRESETS: MoodPreset[] = [
       browOuter: -0.26,
       eyeOpen: 0.46,
       eyeSquint: 0.38,
+      upperLidOpen: 0.42,
+      lowerLidOpen: 0.76,
       eyeYaw: -0.15,
       eyePitch: -0.1,
       smile: 0,
@@ -606,6 +657,8 @@ export const MOOD_PRESETS: MoodPreset[] = [
       browOuter: -0.28,
       eyeOpen: 1.48,
       eyeSquint: 0.08,
+      upperLidOpen: 1.48,
+      lowerLidOpen: 1.32,
       smile: 0,
       mouthCornerY: -0.58,
       mouthWidth: 0.52,
@@ -628,6 +681,8 @@ export const MOOD_PRESETS: MoodPreset[] = [
       browOuter: 0.72,
       eyeOpen: 1.32,
       eyeSquint: 0.15,
+      upperLidOpen: 1.32,
+      lowerLidOpen: 0.92,
       smile: 0.95,
       mouthCornerY: 0.96,
       mouthWidth: 0.68,
@@ -654,14 +709,18 @@ export const FACE_SLIDERS: FaceSliderDef[] = [
   { key: 'browInner', label: 'Inner Brow', group: 'Brows', min: -1, max: 1, lo: 'Furrow', hi: 'Lift' },
   { key: 'browMid', label: 'Brow Arch (Mid)', group: 'Brows', min: -1, max: 1, lo: 'Low', hi: 'Arch' },
   { key: 'browOuter', label: 'Outer Brow', group: 'Brows', min: -1, max: 1, lo: 'Droop', hi: 'Lift' },
-  { key: 'eyeOpen', label: 'Eyelids Open', group: 'Eyes', min: 0, max: 1.5, lo: 'Closed', hi: 'Wide' },
-  { key: 'eyeSquint', label: 'Sleepy / Squint', group: 'Eyes', min: 0, max: 1, lo: 'Relaxed', hi: 'Squint' },
+  { key: 'upperLidOpen', label: 'Upper Eyelid', group: 'Eyes', min: 0, max: 1.5, lo: 'Closed', hi: 'Wide' },
+  { key: 'lowerLidOpen', label: 'Lower Eyelid', group: 'Eyes', min: 0, max: 1.5, lo: 'Raised / Closed', hi: 'Dropped' },
   { key: 'eyeYaw', label: 'Eye Gaze L / R', group: 'Eyes', min: -1, max: 1, lo: 'Left', hi: 'Right' },
   { key: 'eyePitch', label: 'Eye Gaze U / D', group: 'Eyes', min: -1, max: 1, lo: 'Down', hi: 'Up' },
   { key: 'mouthCornerY', label: 'Mouth Corners', group: 'Mouth', min: -1, max: 1, lo: 'Frown', hi: 'Smile' },
   { key: 'mouthWidth', label: 'Mouth Width', group: 'Mouth', min: -1, max: 1, lo: 'Pucker', hi: 'Wide' },
   { key: 'upperLipLift', label: 'Upper Lip', group: 'Mouth', min: -1, max: 1, lo: 'Tuck', hi: 'Sneer' },
   { key: 'lowerLipDrop', label: 'Lower Lip', group: 'Mouth', min: -1, max: 1, lo: 'Pout', hi: 'Drop' },
+  { key: 'mouthClose', label: 'Mouth Closed (M / B / P)', group: 'Mouth', min: 0, max: 1, lo: 'Rest', hi: 'Sealed' },
+  { key: 'upperTeethSlide', label: 'Top Teeth Up / Down', group: 'Mouth', min: -1, max: 1, lo: 'Tuck Up', hi: 'Drop Down' },
+  { key: 'upperTeethDepth', label: 'Top Teeth In / Out', group: 'Mouth', min: -1, max: 1, lo: 'Back Inside', hi: 'Forward' },
+  { key: 'lowerTeethSlide', label: 'Bottom Teeth Down / Up', group: 'Mouth', min: -1, max: 1, lo: 'Hide Down', hi: 'Raise Up' },
   { key: 'cheekPuff', label: 'Cheek Puff', group: 'Cheeks & Nose', min: -0.5, max: 1, lo: 'Hollow', hi: 'Puff' },
   { key: 'nostrilFlare', label: 'Nostril Flare', group: 'Cheeks & Nose', min: 0, max: 1, lo: 'Relaxed', hi: 'Flare' },
 ];
@@ -701,14 +760,39 @@ export function normalizeFaceParams(raw: Partial<FaceParams>): Required<FacePara
       : THREE.MathUtils.clamp((browOuter - browInner) * 0.65, -1, 1);
   const mouthCornerY = raw.mouthCornerY !== undefined ? raw.mouthCornerY : raw.smile ?? 0;
   const smile = raw.smile !== undefined ? raw.smile : Math.max(0, mouthCornerY);
+  const rawEyeOpen = raw.eyeOpen ?? DEFAULT_FACE.eyeOpen;
+  const rawSquint = raw.eyeSquint ?? DEFAULT_FACE.eyeSquint;
+  const useLegacyEyeFallback =
+    raw.upperLidOpen === undefined ||
+    raw.lowerLidOpen === undefined ||
+    (raw.upperLidOpen === DEFAULT_FACE.upperLidOpen &&
+      raw.lowerLidOpen === DEFAULT_FACE.lowerLidOpen &&
+      (Math.abs(rawEyeOpen - DEFAULT_FACE.eyeOpen) > 1e-3 ||
+        Math.abs(rawSquint - DEFAULT_FACE.eyeSquint) > 1e-3));
+  const upperLidOpen = !useLegacyEyeFallback
+    ? THREE.MathUtils.clamp(raw.upperLidOpen!, 0, 1.5)
+    : THREE.MathUtils.clamp(rawEyeOpen - rawSquint * 0.28, 0, 1.5);
+  const lowerLidOpen = !useLegacyEyeFallback
+    ? THREE.MathUtils.clamp(raw.lowerLidOpen!, 0, 1.5)
+    : rawEyeOpen <= 0.05
+    ? 0
+    : THREE.MathUtils.clamp(
+        rawEyeOpen < 1
+          ? rawEyeOpen * (1 - rawSquint * 0.62)
+          : 1 + (rawEyeOpen - 1) * 0.78 - rawSquint * 0.55,
+        0,
+        1.5
+      );
   return {
     browRaise,
     browAngle,
-    eyeOpen: raw.eyeOpen ?? DEFAULT_FACE.eyeOpen,
+    eyeOpen: rawEyeOpen,
     smile,
     eyeYaw: raw.eyeYaw ?? DEFAULT_FACE.eyeYaw,
     eyePitch: raw.eyePitch ?? DEFAULT_FACE.eyePitch,
-    eyeSquint: raw.eyeSquint ?? DEFAULT_FACE.eyeSquint,
+    eyeSquint: rawSquint,
+    upperLidOpen,
+    lowerLidOpen,
     browInner,
     browMid,
     browOuter,
@@ -718,6 +802,13 @@ export function normalizeFaceParams(raw: Partial<FaceParams>): Required<FacePara
     lowerLipDrop: raw.lowerLipDrop ?? DEFAULT_FACE.lowerLipDrop,
     cheekPuff: raw.cheekPuff ?? DEFAULT_FACE.cheekPuff,
     nostrilFlare: raw.nostrilFlare ?? DEFAULT_FACE.nostrilFlare,
+    mouthClose: THREE.MathUtils.clamp(raw.mouthClose ?? DEFAULT_FACE.mouthClose, 0, 1),
+    upperTeethSlide: THREE.MathUtils.clamp(raw.upperTeethSlide ?? DEFAULT_FACE.upperTeethSlide, -1, 1),
+    upperTeethDepth: THREE.MathUtils.clamp(raw.upperTeethDepth ?? DEFAULT_FACE.upperTeethDepth, -1, 1),
+    upperTeethHeight: THREE.MathUtils.clamp(raw.upperTeethHeight ?? DEFAULT_FACE.upperTeethHeight, -1, 1),
+    lowerTeethSlide: THREE.MathUtils.clamp(raw.lowerTeethSlide ?? DEFAULT_FACE.lowerTeethSlide, -1, 1),
+    lowerTeethDepth: THREE.MathUtils.clamp(raw.lowerTeethDepth ?? DEFAULT_FACE.lowerTeethDepth, -1, 1),
+    lowerTeethHeight: THREE.MathUtils.clamp(raw.lowerTeethHeight ?? DEFAULT_FACE.lowerTeethHeight, -1, 1),
     attachMouth: raw.attachMouth !== false,
   };
 }
@@ -744,6 +835,8 @@ export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; 
     eyeYaw: lerp(fa.eyeYaw ?? 0, fb.eyeYaw ?? 0, k),
     eyePitch: lerp(fa.eyePitch ?? 0, fb.eyePitch ?? 0, k),
     eyeSquint: lerp(fa.eyeSquint ?? 0, fb.eyeSquint ?? 0, k),
+    upperLidOpen: lerp(fa.upperLidOpen, fb.upperLidOpen, k),
+    lowerLidOpen: lerp(fa.lowerLidOpen, fb.lowerLidOpen, k),
     browInner: lerp(fa.browInner ?? 0, fb.browInner ?? 0, k),
     browMid: lerp(fa.browMid ?? 0, fb.browMid ?? 0, k),
     browOuter: lerp(fa.browOuter ?? 0, fb.browOuter ?? 0, k),
@@ -753,11 +846,135 @@ export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; 
     lowerLipDrop: lerp(fa.lowerLipDrop ?? 0, fb.lowerLipDrop ?? 0, k),
     cheekPuff: lerp(fa.cheekPuff ?? 0, fb.cheekPuff ?? 0, k),
     nostrilFlare: lerp(fa.nostrilFlare ?? 0, fb.nostrilFlare ?? 0, k),
+    mouthClose: lerp(fa.mouthClose ?? 0, fb.mouthClose ?? 0, k),
+    upperTeethSlide: lerp(fa.upperTeethSlide ?? 0, fb.upperTeethSlide ?? 0, k),
+    upperTeethDepth: lerp(fa.upperTeethDepth ?? 0, fb.upperTeethDepth ?? 0, k),
+    upperTeethHeight: lerp(fa.upperTeethHeight ?? 0, fb.upperTeethHeight ?? 0, k),
+    lowerTeethSlide: lerp(fa.lowerTeethSlide ?? 0, fb.lowerTeethSlide ?? 0, k),
+    lowerTeethDepth: lerp(fa.lowerTeethDepth ?? 0, fb.lowerTeethDepth ?? 0, k),
+    lowerTeethHeight: lerp(fa.lowerTeethHeight ?? 0, fb.lowerTeethHeight ?? 0, k),
     attachMouth: k < 0.5 ? fa.attachMouth : fb.attachMouth,
   };
   const head = {} as HeadParams;
   (Object.keys(a.head) as (keyof HeadParams)[]).forEach((f) => (head[f] = lerp(a.head[f], b.head[f], k)));
   return { face, head };
+}
+
+const MOOD_KEY = 'voice-mood-presets-v1';
+const CHAR_MOOD_PREFIX = 'voice-mood-char-v1:';
+const CHAR_NAME_MOOD_PREFIX = 'voice-mood-name-v1:';
+
+function cloneMoodPreset(p: MoodPreset): MoodPreset {
+  return {
+    id: p.id,
+    label: p.label,
+    face: normalizeFaceParams(p.face),
+    head: { ...(p.head ?? {}) },
+    ...(p.custom ? { custom: true } : {}),
+  };
+}
+
+function hydrateMoodPresetsFromRaw(raw: string): MoodPreset[] {
+  const saved = JSON.parse(raw) as Partial<MoodPreset>[];
+  const out: MoodPreset[] = MOOD_PRESETS.map((p) => {
+    const hit = saved.find((s) => s.id === p.id);
+    if (!hit) return cloneMoodPreset(p);
+    return {
+      id: p.id,
+      label: typeof hit.label === 'string' && hit.label.trim() ? hit.label : p.label,
+      face: normalizeFaceParams(hit.face ?? p.face),
+      head: { ...p.head, ...(hit.head ?? {}) },
+    };
+  });
+  saved
+    .filter((s) => s.custom && s.id && s.label)
+    .forEach((s) => {
+      out.push({
+        id: s.id!,
+        label: s.label!,
+        face: normalizeFaceParams(s.face ?? DEFAULT_FACE),
+        head: { ...(s.head ?? {}) },
+        custom: true,
+      });
+    });
+  return out;
+}
+
+export function loadSavedMoodPresets(characterId?: string, characterLabel?: string): MoodPreset[] {
+  const fallback = () => MOOD_PRESETS.map(cloneMoodPreset);
+  try {
+    if (typeof localStorage === 'undefined') return fallback();
+    if (characterId) {
+      const byId = localStorage.getItem(`${CHAR_MOOD_PREFIX}${characterId}`);
+      if (byId) return hydrateMoodPresetsFromRaw(byId);
+    }
+    const nameKey = normalizeCharLabelKey(characterLabel);
+    if (nameKey) {
+      const byName = localStorage.getItem(`${CHAR_NAME_MOOD_PREFIX}${nameKey}`);
+      if (byName) return hydrateMoodPresetsFromRaw(byName);
+    }
+    if (characterId && !characterId.startsWith('cm:')) {
+      return fallback();
+    }
+    const raw = localStorage.getItem(MOOD_KEY);
+    return raw ? hydrateMoodPresetsFromRaw(raw) : fallback();
+  } catch {
+    return fallback();
+  }
+}
+
+export function saveMoodPresetsForCharacter(
+  presets: MoodPreset[],
+  characterId?: string,
+  characterLabel?: string
+): void {
+  try {
+    const clean = presets.map(cloneMoodPreset);
+    const payload = JSON.stringify(clean);
+    if (characterId) {
+      localStorage.setItem(`${CHAR_MOOD_PREFIX}${characterId}`, payload);
+      const nameKey = normalizeCharLabelKey(characterLabel);
+      if (nameKey) {
+        // Mirror under normalized character label so re-importing Nigel retains saved expressions!
+        localStorage.setItem(`${CHAR_NAME_MOOD_PREFIX}${nameKey}`, payload);
+      }
+      if (characterId.startsWith('cm:')) {
+        localStorage.setItem(MOOD_KEY, payload);
+      }
+    } else {
+      localStorage.setItem(MOOD_KEY, payload);
+    }
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
+
+export function isMoodPresetCustomized(preset: MoodPreset): boolean {
+  if (preset.custom) return true;
+  const factory = MOOD_PRESETS.find((m) => m.id === preset.id);
+  if (!factory) return true;
+  const a = normalizeFaceParams(preset.face);
+  const b = normalizeFaceParams(factory.face);
+  const keys = Object.keys(b) as (keyof Required<FaceParams>)[];
+  for (const k of keys) {
+    if (a[k] !== b[k]) {
+      if (typeof a[k] === 'number' && typeof b[k] === 'number') {
+        if (Math.abs((a[k] as number) - (b[k] as number)) > 0.005) return true;
+      } else {
+        return true;
+      }
+    }
+  }
+  const headKeys = new Set([...Object.keys(preset.head ?? {}), ...Object.keys(factory.head ?? {})]) as Set<keyof HeadParams>;
+  for (const hk of headKeys) {
+    const va = preset.head?.[hk];
+    const vb = factory.head?.[hk];
+    if ((va ?? undefined) !== (vb ?? undefined)) {
+      if (va !== undefined && vb !== undefined && Math.abs(va - vb) <= 0.005) continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface VoiceOverrideFrame {
@@ -1166,9 +1383,13 @@ export function applyVoiceFace(
     root,
     extra?.boneMap
   );
+  const nf = normalizeFaceParams(face);
   const autoBlinkT = THREE.MathUtils.clamp(extra?.autoBlinkT ?? 0, 0, 1);
-  const effectiveEyeOpen =
-    face.eyeOpen > 0.25 ? face.eyeOpen * (1 - autoBlinkT * 0.96) : face.eyeOpen;
+  const effectiveUpperOpen =
+    nf.upperLidOpen > 0.25 ? nf.upperLidOpen * (1 - autoBlinkT * 0.96) : nf.upperLidOpen;
+  const effectiveLowerOpen =
+    nf.lowerLidOpen > 0.25 ? nf.lowerLidOpen * (1 - autoBlinkT * 0.96) : nf.lowerLidOpen;
+  const effectiveEyeOpen = (effectiveUpperOpen + effectiveLowerOpen) * 0.5;
 
   for (const b of brows) {
     b.node.position.y = b.restPosY + face.browRaise * b.unit * 0.55;
@@ -1199,12 +1420,13 @@ export function applyVoiceFace(
     }
   }
 
-  // Bone-driven eyelid blinking & wide-eye opening (ActorCore / extended facial rigs)
+  // Bone-driven eyelid blinking & independent upper/lower lid opening (ActorCore / extended facial rigs)
   if (eyelidBones.length > 0) {
-    const closeAmt = THREE.MathUtils.clamp(1 - effectiveEyeOpen, -0.45, 1);
+    const closeUpperAmt = THREE.MathUtils.clamp(1 - effectiveUpperOpen, -0.45, 1);
+    const closeLowerAmt = THREE.MathUtils.clamp(1 - effectiveLowerOpen, -0.45, 1);
     for (let i = 0; i < eyelidBones.length; i++) {
       const lid = eyelidBones[i];
-      const angle = lid.isUpper ? closeAmt * 0.52 : -closeAmt * 0.22;
+      const angle = lid.isUpper ? closeUpperAmt * 0.52 : -closeLowerAmt * 0.26;
       if (Math.abs(angle) < 1e-4) {
         lid.bone.quaternion.copy(lid.restQuat);
       } else {
