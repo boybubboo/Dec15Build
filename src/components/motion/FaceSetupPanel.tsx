@@ -1370,6 +1370,51 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   </label>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Upper Teeth Gap</span>
+                      <span className="font-mono tabular-nums">
+                        {(cfg.upperTeethGap ?? 1).toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.5}
+                      step={0.05}
+                      value={cfg.upperTeethGap ?? 1}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.upperTeethGap = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+                  <label className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={subTextCls}>Lower Teeth Gap</span>
+                      <span className="font-mono tabular-nums">
+                        {(cfg.lowerTeethGap ?? 1).toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.5}
+                      step={0.05}
+                      value={cfg.lowerTeethGap ?? 1}
+                      onChange={(e) =>
+                        commitPatch((d) => {
+                          d.lowerTeethGap = Number(e.target.value);
+                        })
+                      }
+                      className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                    />
+                  </label>
+                </div>
+
                 {((cfg.upperTeethStyle ?? 'rounded') === 'buck' ||
                   (cfg.lowerTeethStyle ?? 'rounded') === 'buck') && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1396,7 +1441,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                     </label>
                     <label className="block space-y-0.5">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className={subTextCls}>Buck Top Root</span>
+                        <span className={subTextCls}>Buck Top Root Width</span>
                         <span className="font-mono tabular-nums">
                           {(cfg.buckTeethTopWidth ?? 0.9).toFixed(2)}x
                         </span>
@@ -1417,7 +1462,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                     </label>
                     <label className="block space-y-0.5">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className={subTextCls}>Buck Bottom Tip</span>
+                        <span className={subTextCls}>Buck Bottom Tip Width</span>
                         <span className="font-mono tabular-nums">
                           {(cfg.buckTeethBottomWidth ?? 1.08).toFixed(2)}x
                         </span>

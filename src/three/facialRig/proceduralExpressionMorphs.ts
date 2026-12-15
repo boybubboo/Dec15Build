@@ -19,10 +19,24 @@ export const PROC_MORPH_NAMES = [
   'proc_mouthWide',
   'proc_mouthPucker',
   'proc_upperLipLift',
+  'proc_upperLipDrop',
   'proc_lowerLipDrop',
+  'proc_lowerLipRaise',
   'proc_mouthClose',
   'proc_mouthCloseSides',
   'proc_mouthCloseTuck',
+  'proc_upperLipPurse',
+  'proc_lowerLipPurse',
+  'proc_mouthFunnelO',
+  'proc_lipFlatten',
+  'proc_upperLipRollIn',
+  'proc_upperLipFlareOut',
+  'proc_lowerLipRollIn',
+  'proc_lowerLipFlareOut',
+  'proc_upperLipCurveUp',
+  'proc_upperLipCurveDown',
+  'proc_mouthGrow',
+  'proc_mouthShrink',
   'proc_cheekPuff',
   'proc_nostrilFlare',
 ] as const;
@@ -722,6 +736,10 @@ export function bakeProceduralExpressionMorphsOnMesh(
   const eyeMinY = Math.min(cfg.eyeL.position[1], cfg.eyeR.position[1]);
   const eyeCenterZ = Math.min(cfg.eyeL.position[2], cfg.eyeR.position[2]) - eyeScale * 1.4;
   const mouthCenterY = (landmarks.upperLipMid.position[1] + landmarks.lowerLipMid.position[1]) * 0.5;
+  const mouthCenterZ = (landmarks.upperLipMid.position[2] + landmarks.lowerLipMid.position[2]) * 0.5;
+  const cornerRefY = (landmarks.mouthCornerL.position[1] + landmarks.mouthCornerR.position[1]) * 0.5;
+  const upFlatTargetY = landmarks.upperLipMid.position[1] * 0.72 + mouthCenterY * 0.28;
+  const loFlatTargetY = landmarks.lowerLipMid.position[1] * 0.72 + mouthCenterY * 0.28;
 
   const isRelative =
     clonedGeo.morphAttributes.position && clonedGeo.morphAttributes.position.length > 0
@@ -933,6 +951,30 @@ export function bakeProceduralExpressionMorphsOnMesh(
         mouthPuckerAmpZ * 0.95 * lipEnv * (0.45 + 0.55 * midBellW)
       );
 
+      // Mouth overall grow / shrink radially around mouth center
+      const radX = vx;
+      const radY = vy - mouthCenterY;
+      const radZ = vz - mouthCenterZ;
+      const radLen = Math.hypot(radX, radY, radZ);
+      if (radLen > 1e-5) {
+        const sizeMag = mouthHalfW * 0.28 * lipEnv;
+        const invR = 1 / radLen;
+        addDelta(
+          'proc_mouthGrow',
+          v,
+          radX * invR * sizeMag,
+          radY * invR * sizeMag * 0.75,
+          radZ * invR * sizeMag * 0.65
+        );
+        addDelta(
+          'proc_mouthShrink',
+          v,
+          -radX * invR * sizeMag * 0.85,
+          -radY * invR * sizeMag * 0.65,
+          -radZ * invR * sizeMag * 0.55
+        );
+      }
+
       // Upper & lower lip morph channels with disjoint Voronoi ownership + synced XZ lip-station lookup
       const closeReach = THREE.MathUtils.clamp(cfg.mouthCloseReach ?? 1.45, 0.8, 2.4);
       const closeBalance = THREE.MathUtils.clamp(cfg.mouthCloseBalance ?? 0.15, -1, 1);
@@ -993,13 +1035,82 @@ export function bakeProceduralExpressionMorphsOnMesh(
         smoothFalloff(upRadialDist / (hitUp.r * closeReach)) * upVoronoiClear * hw;
 
       if (upEnv > 1e-4) {
-        const upMidBell = Math.pow(Math.max(0, 1 - Math.abs(hitUp.u * 2 - 1)), 1.2);
+        const upCornerT = Math.abs(hitUp.u * 2 - 1);
+        const upMidBell = Math.pow(Math.max(0, 1 - upCornerT), 1.2);
+        const upSideDip = Math.pow(Math.sin(upCornerT * Math.PI), 1.4);
+        const upArchBell = Math.pow(Math.max(0, 1 - upCornerT), 1.4);
+
         addDelta(
           'proc_upperLipLift',
           v,
           0,
           lipMidAmpY * 1.05 * upEnv * (0.2 + 0.8 * upMidBell),
           mouthPuckerAmpZ * 0.28 * upEnv * upMidBell
+        );
+        addDelta(
+          'proc_upperLipDrop',
+          v,
+          0,
+          -lipMidAmpY * 0.95 * upEnv * (0.2 + 0.8 * upMidBell),
+          -mouthPuckerAmpZ * 0.14 * upEnv * upMidBell
+        );
+        addDelta(
+          'proc_upperLipCurveUp',
+          v,
+          0,
+          lipMidAmpY * 0.92 * upEnv * upArchBell,
+          mouthPuckerAmpZ * 0.18 * upEnv * upArchBell
+        );
+        addDelta(
+          'proc_upperLipCurveDown',
+          v,
+          0,
+          -lipMidAmpY * 0.88 * upEnv * upArchBell,
+          -mouthPuckerAmpZ * 0.14 * upEnv * upArchBell
+        );
+        // Upper lip purse: shrink very small toward center X and arch upper lip upward into top of W
+        addDelta(
+          'proc_upperLipPurse',
+          v,
+          -vx * 0.62 * upEnv * (0.25 + 0.75 * upCornerT),
+          lipMidAmpY * (0.72 * upMidBell - 0.34 * upSideDip) * upEnv,
+          mouthPuckerAmpZ * 0.75 * upEnv * (0.4 + 0.6 * upMidBell)
+        );
+        // Oval O funnel (upper half): sides inward, upper lip center lifted high
+        addDelta(
+          'proc_mouthFunnelO',
+          v,
+          -vx * 0.36 * upEnv * upCornerT,
+          lipMidAmpY * 1.15 * upEnv * (0.35 + 0.65 * upMidBell),
+          mouthPuckerAmpZ * 0.52 * upEnv * (0.45 + 0.55 * upMidBell)
+        );
+        // Flatten upper lip U/smile curvature toward a level horizontal seam
+        const upFlatDy = THREE.MathUtils.clamp(
+          upFlatTargetY - upAtUp.y,
+          -lipMidAmpY * 1.45,
+          lipMidAmpY * 1.45
+        );
+        addDelta(
+          'proc_lipFlatten',
+          v,
+          0,
+          upFlatDy * 0.9 * upEnv,
+          (seamAtUp.z - upAtUp.z) * 0.18 * upEnv
+        );
+        // Upper lip roll inward over teeth / flare outward
+        addDelta(
+          'proc_upperLipRollIn',
+          v,
+          -vx * 0.08 * upEnv,
+          -lipMidAmpY * 0.48 * upEnv * (0.25 + 0.75 * upMidBell),
+          -mouthPuckerAmpZ * 0.92 * upEnv * (0.3 + 0.7 * upMidBell)
+        );
+        addDelta(
+          'proc_upperLipFlareOut',
+          v,
+          0,
+          lipMidAmpY * 0.36 * upEnv * (0.25 + 0.75 * upMidBell),
+          mouthPuckerAmpZ * 0.94 * upEnv * (0.3 + 0.7 * upMidBell)
         );
       }
       if (upCloseEnv > 1e-4) {
@@ -1042,13 +1153,67 @@ export function bakeProceduralExpressionMorphsOnMesh(
         smoothFalloff(loRadialDist / (hitLo.r * closeReach)) * loVoronoiClear * hw;
 
       if (loEnv > 1e-4) {
-        const loMidBell = Math.pow(Math.max(0, 1 - Math.abs(hitLo.u * 2 - 1)), 1.2);
+        const loCornerT = Math.abs(hitLo.u * 2 - 1);
+        const loMidBell = Math.pow(Math.max(0, 1 - loCornerT), 1.2);
+        const loSideLift = Math.pow(Math.sin(loCornerT * Math.PI), 1.4);
+
         addDelta(
           'proc_lowerLipDrop',
           v,
           0,
           -lipMidAmpY * 1.15 * loEnv * (0.18 + 0.82 * loMidBell),
           mouthPuckerAmpZ * 0.22 * loEnv * loMidBell
+        );
+        addDelta(
+          'proc_lowerLipRaise',
+          v,
+          0,
+          lipMidAmpY * 1.05 * loEnv * (0.18 + 0.82 * loMidBell),
+          -mouthPuckerAmpZ * 0.12 * loEnv * loMidBell
+        );
+        // Lower lip purse: shrink very small toward center X while keeping downward cup for W shape
+        addDelta(
+          'proc_lowerLipPurse',
+          v,
+          -vx * 0.62 * loEnv * (0.25 + 0.75 * loCornerT),
+          lipMidAmpY * (-0.36 * loMidBell + 0.28 * loSideLift) * loEnv,
+          mouthPuckerAmpZ * 0.68 * loEnv * (0.4 + 0.6 * loMidBell)
+        );
+        // Oval O funnel (lower half): sides inward, lower lip bottom pushed lower
+        addDelta(
+          'proc_mouthFunnelO',
+          v,
+          -vx * 0.36 * loEnv * loCornerT,
+          -lipMidAmpY * 1.25 * loEnv * (0.35 + 0.65 * loMidBell),
+          mouthPuckerAmpZ * 0.52 * loEnv * (0.45 + 0.55 * loMidBell)
+        );
+        // Flatten lower lip U/smile curvature toward a level horizontal seam
+        const loFlatDy = THREE.MathUtils.clamp(
+          loFlatTargetY - loAtLo.y,
+          -lipMidAmpY * 1.45,
+          lipMidAmpY * 1.45
+        );
+        addDelta(
+          'proc_lipFlatten',
+          v,
+          0,
+          loFlatDy * 0.9 * loEnv,
+          (seamAtLo.z - loAtLo.z) * 0.18 * loEnv
+        );
+        // Lower lip roll inward under upper teeth / flare outward
+        addDelta(
+          'proc_lowerLipRollIn',
+          v,
+          -vx * 0.08 * loEnv,
+          lipMidAmpY * 0.52 * loEnv * (0.25 + 0.75 * loMidBell),
+          -mouthPuckerAmpZ * 0.95 * loEnv * (0.3 + 0.7 * loMidBell)
+        );
+        addDelta(
+          'proc_lowerLipFlareOut',
+          v,
+          0,
+          -lipMidAmpY * 0.44 * loEnv * (0.25 + 0.75 * loMidBell),
+          mouthPuckerAmpZ * 0.95 * loEnv * (0.3 + 0.7 * loMidBell)
         );
       }
       if (loCloseEnv > 1e-4) {
@@ -1194,10 +1359,24 @@ export function resolveExpressionMorphTargets(
     proc_mouthWide: 0,
     proc_mouthPucker: 0,
     proc_upperLipLift: 0,
+    proc_upperLipDrop: 0,
     proc_lowerLipDrop: 0,
+    proc_lowerLipRaise: 0,
     proc_mouthClose: 0,
     proc_mouthCloseSides: 0,
     proc_mouthCloseTuck: 0,
+    proc_upperLipPurse: 0,
+    proc_lowerLipPurse: 0,
+    proc_mouthFunnelO: 0,
+    proc_lipFlatten: 0,
+    proc_upperLipRollIn: 0,
+    proc_upperLipFlareOut: 0,
+    proc_lowerLipRollIn: 0,
+    proc_lowerLipFlareOut: 0,
+    proc_upperLipCurveUp: 0,
+    proc_upperLipCurveDown: 0,
+    proc_mouthGrow: 0,
+    proc_mouthShrink: 0,
     proc_cheekPuff: 0,
     proc_nostrilFlare: 0,
   };

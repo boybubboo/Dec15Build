@@ -1259,6 +1259,210 @@ test('MOOD_PRESETS includes Mouth Closed and saves/restores per-character defaul
   }
 });
 
+test('ProceduralFaceRigController keeps MBP viseme responsive to all lip/jaw/teeth sliders, W-purse, O-funnel, and jaw forward/back', () => {
+  const { root, head, skinnedMesh, upperLipVertIndices, lowerJawVertIndices } =
+    buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+  settings.landmarks = deriveLandmarksFromCoreAnchors(settings);
+  settings.landmarks.upperLipMid.position = [0, 0.108, 0.155];
+  settings.landmarks.lowerLipMid.position = [0, 0.026, 0.145];
+  settings.landmarks.upperLipSideL!.position = [0.048, 0.104, 0.145];
+  settings.landmarks.upperLipSideR!.position = [-0.048, 0.104, 0.145];
+  settings.landmarks.lowerLipSideL!.position = [0.048, 0.03, 0.138];
+  settings.landmarks.lowerLipSideR!.position = [-0.048, 0.03, 0.138];
 
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
 
+  const dict = skinnedMesh.morphTargetDictionary!;
+  const posMorphs = skinnedMesh.geometry.morphAttributes.position!;
 
+  // 1. Verify W-purse and O-funnel baked morph geometry directions
+  const uPurseAttr = posMorphs[dict.proc_upperLipPurse] as THREE.BufferAttribute;
+  const lPurseAttr = posMorphs[dict.proc_lowerLipPurse] as THREE.BufferAttribute;
+  const funnelAttr = posMorphs[dict.proc_mouthFunnelO] as THREE.BufferAttribute;
+  const sideUpperIdx = upperLipVertIndices[4]; // +X
+  const centerUpperIdx = upperLipVertIndices[2]; // X=0
+  const sideLowerIdx = lowerJawVertIndices[4]; // +X
+  const centerLowerIdx = lowerJawVertIndices[2]; // X=0
+
+  assert.ok(uPurseAttr.getX(sideUpperIdx) < -0.002, 'proc_upperLipPurse should pinch upper side X inward');
+  assert.ok(uPurseAttr.getY(centerUpperIdx) > 0.001, 'proc_upperLipPurse should arch upper lip center upward');
+  assert.ok(lPurseAttr.getX(sideLowerIdx) < -0.002, 'proc_lowerLipPurse should pinch lower side X inward');
+  assert.ok(lPurseAttr.getY(centerLowerIdx) < -0.001, 'proc_lowerLipPurse should curve lower lip center downward');
+  assert.ok(funnelAttr.getX(sideUpperIdx) < -0.001, 'proc_mouthFunnelO should draw mouth sides inward');
+  assert.ok(funnelAttr.getY(centerUpperIdx) > 0.001, 'proc_mouthFunnelO should lift upper lip top higher');
+  assert.ok(funnelAttr.getY(centerLowerIdx) < -0.001, 'proc_mouthFunnelO should pull lower lip bottom lower');
+
+  // 2. Test MBP with close=1 AND explicit lip/jaw/teeth sliders -> sliders must NOT be muted by close=1!
+  const lowerBone = head.getObjectByName('Lower_Jaw') as THREE.Bone;
+  const restJawZ = settings.lowerJawPivot.position[2];
+
+  const mbpTuned: SpeechVisemeFrame = {
+    openAh: 0,
+    roundOo: 0,
+    wideEe: 0,
+    close: 1,
+    teeth: 0,
+    smile: 0.4,
+    snarl: 0,
+    energy: 0.5,
+    headBob: 0,
+    headTilt: 0,
+    isSpeaking: true,
+    mood: 'whimsical',
+    lipFlatten: 0.85,
+    upperLipRoll: 0.75,
+    lowerLipRoll: 0.75,
+    jawForward: 0.65,
+    upperLipPurse: 0.55,
+    lowerLipPurse: 0.5,
+    cheekPuff: 0.4,
+  };
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, mbpTuned, DEFAULT_FACE);
+  }
+  const inf = skinnedMesh.morphTargetInfluences!;
+  assert.ok(inf[dict.proc_mouthClose] > 0.85, 'MBP should seal lips when openAh=0');
+  assert.ok(inf[dict.proc_lipFlatten] > 0.75, 'MBP should drive proc_lipFlatten');
+  assert.ok(inf[dict.proc_upperLipRollIn] > 0.65, 'MBP should fold upper lip inward over teeth');
+  assert.ok(inf[dict.proc_lowerLipRollIn] > 0.65, 'MBP should fold lower lip inward over teeth');
+  assert.ok(inf[dict.proc_upperLipPurse] > 0.45, 'MBP must stay responsive to upperLipPurse slider');
+  assert.ok(inf[dict.proc_lowerLipPurse] > 0.4, 'MBP must stay responsive to lowerLipPurse slider');
+  assert.ok(inf[dict.proc_cheekPuff] > 0.3, 'MBP must stay responsive to cheekPuff slider');
+  assert.ok(
+    lowerBone.position.z > restJawZ + 0.01,
+    `Positive jawForward should translate Lower_Jaw forward (+Z) (rest=${restJawZ}, cur=${lowerBone.position.z})`
+  );
+
+  // 3. Test jawForward < 0 (F/V overbite) + opening mouth on an MBP frame yields closeFade
+  const fvOverbite: SpeechVisemeFrame = {
+    ...mbpTuned,
+    openAh: 0.65,
+    mouthFunnelO: 0.5,
+    jawForward: -0.7,
+    lipFlatten: 0,
+  };
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, fvOverbite, DEFAULT_FACE);
+  }
+  assert.ok(
+    lowerBone.position.z < restJawZ - 0.01,
+    `Negative jawForward should retract Lower_Jaw (-Z) for F/V overbite (rest=${restJawZ}, cur=${lowerBone.position.z})`
+  );
+  assert.ok(
+    inf[dict.proc_mouthClose] < 0.15,
+    `Raising openAh/mouthFunnelO even when close=1 must open mouth cleanly (got proc_mouthClose=${inf[dict.proc_mouthClose]})`
+  );
+  assert.ok(inf[dict.proc_mouthFunnelO] > 0.4, 'mouthFunnelO should drive proc_mouthFunnelO cleanly');
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController tilts upper/lower teeth pitch cleanly and updates teeth gaps via fast rebuild without re-baking skin', () => {
+  const { root, head, skinnedMesh } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.eyeL = { position: [0.055, 0.16, 0.13], radius: 0.028 };
+  settings.eyeR = { position: [-0.055, 0.16, 0.13], radius: 0.028 };
+  settings.upperJawPivot = { position: [0, 0.125, 0.06], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+  settings.upperTeethStyle = 'buck';
+  settings.lowerTeethStyle = 'rounded';
+  settings.upperTeeth = { position: [0, 0.1, 0.13], scale: [0.05, 0.035, 0.07], rotationDeg: [10, 0, 0] };
+  settings.lowerTeeth = { position: [0, 0.05, 0.12], scale: [0.045, 0.03, 0.065], rotationDeg: [-5, 0, 0] };
+  settings.upperTeethGap = 0.5;
+  settings.lowerTeethGap = 0.5;
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const bakedGeo = skinnedMesh.geometry;
+  const upperBone = head.getObjectByName('Upper_Jaw')!;
+  const lowerBone = head.getObjectByName('Lower_Jaw')!;
+  const getUpperTeeth = () => upperBone.getObjectByName('Procedural_Upper_Teeth')!;
+  const getLowerTeeth = () => lowerBone.getObjectByName('Procedural_Lower_Teeth')!;
+
+  // Capture buck incisor X and rounded arch X spread for narrow vs wide gaps
+  const maxAbsToothX = (grp: THREE.Object3D) => {
+    let best = 0;
+    for (const c of grp.children) {
+      if (Math.abs(c.position.x) > best) best = Math.abs(c.position.x);
+    }
+    return best;
+  };
+  const narrowUpperBuckX = Math.abs(getUpperTeeth().children[1].position.x);
+  const narrowLowerX = maxAbsToothX(getLowerTeeth());
+
+  // Apply wider upperTeethGap & lowerTeethGap -> fast path preserves baked SkinnedMesh geometry!
+  ctrl.applySettings({
+    ...settings,
+    upperTeethGap: 2.2,
+    lowerTeethGap: 2.2,
+    buckTeethTopWidth: 0.65,
+    buckTeethBottomWidth: 1.35,
+  });
+  assert.equal(skinnedMesh.geometry, bakedGeo, 'Fast-path teeth update must NOT re-bake SkinnedMesh geometry');
+  const wideUpperBuckX = Math.abs(getUpperTeeth().children[1].position.x);
+  const wideLowerX = maxAbsToothX(getLowerTeeth());
+  assert.ok(
+    wideUpperBuckX > narrowUpperBuckX + 1e-4,
+    `Upper buck gap should widen incisor X separation (${narrowUpperBuckX} -> ${wideUpperBuckX})`
+  );
+  assert.ok(wideLowerX > narrowLowerX + 1e-4, `Lower arch gap should widen X separation (${narrowLowerX} -> ${wideLowerX})`);
+
+  // Test upperTeethPitch & lowerTeethPitch relative to rotationDeg without drift
+  const restUpperRotX = THREE.MathUtils.degToRad(10);
+  const restLowerRotX = THREE.MathUtils.degToRad(-5);
+  const pitchViseme: SpeechVisemeFrame = {
+    openAh: 0.4,
+    roundOo: 0,
+    wideEe: 0,
+    close: 0,
+    teeth: 0.8,
+    smile: 0,
+    snarl: 0,
+    energy: 0.5,
+    headBob: 0,
+    headTilt: 0,
+    isSpeaking: true,
+    mood: 'whimsical',
+    upperTeethPitch: 0.85,
+    lowerTeethPitch: -0.75,
+  };
+  for (let i = 0; i < 45; i++) {
+    ctrl.update(1 / 60, pitchViseme, DEFAULT_FACE);
+  }
+  assert.ok(
+    Math.abs(getUpperTeeth().rotation.x - restUpperRotX) > 0.15,
+    `upperTeethPitch should tilt upper teeth around X (rest=${restUpperRotX}, cur=${getUpperTeeth().rotation.x})`
+  );
+  assert.ok(
+    Math.abs(getLowerTeeth().rotation.x - restLowerRotX) > 0.15,
+    `lowerTeethPitch should tilt lower teeth around X (rest=${restLowerRotX}, cur=${getLowerTeeth().rotation.x})`
+  );
+
+  // Return to neutral -> must settle back to exact rest rotationDeg without accumulating drift
+  for (let i = 0; i < 60; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+  assert.ok(
+    Math.abs(getUpperTeeth().rotation.x - restUpperRotX) < 1e-3,
+    `Upper teeth rotation must return to rest without drift (expected ${restUpperRotX}, got ${getUpperTeeth().rotation.x})`
+  );
+  assert.ok(
+    Math.abs(getLowerTeeth().rotation.x - restLowerRotX) < 1e-3,
+    `Lower teeth rotation must return to rest without drift (expected ${restLowerRotX}, got ${getLowerTeeth().rotation.x})`
+  );
+
+  ctrl.dispose();
+});

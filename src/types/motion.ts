@@ -328,6 +328,10 @@ export interface ProceduralFaceRigSettings {
   buckTeethBottomWidth?: number;
   /** Buck tooth tip flatness (0 = rounded bottom edge, 1 = completely flat end, default 0) */
   buckTeethFlatness?: number;
+  /** Gap / spacing multiplier between upper teeth & buck incisors (0 = touching, 1 = default, 2.5 = wide gap) */
+  upperTeethGap?: number;
+  /** Gap / spacing multiplier between lower teeth & buck incisors (0 = touching, 1 = default, 2.5 = wide gap) */
+  lowerTeethGap?: number;
   /** Optional tooth enamel color hex (default '#F7F3E9') */
   toothColor?: string;
   /** Optional tongue color hex (default '#D86776') */

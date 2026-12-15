@@ -45,11 +45,14 @@ import type {
   JawHingeAxis,
   MeshJawRigSettings,
   ProceduralFaceRigSettings,
+  ProceduralTeethStyle,
   RigBoneRole,
   VoiceClipMeta,
 } from '../../types/maker';
 import {
+  cloneProceduralFaceRigSettings,
   DEFAULT_FACE_RIG_TEST_POSE,
+  PROCEDURAL_TEETH_STYLE_OPTIONS,
   type ProceduralFaceRigStats,
 } from '../../three/facialRig/proceduralFaceRig';
 import { DEFAULT_MESH_JAW_RIG, type VoiceRigInspectionReport } from '../../three/characterMaker/mouthAnimator';
@@ -165,18 +168,32 @@ const ExpressionIcon: React.FC<{ face: FaceParams }> = ({ face }) => {
 
 const MouthIcon: React.FC<{ shape: MouthShape }> = ({ shape }) => {
   const pur = shape.pursed ?? 0;
+  const uPurse = shape.upperLipPurse ?? 0;
+  const lPurse = shape.lowerLipPurse ?? 0;
+  const funnelO = shape.mouthFunnelO ?? 0;
+  const flat = shape.lipFlatten ?? 0;
   const sz = Math.max(0.35, 1 + (shape.mouthSize ?? 0));
-  const w = Math.max(2, (10 + shape.wideEe * 12 - shape.roundOo * 5 + shape.smile * 2 - pur * 5) * sz);
-  const h = Math.max(0.5, (1.5 + shape.openAh * 12 + shape.roundOo * 3 - shape.close * 1.2 + pur * 2) * sz);
-  const curve = shape.smile * 5 * sz;
-  const upperCurve = shape.upperMouthCurve ?? 0;
-  const topArchY = -h * 0.7 + 1 * sz - upperCurve * 4.5 * sz;
+  const w = Math.max(
+    1.8,
+    (10 + shape.wideEe * 12 - shape.roundOo * 5 - funnelO * 4.5 + shape.smile * 2 - pur * 5 - Math.max(uPurse, lPurse) * 5.2) *
+      sz
+  );
+  const h = Math.max(
+    0.5,
+    (1.5 + shape.openAh * 12 + shape.roundOo * 3 + funnelO * 7 - shape.close * 1.2 + pur * 2) * sz
+  );
+  const curve = shape.smile * (1 - flat * 0.85) * 5 * sz;
+  const upperCurve = (shape.upperMouthCurve ?? 0) * (1 - flat * 0.75) + uPurse * 0.65;
+  const topArchY = -h * (0.7 + funnelO * 0.45) + 1 * sz - upperCurve * 4.5 * sz;
+  const botCurveY = h * (1.1 + funnelO * 0.4) + curve + lPurse * 2.4 * sz;
   const teethCurve = shape.upperTeethCurve ?? 0;
   const lowerTeethCurve = shape.lowerTeethCurve ?? 0;
+  const jawFwd = shape.jawForward ?? 0;
+  const uPitch = shape.upperTeethPitch ?? 0;
   return (
     <svg viewBox="-16 -12 32 24" className="h-9 w-12" aria-hidden="true">
       <path
-        d={`M ${-w} ${-curve} Q 0 ${h * 1.1 + curve} ${w} ${-curve} Q 0 ${topArchY} ${-w} ${-curve} Z`}
+        d={`M ${-w} ${-curve} Q 0 ${botCurveY} ${w} ${-curve} Q 0 ${topArchY} ${-w} ${-curve} Z`}
         fill="#2b0f12"
         stroke="#f3ead3"
         strokeWidth="1.4"
@@ -186,13 +203,13 @@ const MouthIcon: React.FC<{ shape: MouthShape }> = ({ shape }) => {
           x={-w * 0.55}
           y={(-1.5 - teethCurve * 1.6) * sz}
           width={w * 1.1}
-          height={Math.max(0.7, (2.2 + (shape.upperTeethThickness ?? 0) * 1.1) * sz)}
+          height={Math.max(0.7, (2.2 + (shape.upperTeethThickness ?? 0) * 1.1 + uPitch * 0.5) * sz)}
           fill="#f3ead3"
         />
       )}
       {h > 2 * sz && (shape.teeth > 0.3 || (shape.lowerTeeth ?? 0) > 0.1 || Math.abs(lowerTeethCurve) > 0.05) && (shape.lowerTeeth ?? 0) > -0.5 && (
         <rect
-          x={-w * 0.5}
+          x={-w * 0.5 + jawFwd * 0.6}
           y={(h * 0.45 - 1 - lowerTeethCurve * 1.6) * sz}
           width={w}
           height={Math.max(0.6, (1.8 + (shape.lowerTeethThickness ?? 0) * 0.9) * sz)}
@@ -3066,7 +3083,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                       ] as const
                     )
                       .filter(([id]) => visemePartTab === 'all' || visemePartTab === id)
-                      .map(([, groupName]) => (
+                      .map(([partId, groupName]) => (
                         <div key={groupName} className="flex flex-col gap-2">
                           <h4 className="text-xs font-black uppercase tracking-wider text-[#f2b84b]">{groupName}</h4>
                           {MOUTH_SHAPE_KEYS.filter((k) => k.group === groupName).map((k) => (
@@ -3082,6 +3099,154 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
                               onChange={(v) => setLibShape(k.key, v)}
                             />
                           ))}
+                          {partId === 'teeth' &&
+                            rigReport?.proceduralFaceRigActive &&
+                            voiceRigSettings.proceduralFaceRig && (() => {
+                              const pRig = voiceRigSettings.proceduralFaceRig;
+                              const patchProcTeeth = (mutate: (d: ProceduralFaceRigSettings) => void) => {
+                                const next = cloneProceduralFaceRigSettings(pRig);
+                                if (!next) return;
+                                mutate(next);
+                                updateAssetFacialRig({ proceduralFaceRig: next });
+                              };
+                              const upperStyle = pRig.upperTeethStyle ?? 'rounded';
+                              const lowerStyle = pRig.lowerTeethStyle ?? 'rounded';
+                              const hasBuck = upperStyle === 'buck' || lowerStyle === 'buck';
+                              return (
+                                <div className="mt-1 rounded-xl bg-[#0e1d18] p-2.5 border border-[#2d584b] flex flex-col gap-2">
+                                  <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-[#4fb59a]">
+                                    <span>Teeth Gaps &amp; Buck Widths</span>
+                                    <span className="text-[10px] font-normal text-[#f3ead3]/65">Character Rig</span>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <label className="flex flex-col gap-0.5 text-[11px] font-bold text-[#f3ead3]">
+                                      <span className="text-[#f3ead3]/75">Top Style</span>
+                                      <select
+                                        value={upperStyle}
+                                        onChange={(e) =>
+                                          patchProcTeeth((d) => {
+                                            d.upperTeethStyle = e.target.value as ProceduralTeethStyle;
+                                          })
+                                        }
+                                        className="rounded-lg bg-[#16302a] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3]"
+                                      >
+                                        {PROCEDURAL_TEETH_STYLE_OPTIONS.map((opt) => (
+                                          <option key={opt.id} value={opt.id}>
+                                            {opt.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                    <label className="flex flex-col gap-0.5 text-[11px] font-bold text-[#f3ead3]">
+                                      <span className="text-[#f3ead3]/75">Bottom Style</span>
+                                      <select
+                                        value={lowerStyle}
+                                        onChange={(e) =>
+                                          patchProcTeeth((d) => {
+                                            d.lowerTeethStyle = e.target.value as ProceduralTeethStyle;
+                                          })
+                                        }
+                                        className="rounded-lg bg-[#16302a] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3]"
+                                      >
+                                        {PROCEDURAL_TEETH_STYLE_OPTIONS.map((opt) => (
+                                          <option key={opt.id} value={opt.id}>
+                                            {opt.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                  </div>
+                                  <Slider
+                                    label="Upper Teeth Gap"
+                                    hint="Widen or close the gap between upper teeth (and center buck gap)"
+                                    min={0}
+                                    max={2.5}
+                                    lo="Tight"
+                                    hi="Wide gap"
+                                    value={pRig.upperTeethGap ?? 1}
+                                    onChange={(v) =>
+                                      patchProcTeeth((d) => {
+                                        d.upperTeethGap = v;
+                                      })
+                                    }
+                                  />
+                                  <Slider
+                                    label="Lower Teeth Gap"
+                                    hint="Widen or close the gap between lower teeth"
+                                    min={0}
+                                    max={2.5}
+                                    lo="Tight"
+                                    hi="Wide gap"
+                                    value={pRig.lowerTeethGap ?? 1}
+                                    onChange={(v) =>
+                                      patchProcTeeth((d) => {
+                                        d.lowerTeethGap = v;
+                                      })
+                                    }
+                                  />
+                                  {hasBuck && (
+                                    <>
+                                      <Slider
+                                        label="Buck Top Root Width"
+                                        hint="Width of the buck teeth at the top gum root"
+                                        min={0.35}
+                                        max={1.6}
+                                        lo="Narrow"
+                                        hi="Wide root"
+                                        value={pRig.buckTeethTopWidth ?? 0.9}
+                                        onChange={(v) =>
+                                          patchProcTeeth((d) => {
+                                            d.buckTeethTopWidth = v;
+                                          })
+                                        }
+                                      />
+                                      <Slider
+                                        label="Buck Bottom Tip Width"
+                                        hint="Width of the buck teeth at the biting tip"
+                                        min={0.35}
+                                        max={1.6}
+                                        lo="Narrow"
+                                        hi="Wide tip"
+                                        value={pRig.buckTeethBottomWidth ?? 1.08}
+                                        onChange={(v) =>
+                                          patchProcTeeth((d) => {
+                                            d.buckTeethBottomWidth = v;
+                                          })
+                                        }
+                                      />
+                                      <Slider
+                                        label="Buck Teeth Length"
+                                        hint="Overall length scale of buck teeth"
+                                        min={0.5}
+                                        max={1.8}
+                                        lo="Short"
+                                        hi="Long"
+                                        value={pRig.buckTeethSize ?? 1.15}
+                                        onChange={(v) =>
+                                          patchProcTeeth((d) => {
+                                            d.buckTeethSize = v;
+                                          })
+                                        }
+                                      />
+                                      <Slider
+                                        label="Buck End Flatness"
+                                        hint="0 = rounded/beveled tips, 1 = chisel-flat biting edge"
+                                        min={0}
+                                        max={1}
+                                        lo="Rounded"
+                                        hi="Flat edge"
+                                        value={pRig.buckTeethFlatness ?? 0}
+                                        onChange={(v) =>
+                                          patchProcTeeth((d) => {
+                                            d.buckTeethFlatness = v;
+                                          })
+                                        }
+                                      />
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })()}
                         </div>
                       ))}
                   </>

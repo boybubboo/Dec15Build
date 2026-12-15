@@ -239,6 +239,8 @@ export function createDefaultProceduralFaceRigSettings(): ProceduralFaceRigSetti
     ...mouthParts,
     upperTeethStyle: 'rounded',
     lowerTeethStyle: 'rounded',
+    upperTeethGap: 1.0,
+    lowerTeethGap: 1.0,
     buckTeethSize: 1.15,
     buckTeethTopWidth: 0.9,
     buckTeethBottomWidth: 1.08,
@@ -832,7 +834,8 @@ function buildStylizedTeethArchGroup(
   toothMat: THREE.Material,
   gumMat: THREE.Material,
   style: ProceduralTeethStyle = 'rounded',
-  buckOpts?: { size: number; topWidth: number; bottomWidth: number; tipFlatness?: number }
+  buckOpts?: { size: number; topWidth: number; bottomWidth: number; tipFlatness?: number },
+  gapScale = 1.0
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = isUpper ? 'Procedural_Upper_Teeth' : 'Procedural_Lower_Teeth';
@@ -842,6 +845,7 @@ function buildStylizedTeethArchGroup(
     return group;
   }
 
+  const gScale = THREE.MathUtils.clamp(gapScale ?? 1.0, 0, 2.5);
   const [sx, sy, sz] = scale;
   const archW = sx * (isUpper ? 0.84 : 0.76);
   const archD = sz * (isUpper ? 0.68 : 0.62);
@@ -897,7 +901,7 @@ function buildStylizedTeethArchGroup(
     const bLen = Math.max(0.005, sy * 0.38 * bSize);
     const topHalf = archW * 0.135 * bTopW;
     const botHalf = archW * 0.135 * bBotW;
-    const centerGap = Math.max(0.001, archW * 0.025);
+    const centerGap = archW * 0.038 * gScale;
     const frontZ = archD * 0.44;
     const rootY = ySign * (toothH * 0.52);
 
@@ -956,14 +960,17 @@ function buildStylizedTeethArchGroup(
     // 'rounded' or 'canine': stylized rounded teeth along the front horseshoe arc
     const baseToothGeo = new THREE.SphereGeometry(0.5, 10, 8);
     baseToothGeo.scale(1.0, 1.0, 0.72);
+    const angleSpan = Math.PI * THREE.MathUtils.clamp(0.76 + gScale * 0.12, 0.72, 1.06);
+    const toothWidthFactor = THREE.MathUtils.clamp(1.18 - gScale * 0.22, 0.42, 1.32);
     for (let i = 0; i < toothCount; i++) {
       const frac = (i + 0.5) / toothCount;
-      const angle = (frac - 0.5) * Math.PI * 0.88;
+      const sideSign = frac < 0.5 ? -1 : 1;
+      const angle = (frac - 0.5) * angleSpan + sideSign * Math.max(0, gScale - 1) * 0.045;
       const isCenter = Math.abs(frac - 0.5) < 0.22;
       const x = Math.sin(angle) * (archW * 0.5);
       const z = Math.cos(angle) * (archD * 0.54) - archD * 0.1;
       const hScale = isCenter ? toothH * 1.12 : toothH * 0.92;
-      const wScale = isCenter ? toothW * 0.96 : toothW * 0.84;
+      const wScale = (isCenter ? toothW * 0.96 : toothW * 0.84) * toothWidthFactor;
 
       const tooth = new THREE.Mesh(baseToothGeo, toothMat);
       tooth.position.set(x, ySign * (toothH * 0.12), z);
@@ -1096,6 +1103,32 @@ function buildProceduralTongue(
   };
 }
 
+function createEmptySmoothMorphWeights(): Record<ProcMorphName, number> {
+  const out = {} as Record<ProcMorphName, number>;
+  for (let i = 0; i < PROC_MORPH_NAMES.length; i++) {
+    out[PROC_MORPH_NAMES[i]] = 0;
+  }
+  return out;
+}
+
+function disposeGroupTree(group: THREE.Object3D | null) {
+  if (!group) return;
+  group.parent?.remove(group);
+  const geos = new Set<THREE.BufferGeometry>();
+  const mats = new Set<THREE.Material>();
+  group.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    const l = obj as THREE.Line;
+    if (m.isMesh || l.isLine) {
+      if (m.geometry) geos.add(m.geometry);
+      if (Array.isArray(m.material)) m.material.forEach((mm) => mats.add(mm));
+      else if (m.material) mats.add(m.material);
+    }
+  });
+  geos.forEach((g) => g.dispose());
+  mats.forEach((m) => m.dispose());
+}
+
 export class ProceduralFaceRigController {
   private readonly modelRoot: THREE.Object3D;
   private readonly charRoot: THREE.Object3D;
@@ -1121,8 +1154,10 @@ export class ProceduralFaceRigController {
   private lowerTeethGroup: THREE.Group | null = null;
   private upperTeethRestPos = new THREE.Vector3();
   private upperTeethRestScale = new THREE.Vector3(1, 1, 1);
+  private upperTeethRestQuat = new THREE.Quaternion();
   private lowerTeethRestPos = new THREE.Vector3();
   private lowerTeethRestScale = new THREE.Vector3(1, 1, 1);
+  private lowerTeethRestQuat = new THREE.Quaternion();
   private tongueHandle: TongueMeshHandle | null = null;
   private mouthMaterials: THREE.Material[] = [];
   private builtMouthScales: {
@@ -1145,27 +1180,12 @@ export class ProceduralFaceRigController {
 
   private modifiedMeshes = new Set<THREE.SkinnedMesh>();
   private expressionMorphBindings: BakedExpressionMorphBinding[] = [];
-  private smoothMorphWeights: Record<ProcMorphName, number> = {
-    proc_browInnerUp: 0,
-    proc_browInnerDown: 0,
-    proc_browMidUp: 0,
-    proc_browMidDown: 0,
-    proc_browOuterUp: 0,
-    proc_browOuterDown: 0,
-    proc_mouthSmile: 0,
-    proc_mouthFrown: 0,
-    proc_mouthWide: 0,
-    proc_mouthPucker: 0,
-    proc_upperLipLift: 0,
-    proc_lowerLipDrop: 0,
-    proc_mouthClose: 0,
-    proc_mouthCloseSides: 0,
-    proc_mouthCloseTuck: 0,
-    proc_cheekPuff: 0,
-    proc_nostrilFlare: 0,
-  };
+  private smoothMorphWeights: Record<ProcMorphName, number> = createEmptySmoothMorphWeights();
   private settings: ProceduralFaceRigSettings | null = null;
   private boneMap: Partial<Record<RigBoneRole, string>> | undefined;
+  private lastFullBakeSig = '';
+  private lastEyeSig = '';
+  private lastMouthSig = '';
   private stats: ProceduralFaceRigStats = {
     headBoneName: null,
     upperJawBoneInjected: false,
@@ -1188,6 +1208,7 @@ export class ProceduralFaceRigController {
   private smoothLowerJawRad = 0;
   private smoothUpperJawRad = 0;
   private smoothJawCloseLift = 0;
+  private smoothJawForward = 0;
   private smoothEyeYaw = 0;
   private smoothEyePitch = 0;
   private smoothUpperLidRad = -0.92;
@@ -1200,9 +1221,11 @@ export class ProceduralFaceRigController {
   private smoothUpperTeethSlide = 0;
   private smoothUpperTeethDepth = 0;
   private smoothUpperTeethHeight = 0;
+  private smoothUpperTeethPitch = 0;
   private smoothLowerTeethSlide = 0;
   private smoothLowerTeethDepth = 0;
   private smoothLowerTeethHeight = 0;
+  private smoothLowerTeethPitch = 0;
 
   private cameraWorldPos = new THREE.Vector3(0, 1.5, 2.2);
   private hasCameraWorldPos = false;
@@ -1264,6 +1287,107 @@ export class ProceduralFaceRigController {
     this.blinkTimer = 0;
   }
 
+  private computeBakeSignatures(
+    cfg: ProceduralFaceRigSettings,
+    headBone: THREE.Bone,
+    boneMap?: Partial<Record<RigBoneRole, string>>
+  ): { fullBakeSig: string; eyeSig: string; mouthSig: string } {
+    const lm = ensureExpressionLandmarks(cfg);
+    const fullBakeSig = JSON.stringify([
+      headBone.uuid,
+      boneMap?.head ?? '',
+      Boolean(cfg.enableJawSkinning),
+      cfg.enableExpressionMorphs !== false,
+      cfg.mouthCloseReach ?? 1.45,
+      cfg.mouthCloseBalance ?? 0.15,
+      cfg.eyeL,
+      cfg.eyeR,
+      cfg.upperJawPivot,
+      cfg.lowerJawPivot,
+      cfg.mouthCavity,
+      lm,
+    ]);
+    const eyeSig = JSON.stringify([
+      Boolean(cfg.showEyes),
+      cfg.showIris !== false,
+      cfg.irisColor,
+      cfg.irisSize ?? 1.0,
+      cfg.showPupil !== false,
+      cfg.pupilColor ?? '#090A0F',
+      cfg.pupilSize,
+      cfg.showUpperLid !== false,
+      cfg.showLowerLid !== false,
+      cfg.upperLidRest ?? 1.0,
+      cfg.lowerLidRest ?? 1.0,
+      cfg.eyelidColor,
+      cfg.showEyeSocketFill !== false,
+      cfg.eyeSocketSize ?? 1.32,
+      cfg.eyeL,
+      cfg.eyeR,
+    ]);
+    const mouthParts = ensureMouthPartAnchors(cfg);
+    const mouthSig = JSON.stringify([
+      Boolean(cfg.showMouthInternals),
+      cfg.showMouthCavity !== false,
+      cfg.upperTeethStyle ?? 'rounded',
+      cfg.lowerTeethStyle ?? 'rounded',
+      cfg.upperTeethGap ?? 1.0,
+      cfg.lowerTeethGap ?? 1.0,
+      cfg.buckTeethSize ?? 1.15,
+      cfg.buckTeethTopWidth ?? 0.9,
+      cfg.buckTeethBottomWidth ?? 1.08,
+      cfg.buckTeethFlatness ?? 0,
+      cfg.toothColor ?? '#F7F3E9',
+      cfg.tongueColor ?? '#D86776',
+      cfg.mouthCavity,
+      cfg.upperJawPivot.position,
+      cfg.lowerJawPivot.position,
+      mouthParts.upperTeeth,
+      mouthParts.lowerTeeth,
+      mouthParts.tongue,
+    ]);
+    return { fullBakeSig, eyeSig, mouthSig };
+  }
+
+  private disposeEyes() {
+    disposeGroupTree(this.eyesGroup);
+    this.eyesGroup = null;
+    this.eyeAssemblies = [];
+    this.eyeTexture?.dispose();
+    this.eyeTexture = null;
+    this.eyeMaterial?.dispose();
+    this.eyeMaterial = null;
+    this.eyelidMaterial?.dispose();
+    this.eyelidMaterial = null;
+    this.socketFillMaterial?.dispose();
+    this.socketFillMaterial = null;
+    this.stats.eyesSpawned = false;
+  }
+
+  private disposeMouthInternals() {
+    disposeGroupTree(this.upperTeethGroup);
+    disposeGroupTree(this.lowerTeethGroup);
+    if (this.tongueHandle) {
+      this.tongueHandle.mesh.parent?.remove(this.tongueHandle.mesh);
+      this.tongueHandle.geometry.dispose();
+      this.tongueHandle = null;
+    }
+    disposeGroupTree(this.mouthCavityGroup);
+    this.mouthMaterials.forEach((m) => m.dispose());
+    this.mouthMaterials = [];
+    this.mouthCavityGroup = null;
+    this.upperTeethGroup = null;
+    this.lowerTeethGroup = null;
+    this.upperTeethRestPos.set(0, 0, 0);
+    this.upperTeethRestScale.set(1, 1, 1);
+    this.upperTeethRestQuat.identity();
+    this.lowerTeethRestPos.set(0, 0, 0);
+    this.lowerTeethRestScale.set(1, 1, 1);
+    this.lowerTeethRestQuat.identity();
+    this.builtMouthScales = null;
+    this.stats.mouthInternalsSpawned = false;
+  }
+
   /**
    * Rebuilds/updates procedural bones, vertex skinning, eyes, eyelids, mouth cavity,
    * teeth, tongue, and interactive Face Setup gizmos cleanly at rest pose.
@@ -1289,10 +1413,44 @@ export class ProceduralFaceRigController {
     const prevGuides = this.guidesVisible;
     const prevSelected = this.selectedGizmoId;
     const wasActive = Boolean(this.settings?.enabled && this.headBone === headBone);
+    const sigs = this.computeBakeSignatures(next, headBone, boneMap);
+
+    // Fast path: when jaw skinning & baked expression morph geometry didn't change,
+    // update eyes / mouth internals / runtime parameters without tearing down SkinnedMeshes.
+    if (
+      wasActive &&
+      sigs.fullBakeSig === this.lastFullBakeSig &&
+      this.anchorRoot &&
+      this.upperJawBone &&
+      this.lowerJawBone
+    ) {
+      this.settings = cloneProceduralFaceRigSettings(next) ?? null;
+      if (!this.settings) return;
+      this.settings.landmarks = ensureExpressionLandmarks(this.settings);
+      if (sigs.eyeSig !== this.lastEyeSig) {
+        this.disposeEyes();
+        if (this.settings.showEyes) {
+          this.buildProceduralEyes(this.anchorRoot, this.settings);
+        }
+        this.lastEyeSig = sigs.eyeSig;
+      }
+      if (sigs.mouthSig !== this.lastMouthSig) {
+        this.disposeMouthInternals();
+        if (this.settings.showMouthInternals) {
+          this.buildMouthInternals(this.anchorRoot, this.upperJawBone, this.lowerJawBone, this.settings);
+        }
+        this.lastMouthSig = sigs.mouthSig;
+      }
+      this.setGuidesVisible(prevGuides, prevSelected);
+      this.syncGizmoVisualsOnly(this.settings);
+      return;
+    }
+
     const prevSmoothMorphs = wasActive ? { ...this.smoothMorphWeights } : null;
     const prevLowerJawRad = this.smoothLowerJawRad;
     const prevUpperJawRad = this.smoothUpperJawRad;
     const prevJawCloseLift = this.smoothJawCloseLift;
+    const prevJawForward = this.smoothJawForward;
     const prevUpperLidRad = this.smoothUpperLidRad;
     const prevLowerLidRad = this.smoothLowerLidRad;
     const prevEyeYaw = this.smoothEyeYaw;
@@ -1308,6 +1466,9 @@ export class ProceduralFaceRigController {
     this.settings.landmarks = ensureExpressionLandmarks(this.settings);
     this.headBone = headBone;
     this.stats.headBoneName = headBone.name;
+    this.lastFullBakeSig = sigs.fullBakeSig;
+    this.lastEyeSig = sigs.eyeSig;
+    this.lastMouthSig = sigs.mouthSig;
 
     // Build character-aligned anchor root parented directly to Head bone
     const { localQuat, localScale, worldMatrix, worldMatrixInv } = computeAnchorRootTransform(
@@ -1384,6 +1545,7 @@ export class ProceduralFaceRigController {
       this.smoothLowerJawRad = prevLowerJawRad;
       this.smoothUpperJawRad = prevUpperJawRad;
       this.smoothJawCloseLift = prevJawCloseLift;
+      this.smoothJawForward = prevJawForward;
       this.smoothUpperLidRad = prevUpperLidRad;
       this.smoothLowerLidRad = prevLowerLidRad;
       this.smoothEyeYaw = prevEyeYaw;
@@ -1970,7 +2132,8 @@ export class ProceduralFaceRigController {
       toothMat,
       gumMat,
       cfg.upperTeethStyle ?? 'rounded',
-      buckOpts
+      buckOpts,
+      cfg.upperTeethGap ?? 1.0
     );
     upperTeeth.position.set(utx - ux, uty - uy, utz - uz);
     applyAnchorRotation(upperTeeth, parts.upperTeeth.rotationDeg);
@@ -1978,6 +2141,7 @@ export class ProceduralFaceRigController {
     this.upperTeethGroup = upperTeeth;
     this.upperTeethRestPos.copy(upperTeeth.position);
     this.upperTeethRestScale.copy(upperTeeth.scale);
+    this.upperTeethRestQuat.copy(upperTeeth.quaternion);
 
     // 3. Stylized Lower Teeth parented directly to Lower_Jaw bone at its independent anchor
     const [lx, ly, lz] = cfg.lowerJawPivot.position;
@@ -1987,7 +2151,8 @@ export class ProceduralFaceRigController {
       toothMat,
       gumMat,
       cfg.lowerTeethStyle ?? 'rounded',
-      buckOpts
+      buckOpts,
+      cfg.lowerTeethGap ?? 1.0
     );
     lowerTeeth.position.set(ltx - lx, lty - ly, ltz - lz);
     applyAnchorRotation(lowerTeeth, parts.lowerTeeth.rotationDeg);
@@ -1995,6 +2160,7 @@ export class ProceduralFaceRigController {
     this.lowerTeethGroup = lowerTeeth;
     this.lowerTeethRestPos.copy(lowerTeeth.position);
     this.lowerTeethRestScale.copy(lowerTeeth.scale);
+    this.lowerTeethRestQuat.copy(lowerTeeth.quaternion);
 
     // 4. Curved 3D Tongue parented directly to Lower_Jaw bone at its independent anchor
     const tongue = buildProceduralTongue(parts.tongue.scale, tongueMat);
@@ -2472,6 +2638,7 @@ export class ProceduralFaceRigController {
       }
       this.upperTeethRestPos.copy(this.upperTeethGroup.position);
       this.upperTeethRestScale.copy(this.upperTeethGroup.scale);
+      this.upperTeethRestQuat.copy(this.upperTeethGroup.quaternion);
     }
     const [lx, ly, lz] = cfg.lowerJawPivot.position;
     if (this.lowerTeethGroup) {
@@ -2490,6 +2657,7 @@ export class ProceduralFaceRigController {
       }
       this.lowerTeethRestPos.copy(this.lowerTeethGroup.position);
       this.lowerTeethRestScale.copy(this.lowerTeethGroup.scale);
+      this.lowerTeethRestQuat.copy(this.lowerTeethGroup.quaternion);
     }
     if (this.tongueHandle) {
       this.tongueHandle.mesh.position.set(
@@ -2591,6 +2759,7 @@ export class ProceduralFaceRigController {
     let targetLowerNorm = 0;
     let targetUpperNorm = 0;
     let targetMouthClose = closeRest;
+    let targetJawForward = 0;
     let targetUpperOpen = normalizedFace ? normalizedFace.upperLidOpen : 1;
     let targetLowerOpen = normalizedFace ? normalizedFace.lowerLidOpen : 1;
     let targetTongueTip = 0;
@@ -2669,7 +2838,7 @@ export class ProceduralFaceRigController {
     } else if (viseme) {
       const intensity = THREE.MathUtils.clamp(viseme.mouthIntensity ?? 1, 0.15, 1.5);
       const visClose = THREE.MathUtils.clamp(viseme.close ?? 0, 0, 1);
-      const closeFade = Math.max(0, 1 - visClose * 1.05);
+      const closeFade = Math.max(0, 1 - visClose * 0.85);
       const openAh = THREE.MathUtils.clamp(viseme.openAh ?? 0, 0, 1.4);
       const roundOo = THREE.MathUtils.clamp(viseme.roundOo ?? 0, 0, 1.4);
       const wideEe = THREE.MathUtils.clamp(viseme.wideEe ?? 0, 0, 1.4);
@@ -2677,6 +2846,7 @@ export class ProceduralFaceRigController {
       const snarl = THREE.MathUtils.clamp(viseme.snarl ?? 0, -1, 1);
       const teeth = THREE.MathUtils.clamp(viseme.teeth ?? 0, 0, 1.4);
       const upperCurve = THREE.MathUtils.clamp(viseme.upperMouthCurve ?? 0, -1, 1.3);
+      const mouthFunnelO = THREE.MathUtils.clamp(viseme.mouthFunnelO ?? 0, 0, 1.2);
       const energy = THREE.MathUtils.clamp(viseme.energy ?? 0, 0, 1);
 
       const directJaw =
@@ -2684,13 +2854,15 @@ export class ProceduralFaceRigController {
           ? viseme.jawBoneAmount
           : null;
 
+      // Explicit open/funnel/teeth channels still move the jaw even if visClose is non-zero (e.g. tuning MBP preset).
+      // Pure closed visemes (mbp default) keep openAh/roundOo/teeth at 0, so targetLowerNorm stays 0.
+      const openDrive =
+        openAh * 0.9 + roundOo * 0.42 + mouthFunnelO * 0.48 + wideEe * 0.25 + teeth * 0.24;
       targetLowerNorm =
         directJaw !== null
           ? THREE.MathUtils.clamp(directJaw, 0, 1.25)
           : THREE.MathUtils.clamp(
-              (openAh * 0.9 + roundOo * 0.42 + wideEe * 0.25 + teeth * 0.24 + energy * 0.12) *
-                closeFade *
-                intensity,
+              (openDrive + energy * 0.12 * closeFade) * intensity,
               0,
               1.25
             );
@@ -2701,12 +2873,13 @@ export class ProceduralFaceRigController {
           Math.max(0, upperCurve) * 0.48 +
           Math.max(0, snarl) * 0.55 +
           smile * 0.22 +
-          Math.max(0, energy - 0.55) * 0.3) *
-          closeFade *
+          Math.max(0, energy - 0.55) * 0.3 * closeFade) *
           intensity,
         0,
         1.15
       );
+
+      targetJawForward = THREE.MathUtils.clamp(viseme.jawForward ?? 0, -1, 1);
 
       const restYield = 1 - THREE.MathUtils.clamp(targetLowerNorm * 3.5, 0, 1);
       const idleClose = !viseme.isSpeaking ? closeRest : closeRest * restYield;
@@ -2746,9 +2919,10 @@ export class ProceduralFaceRigController {
     }
 
     // Smooth exponential damping on jaws (positive X lowers jaw open; negative X closes/seals upward)
-    const jawCloseYield = 1 - THREE.MathUtils.clamp(targetLowerNorm * 4, 0, 1);
+    const jawCloseYield = 1 - THREE.MathUtils.clamp(targetLowerNorm * 3.6, 0, 1);
+    const effectiveMouthClose = targetMouthClose * jawCloseYield;
     const desiredLowerJawRad =
-      targetLowerNorm * maxLowerRad - targetMouthClose * maxCloseRad * jawCloseYield;
+      targetLowerNorm * maxLowerRad - effectiveMouthClose * maxCloseRad;
     this.smoothLowerJawRad = THREE.MathUtils.damp(
       this.smoothLowerJawRad,
       desiredLowerJawRad,
@@ -2756,10 +2930,16 @@ export class ProceduralFaceRigController {
       safeDt
     );
     const maxCloseLiftMeters = Math.max(0.012, cfg.mouthCavity.scale[1]) * 0.68 * closeLiftNorm;
-    const desiredJawCloseLift = targetMouthClose * maxCloseLiftMeters * jawCloseYield;
+    const desiredJawCloseLift = effectiveMouthClose * maxCloseLiftMeters;
     this.smoothJawCloseLift = THREE.MathUtils.damp(
       this.smoothJawCloseLift,
       desiredJawCloseLift,
+      18,
+      safeDt
+    );
+    this.smoothJawForward = THREE.MathUtils.damp(
+      this.smoothJawForward,
+      targetJawForward,
       18,
       safeDt
     );
@@ -2785,8 +2965,13 @@ export class ProceduralFaceRigController {
       }
       _qTmp.setFromAxisAngle(_vA, this.smoothLowerJawRad);
       this.lowerJawBone.quaternion.copy(this.lowerJawRestQuat).multiply(_qTmp);
+      const maxJawFwdMeters = Math.max(0.01, cfg.mouthCavity.scale[2] * 0.28);
       _vB
-        .set(0, this.smoothJawCloseLift * this.anchorLocalScale, 0)
+        .set(
+          0,
+          this.smoothJawCloseLift * this.anchorLocalScale,
+          this.smoothJawForward * maxJawFwdMeters * this.anchorLocalScale
+        )
         .applyQuaternion(this.anchorLocalQuat);
       this.lowerJawBone.position.copy(this.lowerJawRestPos).add(_vB);
     }
@@ -2807,20 +2992,22 @@ export class ProceduralFaceRigController {
       this.upperJawBone.quaternion.copy(this.upperJawRestQuat).multiply(_qTmp);
     }
 
-    // 2b. Procedural Upper & Lower Teeth Slide, Depth & Height (combines viseme, expression & auto mouth-close tuck)
+    // 2b. Procedural Upper & Lower Teeth Slide, Depth, Height & Pitch (combines viseme, expression & auto mouth-close tuck)
     const mouthAttachedToExpr = useTestPose
       ? tp?.attachMouth !== false
       : normalizedFace?.attachMouth !== false;
     const autoTeethCloseSlide = THREE.MathUtils.clamp(cfg.upperTeethCloseSlide ?? 0.25, 0, 1.5);
     const autoTeethCloseDepth = THREE.MathUtils.clamp(cfg.upperTeethCloseDepth ?? 0.15, 0, 1.5);
-    const closeTuckFactor = targetMouthClose * jawCloseYield;
+    const closeTuckFactor = effectiveMouthClose;
 
     const visUpperTeeth = !useTestPose && viseme ? (viseme.upperTeeth ?? 0) : 0;
     const visUpperDepth = !useTestPose && viseme ? (viseme.upperTeethDepth ?? 0) : 0;
     const visUpperHeight = !useTestPose && viseme ? (viseme.upperTeethThickness ?? 0) : 0;
+    const visUpperPitch = !useTestPose && viseme ? (viseme.upperTeethPitch ?? 0) : 0;
     const visLowerTeeth = !useTestPose && viseme ? (viseme.lowerTeeth ?? 0) : 0;
     const visLowerDepth = !useTestPose && viseme ? (viseme.lowerTeethDepth ?? 0) : 0;
     const visLowerHeight = !useTestPose && viseme ? (viseme.lowerTeethThickness ?? 0) : 0;
+    const visLowerPitch = !useTestPose && viseme ? (viseme.lowerTeethPitch ?? 0) : 0;
 
     const exprUpperTeeth = useTestPose
       ? (tp?.upperTeethSlide ?? 0)
@@ -2852,20 +3039,25 @@ export class ProceduralFaceRigController {
       1.2
     );
     const tgtUpperTeethHeight = THREE.MathUtils.clamp(visUpperHeight + exprUpperHeight, -1, 1);
+    const tgtUpperTeethPitch = THREE.MathUtils.clamp(visUpperPitch, -1, 1);
 
     const tgtLowerTeethSlide = THREE.MathUtils.clamp(visLowerTeeth + exprLowerTeeth, -1.25, 1.25);
     const tgtLowerTeethDepth = THREE.MathUtils.clamp(visLowerDepth + exprLowerDepth, -1.2, 1.2);
     const tgtLowerTeethHeight = THREE.MathUtils.clamp(visLowerHeight + exprLowerHeight, -1, 1);
+    const tgtLowerTeethPitch = THREE.MathUtils.clamp(visLowerPitch, -1, 1);
 
     this.smoothUpperTeethSlide = THREE.MathUtils.damp(this.smoothUpperTeethSlide, tgtUpperTeethSlide, 18, safeDt);
     this.smoothUpperTeethDepth = THREE.MathUtils.damp(this.smoothUpperTeethDepth, tgtUpperTeethDepth, 18, safeDt);
     this.smoothUpperTeethHeight = THREE.MathUtils.damp(this.smoothUpperTeethHeight, tgtUpperTeethHeight, 18, safeDt);
+    this.smoothUpperTeethPitch = THREE.MathUtils.damp(this.smoothUpperTeethPitch, tgtUpperTeethPitch, 18, safeDt);
     this.smoothLowerTeethSlide = THREE.MathUtils.damp(this.smoothLowerTeethSlide, tgtLowerTeethSlide, 18, safeDt);
     this.smoothLowerTeethDepth = THREE.MathUtils.damp(this.smoothLowerTeethDepth, tgtLowerTeethDepth, 18, safeDt);
     this.smoothLowerTeethHeight = THREE.MathUtils.damp(this.smoothLowerTeethHeight, tgtLowerTeethHeight, 18, safeDt);
+    this.smoothLowerTeethPitch = THREE.MathUtils.damp(this.smoothLowerTeethPitch, tgtLowerTeethPitch, 18, safeDt);
 
     if (this.upperTeethGroup || this.lowerTeethGroup) {
       const toothAnchors = ensureMouthPartAnchors(cfg);
+      const maxTeethPitchRad = THREE.MathUtils.degToRad(26);
       if (this.upperTeethGroup) {
         const uSpanY = Math.max(0.014, toothAnchors.upperTeeth.scale[1] * 0.56);
         const uSpanZ = Math.max(0.012, toothAnchors.upperTeeth.scale[2] * 0.36);
@@ -2880,6 +3072,8 @@ export class ProceduralFaceRigController {
           this.upperTeethRestScale.y * Math.max(0.25, 1 + this.smoothUpperTeethHeight * 0.55),
           this.upperTeethRestScale.z
         );
+        _qTmp.setFromAxisAngle(_axisX, -this.smoothUpperTeethPitch * maxTeethPitchRad);
+        this.upperTeethGroup.quaternion.copy(this.upperTeethRestQuat).multiply(_qTmp);
       }
       if (this.lowerTeethGroup) {
         const lSpanY = Math.max(0.014, toothAnchors.lowerTeeth.scale[1] * 0.5);
@@ -2895,6 +3089,8 @@ export class ProceduralFaceRigController {
           this.lowerTeethRestScale.y * Math.max(0.25, 1 + this.smoothLowerTeethHeight * 0.55),
           this.lowerTeethRestScale.z
         );
+        _qTmp.setFromAxisAngle(_axisX, this.smoothLowerTeethPitch * maxTeethPitchRad);
+        this.lowerTeethGroup.quaternion.copy(this.lowerTeethRestQuat).multiply(_qTmp);
       }
     }
 
@@ -3005,30 +3201,105 @@ export class ProceduralFaceRigController {
         strength: cfg.expressionStrength ?? 1.0,
         speechOpenEnergy: speechEnergy,
       });
-      // Also allow live speech visemes (smile/wide/round/snarl/close) to drive mouth corners & seal lips when speaking
-      if (!useTestPose && viseme) {
-        const vSmile = THREE.MathUtils.clamp(viseme.smile ?? 0, 0, 1.2) * 0.55;
-        const vWide = THREE.MathUtils.clamp(viseme.wideEe ?? 0, 0, 1.2) * 0.62;
-        const vRound = THREE.MathUtils.clamp(viseme.roundOo ?? 0, 0, 1.2) * 0.65;
-        const vSnarl = THREE.MathUtils.clamp(viseme.snarl ?? 0, 0, 1) * 0.55;
-        if (vSmile > targetMorphs.proc_mouthSmile) targetMorphs.proc_mouthSmile = vSmile;
-        if (vWide > targetMorphs.proc_mouthWide) targetMorphs.proc_mouthWide = vWide;
-        if (vRound > targetMorphs.proc_mouthPucker) targetMorphs.proc_mouthPucker = vRound;
-        if (vSnarl > targetMorphs.proc_upperLipLift) targetMorphs.proc_upperLipLift = vSnarl;
-      }
 
       const closeStr = THREE.MathUtils.clamp(cfg.expressionStrength ?? 1.0, 0.35, 1.35);
-      const baseClose = Math.max(targetMouthClose * closeStr, targetMorphs.proc_mouthClose);
+      const baseClose = Math.max(
+        effectiveMouthClose * closeStr,
+        targetMorphs.proc_mouthClose * jawCloseYield
+      );
       const frontScale = THREE.MathUtils.clamp(cfg.mouthCloseFront ?? 1.0, 0, 2.5);
       const sidesScale = THREE.MathUtils.clamp(cfg.mouthCloseSides ?? 1.25, 0, 2.8);
       const tuckScale = THREE.MathUtils.clamp(cfg.mouthCloseTuck ?? 0.4, -0.5, 1.8);
       targetMorphs.proc_mouthClose = baseClose * frontScale;
       targetMorphs.proc_mouthCloseSides = baseClose * sidesScale;
       targetMorphs.proc_mouthCloseTuck = baseClose * tuckScale;
-      if (targetMouthClose > 0.02) {
-        const sealAtten = 1 - Math.min(1, targetMouthClose);
+
+      // Attenuate background facial expression lip separation ONLY before applying explicit viseme sliders
+      if (effectiveMouthClose > 0.02) {
+        const sealAtten = 1 - Math.min(1, effectiveMouthClose);
         targetMorphs.proc_upperLipLift *= sealAtten;
         targetMorphs.proc_lowerLipDrop *= sealAtten;
+      }
+
+      // Apply all live speech viseme mouth/lip controls (works seamlessly even when close === 1 on MBP)
+      if (!useTestPose && viseme) {
+        const vSmile = THREE.MathUtils.clamp(viseme.smile ?? 0, 0, 1.4) * 0.72;
+        const vWide = THREE.MathUtils.clamp(viseme.wideEe ?? 0, 0, 1.4) * 0.75;
+        const vRound = THREE.MathUtils.clamp(viseme.roundOo ?? 0, 0, 1.4) * 0.72;
+        const vPursed = THREE.MathUtils.clamp(viseme.pursed ?? 0, 0, 1.2) * 0.85;
+        const vSnarl = THREE.MathUtils.clamp(viseme.snarl ?? 0, -1, 1);
+        const vTeeth = THREE.MathUtils.clamp(viseme.teeth ?? 0, 0, 1.4);
+        const vUpperCurve = THREE.MathUtils.clamp(viseme.upperMouthCurve ?? 0, -1, 1.3);
+        const vMouthSize = THREE.MathUtils.clamp(viseme.mouthSize ?? 0, -1, 1);
+
+        const vUpperLipPurse = THREE.MathUtils.clamp(viseme.upperLipPurse ?? 0, 0, 1.2);
+        const vLowerLipPurse = THREE.MathUtils.clamp(viseme.lowerLipPurse ?? 0, 0, 1.2);
+        const vMouthFunnelO = THREE.MathUtils.clamp(viseme.mouthFunnelO ?? 0, 0, 1.2);
+        const vLipFlatten = THREE.MathUtils.clamp(viseme.lipFlatten ?? 0, 0, 1.2);
+        const vUpperLipRoll = THREE.MathUtils.clamp(viseme.upperLipRoll ?? 0, -1, 1);
+        const vLowerLipRoll = THREE.MathUtils.clamp(viseme.lowerLipRoll ?? 0, -1, 1);
+        const vUpperLipRaise = THREE.MathUtils.clamp(viseme.upperLipRaise ?? 0, -1, 1);
+        const vLowerLipRaise = THREE.MathUtils.clamp(viseme.lowerLipRaise ?? 0, -1, 1);
+        const vCheekPuff = THREE.MathUtils.clamp(viseme.cheekPuff ?? 0, -0.35, 1);
+
+        if (vSmile > targetMorphs.proc_mouthSmile) targetMorphs.proc_mouthSmile = vSmile;
+        if (vWide > targetMorphs.proc_mouthWide) targetMorphs.proc_mouthWide = vWide;
+        const vPucker = Math.max(vRound, vPursed);
+        if (vPucker > targetMorphs.proc_mouthPucker) targetMorphs.proc_mouthPucker = vPucker;
+
+        // Snarl (+ raises upper lip & nostrils, - deepens frown) + Teeth exposure lift/drop
+        const vUpperReveal = Math.max(0, vSnarl) * 0.72 + vTeeth * 0.32;
+        if (vUpperReveal > targetMorphs.proc_upperLipLift) targetMorphs.proc_upperLipLift = vUpperReveal;
+        if (vSnarl < 0) {
+          targetMorphs.proc_mouthFrown = Math.max(targetMorphs.proc_mouthFrown, -vSnarl * 0.72);
+        }
+        if (vSnarl > 0) {
+          targetMorphs.proc_nostrilFlare = Math.max(targetMorphs.proc_nostrilFlare, vSnarl * 0.55);
+        }
+        if (vTeeth > 0) {
+          targetMorphs.proc_lowerLipDrop = Math.max(targetMorphs.proc_lowerLipDrop, vTeeth * 0.35);
+        }
+
+        // Independent per-lip controls
+        targetMorphs.proc_upperLipPurse = vUpperLipPurse;
+        targetMorphs.proc_lowerLipPurse = vLowerLipPurse;
+        targetMorphs.proc_mouthFunnelO = vMouthFunnelO;
+        targetMorphs.proc_lipFlatten = vLipFlatten;
+
+        if (vUpperLipRoll >= 0) targetMorphs.proc_upperLipRollIn = vUpperLipRoll;
+        else targetMorphs.proc_upperLipFlareOut = -vUpperLipRoll;
+
+        if (vLowerLipRoll >= 0) targetMorphs.proc_lowerLipRollIn = vLowerLipRoll;
+        else targetMorphs.proc_lowerLipFlareOut = -vLowerLipRoll;
+
+        if (vUpperLipRaise >= 0) {
+          targetMorphs.proc_upperLipLift = Math.max(targetMorphs.proc_upperLipLift, vUpperLipRaise * 0.95);
+        } else {
+          targetMorphs.proc_upperLipDrop = -vUpperLipRaise * 0.95;
+        }
+
+        if (vLowerLipRaise >= 0) {
+          targetMorphs.proc_lowerLipRaise = vLowerLipRaise * 0.95;
+        } else {
+          targetMorphs.proc_lowerLipDrop = Math.max(targetMorphs.proc_lowerLipDrop, -vLowerLipRaise * 0.95);
+        }
+
+        if (vUpperCurve >= 0) targetMorphs.proc_upperLipCurveUp = vUpperCurve * 0.9;
+        else targetMorphs.proc_upperLipCurveDown = -vUpperCurve * 0.9;
+
+        if (vMouthSize >= 0) targetMorphs.proc_mouthGrow = vMouthSize;
+        else targetMorphs.proc_mouthShrink = -vMouthSize;
+
+        if (Math.abs(vCheekPuff) > 0.01) {
+          targetMorphs.proc_cheekPuff = Math.max(-0.35, Math.min(1, targetMorphs.proc_cheekPuff + vCheekPuff));
+        }
+
+        // Flattening lips also damps active smile/frown U-curvature
+        if (vLipFlatten > 0.01) {
+          const curveDamp = Math.max(0.15, 1 - vLipFlatten * 0.78);
+          targetMorphs.proc_mouthSmile *= curveDamp;
+          targetMorphs.proc_mouthFrown *= curveDamp;
+        }
       }
 
       for (let m = 0; m < PROC_MORPH_NAMES.length; m++) {
@@ -3136,34 +3407,9 @@ export class ProceduralFaceRigController {
       this.smoothMorphWeights[name] = 0;
     }
 
-    const disposeGroup = (group: THREE.Object3D | null) => {
-      if (!group) return;
-      group.parent?.remove(group);
-      const geos = new Set<THREE.BufferGeometry>();
-      const mats = new Set<THREE.Material>();
-      group.traverse((obj) => {
-        const m = obj as THREE.Mesh;
-        const l = obj as THREE.Line;
-        if (m.isMesh || l.isLine) {
-          if (m.geometry) geos.add(m.geometry);
-          if (Array.isArray(m.material)) m.material.forEach((mm) => mats.add(mm));
-          else if (m.material) mats.add(m.material);
-        }
-      });
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
-    };
-
-    disposeGroup(this.upperTeethGroup);
-    disposeGroup(this.lowerTeethGroup);
-    if (this.tongueHandle) {
-      this.tongueHandle.mesh.parent?.remove(this.tongueHandle.mesh);
-      this.tongueHandle.geometry.dispose();
-      this.tongueHandle = null;
-    }
-    disposeGroup(this.mouthCavityGroup);
-    disposeGroup(this.eyesGroup);
-    disposeGroup(this.gizmosGroup);
+    this.disposeMouthInternals();
+    this.disposeEyes();
+    disposeGroupTree(this.gizmosGroup);
 
     if (this.upperJawBone) {
       this.upperJawBone.parent?.remove(this.upperJawBone);
@@ -3178,39 +3424,26 @@ export class ProceduralFaceRigController {
       this.anchorRoot = null;
     }
 
-    this.eyeTexture?.dispose();
-    this.eyeTexture = null;
-    this.eyeMaterial?.dispose();
-    this.eyeMaterial = null;
-    this.eyelidMaterial?.dispose();
-    this.eyelidMaterial = null;
-    this.socketFillMaterial?.dispose();
-    this.socketFillMaterial = null;
-    this.mouthMaterials.forEach((m) => m.dispose());
-    this.mouthMaterials = [];
     this.smoothLowerJawRad = 0;
     this.smoothUpperJawRad = 0;
     this.smoothJawCloseLift = 0;
+    this.smoothJawForward = 0;
     this.smoothUpperTeethSlide = 0;
     this.smoothUpperTeethDepth = 0;
     this.smoothUpperTeethHeight = 0;
+    this.smoothUpperTeethPitch = 0;
     this.smoothLowerTeethSlide = 0;
     this.smoothLowerTeethDepth = 0;
     this.smoothLowerTeethHeight = 0;
+    this.smoothLowerTeethPitch = 0;
 
-    this.eyesGroup = null;
-    this.eyeAssemblies = [];
-    this.mouthCavityGroup = null;
-    this.upperTeethGroup = null;
-    this.lowerTeethGroup = null;
-    this.upperTeethRestPos.set(0, 0, 0);
-    this.upperTeethRestScale.set(1, 1, 1);
-    this.lowerTeethRestPos.set(0, 0, 0);
-    this.lowerTeethRestScale.set(1, 1, 1);
     this.gizmosGroup = null;
     this.guideCurveLines = null;
     this.gizmos.clear();
     this.headBone = null;
+    this.lastFullBakeSig = '';
+    this.lastEyeSig = '';
+    this.lastMouthSig = '';
 
     this.stats = {
       headBoneName: null,
