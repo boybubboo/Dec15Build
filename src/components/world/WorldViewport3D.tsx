@@ -5,6 +5,7 @@ import { DrawnLocalViewIcon } from './DrawnWorldIcons';
 import type { WebGPURenderer } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js';
 import { HERO_START_ENTITY_ID } from '../../types/maker';
 import type {
@@ -809,10 +810,18 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     controls.target.set(0, 1.2, 0);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 8;
+    controls.minDistance = 2.2;
     controls.maxDistance = propsRef.current.worldEditorScope === 'worldMap' ? 1600 : 360;
     controls.maxPolarAngle = Math.PI * 0.47;
     syncControlsNavState(controls, shiftHeldRef.current);
+    const cancelCameraFly = () => {
+      if (sceneRefs.current) {
+        sceneRefs.current.flyActive = false;
+      }
+    };
+    attachCursorMagnify(controls, camera, renderer.domElement, {
+      onMagnifyStart: cancelCameraFly,
+    });
     controls.update();
 
     const saveCurrentCameraPose = () => {
@@ -825,11 +834,6 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       });
     };
     controls.addEventListener('change', saveCurrentCameraPose);
-    const cancelCameraFly = () => {
-      if (sceneRefs.current) {
-        sceneRefs.current.flyActive = false;
-      }
-    };
     controls.addEventListener('start', cancelCameraFly);
 
     const hemi = new THREE.HemisphereLight('#B8E4FF', '#5F7844', 0.75);
@@ -3668,10 +3672,11 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       controls.target.set(0, 1.2, 0);
       controls.enableDamping = !isSoftwareGl;
       controls.dampingFactor = 0.08;
-      controls.minDistance = 8;
+      controls.minDistance = 2.2;
       controls.maxDistance = propsRef.current.worldEditorScope === 'worldMap' ? 1600 : 360;
       controls.maxPolarAngle = Math.PI * 0.47;
       syncControlsNavState(controls, shiftHeldRef.current);
+      attachCursorMagnify(controls, camera, dom, { onMagnifyStart: cancelCameraFly });
       controls.update();
       controls.addEventListener('change', saveCurrentCameraPose);
       controls.addEventListener('start', cancelCameraFly);
@@ -6107,7 +6112,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
                 const dy = refs.camera.position.y - refs.controls.target.y;
                 const dz = refs.camera.position.z - refs.controls.target.z;
                 const curDist = Math.max(0.001, Math.hypot(dx, dy, dz));
-                const nextDist = Math.max(9, curDist * 0.78);
+                const nextDist = Math.max(2.2, curDist * 0.78);
                 refs.flyTargetLook.copy(refs.controls.target);
                 refs.flyTargetPos.set(
                   refs.controls.target.x + (dx / curDist) * nextDist,

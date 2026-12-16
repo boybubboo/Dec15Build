@@ -7,6 +7,7 @@ import {
   Bookmark,
   Box,
   Boxes,
+  BoxSelect,
   Camera,
   Check,
   CheckCircle2,
@@ -26,6 +27,7 @@ import {
   Layers,
   Link2,
   Lock,
+  Magnet,
   Mic,
   Minus,
   Pause,
@@ -157,11 +159,17 @@ import {
 } from '../motion/RigPreviewStage';
 import {
   cloneProceduralFaceRigSettings,
+  createDefaultProceduralFaceRigSettings,
   DEFAULT_FACE_RIG_TEST_POSE,
+  mirrorAnchorRotationX,
   type GuidedEyeSocketPickInput,
   type GuidedMouthArchPickInput,
   type ProceduralFaceRigStats,
 } from '../../three/facialRig/proceduralFaceRig';
+import {
+  ensureExpressionLandmarks,
+  EXPRESSION_LANDMARK_META,
+} from '../../three/facialRig/proceduralExpressionMorphs';
 import type { VoiceRigInspectionReport } from '../../three/characterMaker/mouthAnimator';
 import { SavedPosesSidebar } from '../motion/SavedPosesSidebar';
 import {
@@ -790,7 +798,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [rigPaused, setRigPaused] = useState<boolean>(false);
   const [rigPreviewSlot, setRigPreviewSlot] = useState<CustomClipSlot>('idle');
   const [rigSubTab, setRigSubTab] = useState<'body' | 'facial'>('body');
-  const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId>('eyeL');
+  const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId | null>('eyeL');
+  const [selectedFaceAnchors, setSelectedFaceAnchors] = useState<FaceAnchorId[]>(['eyeL']);
+  const [faceMarqueeMode, setFaceMarqueeMode] = useState<boolean>(false);
   const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
   const [showFaceGuides, setShowFaceGuides] = useState<boolean>(true);
   const [faceTestPose, setFaceTestPose] = useState<FaceRigTestPose>(DEFAULT_FACE_RIG_TEST_POSE);
@@ -872,6 +882,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     ((stepA: LogicChainStep, stepB: LogicChainStep) => number) | null
   >(null);
   const autoFitFaceRigRef = useRef<(() => ProceduralFaceRigSettings | null) | null>(null);
+  const snapFaceAnchorsToMeshRef = useRef<
+    ((ids: FaceAnchorId[]) => ProceduralFaceRigSettings | null) | null
+  >(null);
   const fitFaceEyesFromPicksRef = useRef<
     ((input: GuidedEyeSocketPickInput) => ProceduralFaceRigSettings | null) | null
   >(null);
@@ -1166,6 +1179,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     handleChangeFaceRigSettings({ ...fitted, enabled: true });
     setFacePickMode('idle');
     setSelectedFaceAnchor('eyeL');
+    setSelectedFaceAnchors(['eyeL']);
     flashToast('Fitted eyeballs to socket markers');
   }, [facePickPreview, effectiveRig?.proceduralFaceRig, handleChangeFaceRigSettings, flashToast]);
 
@@ -1186,6 +1200,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     handleChangeFaceRigSettings({ ...fitted, enabled: true });
     setFacePickMode('idle');
     setSelectedFaceAnchor('upperTeeth');
+    setSelectedFaceAnchors(['upperTeeth']);
     flashToast('Auto-inserted teeth, tongue & lip curve');
   }, [facePickPreview, effectiveRig?.proceduralFaceRig, handleChangeFaceRigSettings, flashToast]);
 
@@ -1236,6 +1251,92 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       flashToast('Cleared mouth arch curves');
     }
   }, [handleChangeFaceRigSettings, flashToast]);
+
+  const handleSelectSingleFaceAnchor = useCallback((id: FaceAnchorId | null) => {
+    setSelectedFaceAnchor(id);
+    setSelectedFaceAnchors(id ? [id] : []);
+  }, []);
+
+  const handleSelectFaceAnchors = useCallback((ids: FaceAnchorId[], primary: FaceAnchorId | null) => {
+    if (ids.length === 0 && primary === null) {
+      setSelectedFaceAnchors([]);
+      setSelectedFaceAnchor(null);
+      return;
+    }
+    const clean = ids.length > 0 ? ids : primary ? [primary] : [];
+    setSelectedFaceAnchors(clean);
+    setSelectedFaceAnchor(primary ?? clean[0] ?? null);
+  }, []);
+
+  const handleToggleFaceMarqueeMode = useCallback(() => {
+    setFacePickMode('idle');
+    setShowFaceGuides(true);
+    setFaceMarqueeMode((prev) => !prev);
+  }, []);
+
+  const handleSnapFaceAnchorsToMesh = useCallback(
+    (ids: FaceAnchorId[]) => {
+      const snapped = snapFaceAnchorsToMeshRef.current?.(ids);
+      if (!snapped) return;
+      handleChangeFaceRigSettings(snapped);
+      flashToast(
+        ids.length > 1
+          ? 'Snapped selected expression pins onto head mesh'
+          : 'Snapped expression pin onto head mesh'
+      );
+    },
+    [handleChangeFaceRigSettings, flashToast]
+  );
+
+  const handleToggleFaceSymmetryX = useCallback(() => {
+    const base =
+      cloneProceduralFaceRigSettings(effectiveRig?.proceduralFaceRig) ??
+      createDefaultProceduralFaceRigSettings();
+    base.symmetryX = !base.symmetryX;
+    if (base.symmetryX) {
+      base.eyeR = {
+        position: [-Math.abs(base.eyeL.position[0]), base.eyeL.position[1], base.eyeL.position[2]],
+        radius: base.eyeL.radius,
+        ...(base.eyeL.rotationDeg
+          ? { rotationDeg: mirrorAnchorRotationX(base.eyeL.rotationDeg) }
+          : {}),
+      };
+      base.eyeL.position[0] = Math.abs(base.eyeL.position[0]);
+      base.upperJawPivot.position[0] = 0;
+      base.lowerJawPivot.position[0] = 0;
+      base.mouthCavity.position[0] = 0;
+      const lm = ensureExpressionLandmarks(base);
+      base.landmarks = lm;
+      for (const meta of EXPRESSION_LANDMARK_META) {
+        if (meta.midline) {
+          lm[meta.id].position[0] = 0;
+        } else if (meta.id.endsWith('L') && meta.mirrorPair) {
+          lm[meta.id].position[0] = Math.abs(lm[meta.id].position[0]);
+          lm[meta.mirrorPair].position = [
+            -lm[meta.id].position[0],
+            lm[meta.id].position[1],
+            lm[meta.id].position[2],
+          ];
+          lm[meta.mirrorPair].radius = lm[meta.id].radius;
+        }
+      }
+    }
+    handleChangeFaceRigSettings(base);
+  }, [effectiveRig?.proceduralFaceRig, handleChangeFaceRigSettings]);
+
+  const handleToggleFaceSnapToMesh = useCallback(() => {
+    const base =
+      cloneProceduralFaceRigSettings(effectiveRig?.proceduralFaceRig) ??
+      createDefaultProceduralFaceRigSettings();
+    base.snapToMesh = !(base.snapToMesh !== false);
+    handleChangeFaceRigSettings(base);
+  }, [effectiveRig?.proceduralFaceRig, handleChangeFaceRigSettings]);
+
+  useEffect(() => {
+    if (facePickMode !== 'idle' || studioMode !== 'rig' || rigSubTab !== 'facial') {
+      setFaceMarqueeMode(false);
+    }
+  }, [facePickMode, studioMode, rigSubTab]);
 
   // Once the 3D rig reports its real boneNames/boneMap, remap an unedited initial built-in draft
   // so joint sliders and keyframes align 1:1 with the character's actual bone names.
@@ -4363,13 +4464,17 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 onVoiceRigInspected={setVoiceRigReport}
                 faceSetupMode={isFacialRigActive}
                 selectedFaceAnchor={selectedFaceAnchor}
+                selectedFaceAnchors={selectedFaceAnchors}
+                faceMarqueeMode={faceMarqueeMode}
                 faceGizmoMode={faceGizmoMode}
                 showFaceGuides={showFaceGuides}
                 faceTestPose={faceTestPose}
-                onSelectFaceAnchor={setSelectedFaceAnchor}
+                onSelectFaceAnchor={handleSelectSingleFaceAnchor}
+                onSelectFaceAnchors={handleSelectFaceAnchors}
                 onChangeFaceRig={handleChangeFaceRigSettings}
                 onFaceRigStatsChange={setFaceRigStats}
                 autoFitFaceRigRef={autoFitFaceRigRef}
+                snapFaceAnchorsToMeshRef={snapFaceAnchorsToMeshRef}
                 fitFaceEyesFromPicksRef={fitFaceEyesFromPicksRef}
                 fitFaceMouthFromPicksRef={fitFaceMouthFromPicksRef}
                 facePickMode={facePickMode}
@@ -4483,6 +4588,51 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     <Eye size={11} />
                     <span>{showFaceGuides ? 'Guides On' : 'Guides'}</span>
                   </button>
+                  <div className="flex items-center gap-1 pl-1 border-l border-[#365B43]">
+                    <button
+                      type="button"
+                      onClick={handleToggleFaceMarqueeMode}
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
+                        faceMarqueeMode
+                          ? 'bg-[#F3C454] text-[#171C18]'
+                          : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
+                      }`}
+                      title="Drag a 2D marquee box over multiple facial pins to move them together (or hold Shift+Drag anytime)"
+                    >
+                      <BoxSelect size={11} />
+                      <span>
+                        {selectedFaceAnchors.length > 1
+                          ? `Marquee (${selectedFaceAnchors.length})`
+                          : 'Marquee'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleFaceSymmetryX}
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
+                        effectiveRig?.proceduralFaceRig?.symmetryX !== false
+                          ? 'bg-[#2BB673] text-white'
+                          : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
+                      }`}
+                      title="Mirror right & left pins symmetrically across X=0"
+                    >
+                      <FlipHorizontal2 size={11} />
+                      <span>X Mirror</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleFaceSnapToMesh}
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
+                        effectiveRig?.proceduralFaceRig?.snapToMesh !== false
+                          ? 'bg-[#38BDF8] text-slate-950'
+                          : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
+                      }`}
+                      title="Nearest-neighbour surface snap: dragged expression pins automatically snap onto the head mesh surface"
+                    >
+                      <Magnet size={11} />
+                      <span>Mesh Snap</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
               <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-[#15251B]/95 border-2 border-[#365B43] shadow-lg">
@@ -5104,12 +5254,17 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               faceRigStats={faceRigStats}
               voiceRigReport={voiceRigReport}
               selectedFaceAnchor={selectedFaceAnchor}
+              selectedFaceAnchors={selectedFaceAnchors}
+              faceMarqueeMode={faceMarqueeMode}
               faceGizmoMode={faceGizmoMode}
               showFaceGuides={showFaceGuides}
               faceTestPose={faceTestPose}
               facePickMode={facePickMode}
               facePickPreview={facePickPreview}
-              onSelectFaceAnchor={setSelectedFaceAnchor}
+              onSelectFaceAnchor={handleSelectSingleFaceAnchor}
+              onSelectFaceAnchors={handleSelectFaceAnchors}
+              onToggleFaceMarqueeMode={handleToggleFaceMarqueeMode}
+              onSnapFaceAnchorsToMesh={handleSnapFaceAnchorsToMesh}
               onChangeFaceGizmoMode={setFaceGizmoMode}
               onToggleFaceGuides={() => setShowFaceGuides((g) => !g)}
               onChangeFaceRigSettings={handleChangeFaceRigSettings}
@@ -5119,7 +5274,10 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 setCameraResetNonce((n) => n + 1);
               }}
               onChangeFaceTestPose={setFaceTestPose}
-              onChangeFacePickMode={setFacePickMode}
+              onChangeFacePickMode={(mode) => {
+                if (mode !== 'idle') setFaceMarqueeMode(false);
+                setFacePickMode(mode);
+              }}
               canUndoAutoFit={canUndoAutoFit}
               canUndoEyeFit={canUndoEyeFit}
               canUndoMouthFit={canUndoMouthFit}

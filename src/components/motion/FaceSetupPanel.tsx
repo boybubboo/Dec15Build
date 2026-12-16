@@ -1,12 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BoxSelect,
+  Check,
   Crosshair,
   Eye,
   FlipHorizontal2,
+  Magnet,
   Maximize2,
   Move,
   RotateCcw,
   RotateCw,
+  Save,
   Sparkles,
   Volume2,
 } from 'lucide-react';
@@ -17,16 +21,23 @@ import type {
   FaceRigTestPose,
   ProceduralFaceRigSettings,
   ProceduralTeethStyle,
+  ProceduralTongueStyle,
 } from '../../types/maker';
 import {
+  applySavedClosedMouthPose,
+  captureClosedMouthPose,
   cloneProceduralFaceRigSettings,
   createDefaultProceduralFaceRigSettings,
+  DEFAULT_EYE_SOCKET_FILL_TRANSFORM,
   DEFAULT_FACE_RIG_TEST_POSE,
   deriveMouthPartAnchors,
   ensureMouthPartAnchors,
   FACE_ANCHOR_META,
   mirrorAnchorRotationX,
+  mirrorEyeSocketFillTransformX,
+  normalizeEyeSocketFillTransform,
   PROCEDURAL_TEETH_STYLE_OPTIONS,
+  PROCEDURAL_TONGUE_STYLE_OPTIONS,
   type ProceduralFaceRigStats,
 } from '../../three/facialRig/proceduralFaceRig';
 import {
@@ -39,12 +50,17 @@ import { MOOD_PRESETS, normalizeFaceParams } from '../../three/animation/voiceDi
 export interface FaceSetupPanelProps {
   settings: ProceduralFaceRigSettings | undefined;
   stats: ProceduralFaceRigStats | null;
-  selectedAnchor: FaceAnchorId;
+  selectedAnchor: FaceAnchorId | null;
+  selectedAnchors?: FaceAnchorId[];
+  faceMarqueeMode?: boolean;
   gizmoMode: 'translate' | 'rotate' | 'scale';
   showGuides: boolean;
   testPose: FaceRigTestPose;
   variant?: 'vault' | 'voice';
-  onSelectAnchor: (id: FaceAnchorId) => void;
+  onSelectAnchor: (id: FaceAnchorId | null) => void;
+  onSelectAnchors?: (ids: FaceAnchorId[], primary: FaceAnchorId | null) => void;
+  onToggleFaceMarqueeMode?: () => void;
+  onSnapSelectedToMesh?: (ids: FaceAnchorId[]) => void;
   onChangeGizmoMode: (mode: 'translate' | 'rotate' | 'scale') => void;
   onToggleGuides: () => void;
   onChangeSettings: (next: ProceduralFaceRigSettings) => void;
@@ -77,12 +93,12 @@ const TOOTH_SWATCHES = ['#F7F3E9', '#FFFFFF', '#EDE3C8', '#DFD3B0'];
 const TONGUE_SWATCHES = ['#D86776', '#E57A89', '#B94A5A', '#9F4D6B'];
 
 type MouthBoxAnchorId = 'mouthCavity' | 'upperTeeth' | 'lowerTeeth' | 'tongue';
-const isMouthBoxAnchor = (id: FaceAnchorId): id is MouthBoxAnchorId =>
+const isMouthBoxAnchor = (id: FaceAnchorId | null): id is MouthBoxAnchorId =>
   id === 'mouthCavity' || id === 'upperTeeth' || id === 'lowerTeeth' || id === 'tongue';
 
 const EXPRESSION_ID_SET = new Set<string>(EXPRESSION_LANDMARK_IDS);
-const isExpressionAnchor = (id: FaceAnchorId): id is FaceExpressionLandmarkId =>
-  EXPRESSION_ID_SET.has(id);
+const isExpressionAnchor = (id: FaceAnchorId | null): id is FaceExpressionLandmarkId =>
+  id !== null && EXPRESSION_ID_SET.has(id);
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
@@ -90,11 +106,16 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   settings,
   stats,
   selectedAnchor,
+  selectedAnchors,
+  faceMarqueeMode = false,
   gizmoMode,
   showGuides,
   testPose,
   variant = 'vault',
   onSelectAnchor,
+  onSelectAnchors,
+  onToggleFaceMarqueeMode,
+  onSnapSelectedToMesh,
   onChangeGizmoMode,
   onToggleGuides,
   onChangeSettings,
@@ -121,13 +142,35 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   const mouthParts = ensureMouthPartAnchors(cfg);
   const landmarks = ensureExpressionLandmarks(cfg);
   const isEnabled = Boolean(settings?.enabled);
+  const snapToMeshEnabled = cfg.snapToMesh !== false;
+  const activeSelectedList: FaceAnchorId[] =
+    selectedAnchors !== undefined
+      ? selectedAnchors
+      : selectedAnchor
+      ? [selectedAnchor]
+      : [];
+  const selectedSet = new Set<FaceAnchorId>(activeSelectedList);
+  const hasMultiSelection = activeSelectedList.length > 1;
   const [anchorTab, setAnchorTab] = useState<'core' | 'expressions'>(
     isExpressionAnchor(selectedAnchor) ? 'expressions' : 'core'
   );
   const [testPresetId, setTestPresetId] = useState<string>('neutral');
+  const [closedMouthNotice, setClosedMouthNotice] = useState<'rest' | 'closed' | 'restored' | null>(null);
+  const [socketFillAdjustOpen, setSocketFillAdjustOpen] = useState(true);
+  const [socketFillTopOpen, setSocketFillTopOpen] = useState(false);
+  const [socketFillSide, setSocketFillSide] = useState<'both' | 'L' | 'R'>('both');
+  const showSocketFillAtTop =
+    socketFillTopOpen || selectedAnchor === 'eyeL' || selectedAnchor === 'eyeR';
+
+  useEffect(() => {
+    if (!closedMouthNotice) return;
+    const t = window.setTimeout(() => setClosedMouthNotice(null), 2200);
+    return () => window.clearTimeout(t);
+  }, [closedMouthNotice]);
 
   // Follow 3D viewport marker picks automatically so the inspector shows the picked marker's tab
   useEffect(() => {
+    if (!selectedAnchor) return;
     setAnchorTab(isExpressionAnchor(selectedAnchor) ? 'expressions' : 'core');
   }, [selectedAnchor]);
 
@@ -176,6 +219,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   };
 
   const updateAnchorPosition = (axisIdx: 0 | 1 | 2, val: number) => {
+    if (!selectedAnchor) return;
     const v = round3(val);
     commitPatch((d) => {
       if (isExpressionAnchor(selectedAnchor)) {
@@ -228,7 +272,121 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
     });
   };
 
+  const handlePinButtonClick = (id: FaceAnchorId, shiftKey: boolean) => {
+    if (shiftKey && onSelectAnchors) {
+      const exists = activeSelectedList.includes(id);
+      const nextIds = exists
+        ? activeSelectedList.filter((x) => x !== id)
+        : [...activeSelectedList, id];
+      const primary =
+        nextIds.length === 0 ? null : nextIds.includes(id) ? id : nextIds[0];
+      onSelectAnchors(nextIds, primary);
+      return;
+    }
+    if (onSelectAnchors) {
+      onSelectAnchors([id], id);
+    } else {
+      onSelectAnchor(id);
+    }
+  };
+
+  const handleClearSelection = () => {
+    if (onSelectAnchors) onSelectAnchors([], null);
+    else onSelectAnchor(null);
+  };
+
+  const nudgeSelectedGroup = (axisIdx: 0 | 1 | 2, delta: number) => {
+    commitPatch((d) => {
+      const lm = ensureExpressionLandmarks(d);
+      d.landmarks = lm;
+      const handled = new Set<FaceAnchorId>();
+      const clampP = (n: number) => round3(Math.max(-0.6, Math.min(0.6, n)));
+
+      for (const id of activeSelectedList) {
+        if (handled.has(id)) continue;
+        if (id === 'eyeL' || id === 'eyeR') {
+          const both = selectedSet.has('eyeL') && selectedSet.has('eyeR');
+          if (d.symmetryX && both) {
+            const dx = axisIdx === 0 ? delta : 0;
+            const dy = axisIdx === 1 ? delta : 0;
+            const dz = axisIdx === 2 ? delta : 0;
+            const nx = Math.max(0.004, clampP(Math.abs(d.eyeL.position[0]) + dx));
+            const ny = clampP(d.eyeL.position[1] + dy);
+            const nz = clampP(d.eyeL.position[2] + dz);
+            d.eyeL.position = [nx, ny, nz];
+            d.eyeR.position = [-nx, ny, nz];
+            handled.add('eyeL');
+            handled.add('eyeR');
+          } else {
+            const target = id === 'eyeL' ? d.eyeL : d.eyeR;
+            target.position[axisIdx] = clampP(target.position[axisIdx] + delta);
+            if (d.symmetryX) {
+              if (id === 'eyeL' && target.position[0] < 0.004) target.position[0] = 0.004;
+              if (id === 'eyeR' && target.position[0] > -0.004) target.position[0] = -0.004;
+              const other = id === 'eyeL' ? d.eyeR : d.eyeL;
+              other.position = [-target.position[0], target.position[1], target.position[2]];
+              handled.add(id === 'eyeL' ? 'eyeR' : 'eyeL');
+            }
+            handled.add(id);
+          }
+        } else if (id === 'upperJawPivot') {
+          d.upperJawPivot.position[axisIdx] =
+            d.symmetryX && axisIdx === 0 ? 0 : clampP(d.upperJawPivot.position[axisIdx] + delta);
+          handled.add(id);
+        } else if (id === 'lowerJawPivot') {
+          d.lowerJawPivot.position[axisIdx] =
+            d.symmetryX && axisIdx === 0 ? 0 : clampP(d.lowerJawPivot.position[axisIdx] + delta);
+          handled.add(id);
+        } else if (id === 'mouthCavity') {
+          d.mouthCavity.position[axisIdx] =
+            d.symmetryX && axisIdx === 0 ? 0 : clampP(d.mouthCavity.position[axisIdx] + delta);
+          handled.add(id);
+        } else if (id === 'upperTeeth') {
+          d.upperTeeth!.position[axisIdx] = clampP(d.upperTeeth!.position[axisIdx] + delta);
+          handled.add(id);
+        } else if (id === 'lowerTeeth') {
+          d.lowerTeeth!.position[axisIdx] = clampP(d.lowerTeeth!.position[axisIdx] + delta);
+          handled.add(id);
+        } else if (id === 'tongue') {
+          d.tongue!.position[axisIdx] = clampP(d.tongue!.position[axisIdx] + delta);
+          handled.add(id);
+        } else if (isExpressionAnchor(id)) {
+          const meta = EXPRESSION_LANDMARK_META.find((m) => m.id === id);
+          const pairId = meta?.mirrorPair;
+          const both = Boolean(pairId && selectedSet.has(pairId));
+          if (d.symmetryX && pairId && both) {
+            const leftId = id.endsWith('L') ? id : pairId;
+            const rightId = id.endsWith('L') ? pairId : id;
+            const nx =
+              axisIdx === 0
+                ? Math.max(0.002, clampP(Math.abs(lm[leftId].position[0]) + delta))
+                : Math.max(0.002, Math.abs(lm[leftId].position[0]));
+            const ny = axisIdx === 1 ? clampP(lm[leftId].position[1] + delta) : lm[leftId].position[1];
+            const nz = axisIdx === 2 ? clampP(lm[leftId].position[2] + delta) : lm[leftId].position[2];
+            lm[leftId].position = [nx, ny, nz];
+            lm[rightId].position = [-nx, ny, nz];
+            handled.add(leftId);
+            handled.add(rightId);
+          } else {
+            const cur = lm[id];
+            cur.position[axisIdx] = clampP(cur.position[axisIdx] + delta);
+            if (d.symmetryX && meta?.midline) {
+              cur.position[0] = 0;
+            } else if (d.symmetryX && pairId) {
+              if (id.endsWith('L') && cur.position[0] < 0.002) cur.position[0] = 0.002;
+              if (id.endsWith('R') && cur.position[0] > -0.002) cur.position[0] = -0.002;
+              lm[pairId].position = [-cur.position[0], cur.position[1], cur.position[2]];
+              handled.add(pairId);
+            }
+            handled.add(id);
+          }
+        }
+      }
+    });
+  };
+
   const updateAnchorRadius = (val: number) => {
+    if (!selectedAnchor) return;
     const v = round3(val);
     commitPatch((d) => {
       if (isExpressionAnchor(selectedAnchor)) {
@@ -257,6 +415,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   };
 
   const updateMouthBoxScale = (axisIdx: 0 | 1 | 2, val: number) => {
+    if (!selectedAnchor) return;
     const v = round3(val);
     commitPatch((d) => {
       if (selectedAnchor === 'upperTeeth') d.upperTeeth!.scale[axisIdx] = v;
@@ -267,6 +426,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   };
 
   const updateAnchorRotation = (axisIdx: 0 | 1 | 2, degVal: number) => {
+    if (!selectedAnchor) return;
     const deg = Math.round(Math.max(-180, Math.min(180, degVal)) * 10) / 10;
     commitPatch((d) => {
       if (isExpressionAnchor(selectedAnchor)) return;
@@ -300,6 +460,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   };
 
   const resetAnchorRotation = () => {
+    if (!selectedAnchor) return;
     commitPatch((d) => {
       if (isExpressionAnchor(selectedAnchor)) return;
       if (selectedAnchor === 'eyeL') {
@@ -324,7 +485,9 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
     });
   };
 
-  const currentPos: [number, number, number] = isExpressionAnchor(selectedAnchor)
+  const currentPos: [number, number, number] = !selectedAnchor
+    ? [0, 0, 0]
+    : isExpressionAnchor(selectedAnchor)
     ? landmarks[selectedAnchor].position
     : selectedAnchor === 'eyeL'
     ? cfg.eyeL.position
@@ -342,7 +505,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
     ? mouthParts.tongue.position
     : cfg.mouthCavity.position;
 
-  const currentRotDeg: [number, number, number] = isExpressionAnchor(selectedAnchor)
+  const currentRotDeg: [number, number, number] = !selectedAnchor || isExpressionAnchor(selectedAnchor)
     ? [0, 0, 0]
     : selectedAnchor === 'eyeL'
     ? cfg.eyeL.rotationDeg ?? [0, 0, 0]
@@ -369,7 +532,9 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
       ? mouthParts.tongue.scale
       : cfg.mouthCavity.scale;
 
-  const currentRadius = isExpressionAnchor(selectedAnchor)
+  const currentRadius = !selectedAnchor
+    ? 0
+    : isExpressionAnchor(selectedAnchor)
     ? landmarks[selectedAnchor].radius
     : selectedAnchor === 'eyeL'
     ? cfg.eyeL.radius
@@ -381,11 +546,15 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
     ? cfg.lowerJawPivot.radius
     : 0;
 
-  const selectedCoreMeta = FACE_ANCHOR_META.find((m) => m.id === selectedAnchor);
+  const selectedCoreMeta = selectedAnchor
+    ? FACE_ANCHOR_META.find((m) => m.id === selectedAnchor)
+    : undefined;
   const selectedExprMeta = isExpressionAnchor(selectedAnchor)
     ? EXPRESSION_LANDMARK_META.find((m) => m.id === selectedAnchor)
     : undefined;
-  const selectedHint = selectedExprMeta
+  const selectedHint = !selectedAnchor
+    ? 'No pin selected — click any colored pin on the face, drag a marquee box, or pick a pin above.'
+    : selectedExprMeta
     ? selectedExprMeta.group === 'brow'
       ? `${selectedExprMeta.label}: blends smoothly across all 3 eyebrow curve points so brows arch, furrow, or droop naturally.`
       : selectedExprMeta.group === 'mouth'
@@ -448,6 +617,287 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   ];
 
   const exprMorphsEnabled = cfg.enableExpressionMorphs !== false;
+
+  const renderEyeSocketFillCard = (extraCls = '') => {
+    const sfL = normalizeEyeSocketFillTransform(cfg.eyeSocketFillL);
+    const sfR = normalizeEyeSocketFillTransform(
+      cfg.eyeSocketFillR ?? mirrorEyeSocketFillTransformX(sfL)
+    );
+    const activeSf = socketFillSide === 'R' ? sfR : sfL;
+    const updateSf = (
+      updater: (draft: {
+        offset: [number, number, number];
+        scale: [number, number, number];
+        rotationDeg: [number, number, number];
+      }) => void
+    ) => {
+      commitPatch((d) => {
+        const baseL = normalizeEyeSocketFillTransform(d.eyeSocketFillL);
+        const baseR = normalizeEyeSocketFillTransform(
+          d.eyeSocketFillR ?? mirrorEyeSocketFillTransformX(baseL)
+        );
+        if (socketFillSide === 'both') {
+          const nextL = normalizeEyeSocketFillTransform(baseL);
+          updater(nextL);
+          d.eyeSocketFillL = nextL;
+          d.eyeSocketFillR = mirrorEyeSocketFillTransformX(nextL);
+        } else if (socketFillSide === 'L') {
+          const nextL = normalizeEyeSocketFillTransform(baseL);
+          updater(nextL);
+          d.eyeSocketFillL = nextL;
+          if (!d.eyeSocketFillR) d.eyeSocketFillR = baseR;
+        } else {
+          const nextR = normalizeEyeSocketFillTransform(baseR);
+          updater(nextR);
+          d.eyeSocketFillR = nextR;
+          if (!d.eyeSocketFillL) d.eyeSocketFillL = baseL;
+        }
+      });
+    };
+
+    return (
+      <div
+        className={`rounded-lg border p-2.5 space-y-2.5 ${
+          isVoice
+            ? 'border-[#2d584b] bg-[#0e1d18]/80'
+            : 'border-slate-200 dark:border-white/[0.1] bg-white/80 dark:bg-white/[0.04]'
+        } ${extraCls}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-bold">Eye Socket Fill</span>
+            <button
+              type="button"
+              onClick={() =>
+                commitPatch((d) => {
+                  d.showEyeSocketFill = d.showEyeSocketFill === false ? true : false;
+                })
+              }
+              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                cfg.showEyeSocketFill !== false ? btnActiveCls : btnIdleCls
+              }`}
+              title="Fills behind the eyeballs with your skin/eyelid color so socket gaps don't show black holes"
+            >
+              {cfg.showEyeSocketFill !== false ? 'Filled' : 'Off'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                commitPatch((d) => {
+                  d.showEyeballs = d.showEyeballs === false ? true : false;
+                })
+              }
+              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                cfg.showEyeballs === false ? btnActiveCls : btnIdleCls
+              }`}
+              title="Temporarily hide the eyeballs so you can see straight into the eye sockets and adjust the socket fill"
+            >
+              {cfg.showEyeballs === false ? 'Show Eyeballs' : 'Hide Eyeballs'}
+            </button>
+            {cfg.showEyeSocketFill !== false && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    commitPatch((d) => {
+                      d.eyeSocketClampToSkin = d.eyeSocketClampToSkin === false ? true : false;
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                    cfg.eyeSocketClampToSkin !== false ? btnActiveCls : btnIdleCls
+                  }`}
+                  title="Automatically tucks any edge of the fill cup behind the face skin so it seals black leaks without breaking through the cheek, brow, or nose"
+                >
+                  {cfg.eyeSocketClampToSkin !== false ? 'Auto-Tuck Behind Skin: ON' : 'Auto-Tuck: OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSocketFillAdjustOpen((v) => !v)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                    socketFillAdjustOpen ? btnActiveCls : btnIdleCls
+                  }`}
+                >
+                  {socketFillAdjustOpen ? 'Hide Transform' : 'Move / Scale / Rotate'}
+                </button>
+              </>
+            )}
+          </div>
+          <span className="font-mono tabular-nums">
+            Size {Math.round((cfg.eyeSocketSize ?? 1.32) * 100)}%
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0.6}
+          max={1.85}
+          step={0.05}
+          aria-label="Eye Socket Fill Size"
+          disabled={cfg.showEyeSocketFill === false}
+          value={cfg.eyeSocketSize ?? 1.32}
+          onChange={(e) =>
+            commitPatch((d) => {
+              d.eyeSocketSize = Number(e.target.value);
+            })
+          }
+          className={`w-full h-1.5 cursor-pointer disabled:opacity-40 ${accentRangeCls}`}
+        />
+
+        {cfg.showEyeSocketFill !== false && socketFillAdjustOpen && (
+          <div className="space-y-2 pt-1.5 border-t border-black/10 dark:border-white/[0.06]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className={`text-[10px] font-bold uppercase tracking-wider ${subTextCls}`}>
+                Move · Scale · Rotate Socket Fill
+              </span>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    ['both', 'Both (Mirror)'],
+                    ['L', 'Left'],
+                    ['R', 'Right'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSocketFillSide(id)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      socketFillSide === id ? btnActiveCls : btnIdleCls
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    commitPatch((d) => {
+                      d.eyeSocketFillL = normalizeEyeSocketFillTransform(
+                        DEFAULT_EYE_SOCKET_FILL_TRANSFORM
+                      );
+                      d.eyeSocketFillR = normalizeEyeSocketFillTransform(
+                        DEFAULT_EYE_SOCKET_FILL_TRANSFORM
+                      );
+                      d.eyeSocketSize = 1.32;
+                      d.eyeSocketClampToSkin = true;
+                    })
+                  }
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                  title="Reset Eye Socket Fill position, scale, and rotation to default"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+
+            {/* Move (Offset X / Y / Z) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  [0, 'Move X (Side)', -1.2, 1.2],
+                  [1, 'Move Y (Up/Dn)', -1.2, 1.2],
+                  [2, 'Move Z (Back/Fwd)', -1.2, 0.8],
+                ] as const
+              ).map(([axis, label, min, max]) => (
+                <label key={label} className="block space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className={subTextCls}>{label}</span>
+                    <span className="font-mono tabular-nums">
+                      {activeSf.offset[axis].toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={0.02}
+                    aria-label={`Eye Socket Fill ${label}`}
+                    value={activeSf.offset[axis]}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      updateSf((draft) => {
+                        draft.offset[axis] = val;
+                      });
+                    }}
+                    className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                  />
+                </label>
+              ))}
+            </div>
+
+            {/* Scale (Width X / Height Y / Depth Z) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  [0, 'Scale Width (X)', 0.35, 2.0],
+                  [1, 'Scale Height (Y)', 0.35, 2.0],
+                  [2, 'Scale Depth (Z)', 0.1, 1.4],
+                ] as const
+              ).map(([axis, label, min, max]) => (
+                <label key={label} className="block space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className={subTextCls}>{label}</span>
+                    <span className="font-mono tabular-nums">
+                      {activeSf.scale[axis].toFixed(2)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={0.02}
+                    aria-label={`Eye Socket Fill ${label}`}
+                    value={activeSf.scale[axis]}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      updateSf((draft) => {
+                        draft.scale[axis] = val;
+                      });
+                    }}
+                    className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                  />
+                </label>
+              ))}
+            </div>
+
+            {/* Rotate (Pitch X / Yaw Y / Roll Z) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  [0, 'Rotate Pitch (X)'],
+                  [1, 'Rotate Yaw (Y)'],
+                  [2, 'Rotate Roll (Z)'],
+                ] as const
+              ).map(([axis, label]) => (
+                <label key={label} className="block space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className={subTextCls}>{label}</span>
+                    <span className="font-mono tabular-nums">
+                      {Math.round(activeSf.rotationDeg[axis])}°
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-65}
+                    max={65}
+                    step={1}
+                    aria-label={`Eye Socket Fill ${label}`}
+                    value={activeSf.rotationDeg[axis]}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      updateSf((draft) => {
+                        draft.rotationDeg[axis] = val;
+                      });
+                    }}
+                    className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-3 text-xs">
@@ -663,7 +1113,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   type="button"
                   onClick={() => {
                     setAnchorTab('core');
-                    if (isExpressionAnchor(selectedAnchor)) onSelectAnchor('eyeL');
+                    if (selectedAnchor && isExpressionAnchor(selectedAnchor)) onSelectAnchor('eyeL');
                   }}
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ${
                     anchorTab === 'core' ? btnActiveCls : btnIdleCls
@@ -675,7 +1125,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   type="button"
                   onClick={() => {
                     setAnchorTab('expressions');
-                    if (!isExpressionAnchor(selectedAnchor)) onSelectAnchor('browMidL');
+                    if (selectedAnchor && !isExpressionAnchor(selectedAnchor)) onSelectAnchor('browMidL');
                   }}
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ${
                     anchorTab === 'expressions' ? btnActiveCls : btnIdleCls
@@ -715,6 +1165,19 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   <Maximize2 size={11} />
                   <span>Scale</span>
                 </button>
+                {onToggleFaceMarqueeMode && (
+                  <button
+                    type="button"
+                    onClick={onToggleFaceMarqueeMode}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                      faceMarqueeMode ? btnActiveCls : btnIdleCls
+                    }`}
+                    title="Drag a 2D marquee box in the 3D view to select multiple pins (e.g. eyes + brows) and move them together. Tip: Shift+Drag also marquee-selects anytime."
+                  >
+                    <BoxSelect size={11} />
+                    <span>{hasMultiSelection ? `Marquee (${activeSelectedList.length})` : 'Marquee'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -753,10 +1216,25 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
                     cfg.symmetryX ? btnActiveCls : btnIdleCls
                   }`}
-                  title="Mirror left/right markers across X=0 and keep center anchors aligned"
+                  title="Mirror left & right pins symmetrically across X=0 (e.g. moving right cheek mirrors left cheek)"
                 >
                   <FlipHorizontal2 size={11} />
-                  <span>X-Sym</span>
+                  <span>X Mirror</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    commitPatch((d) => {
+                      d.snapToMesh = !(d.snapToMesh !== false);
+                    })
+                  }
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                    snapToMeshEnabled ? btnActiveCls : btnIdleCls
+                  }`}
+                  title="Nearest-neighbour surface snap: dragged expression pins automatically snap onto the closest point on the head mesh instead of floating in air"
+                >
+                  <Magnet size={11} />
+                  <span>Mesh Snap</span>
                 </button>
                 <button
                   type="button"
@@ -779,7 +1257,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
                     cfg.isolateSelectedGuide ? btnActiveCls : btnIdleCls
                   }`}
-                  title="Toggle between showing all facial pins or only the pin/part selected in the list"
+                  title="Toggle between showing all facial pins or only the selected pin(s)"
                 >
                   <Crosshair size={11} />
                   <span>{cfg.isolateSelectedGuide ? 'Selected Only' : 'All Pins'}</span>
@@ -806,7 +1284,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   type="button"
                   onClick={onAutoFit}
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${btnIdleCls}`}
-                  title="Re-estimate all 22 anchors and surface landmarks from the Head mesh"
+                  title="Re-estimate all anchors and surface landmarks from the Head mesh"
                 >
                   <Sparkles size={11} />
                   <span>Auto-Fit</span>
@@ -814,18 +1292,108 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
               </div>
             </div>
 
+            {hasMultiSelection && (
+              <div
+                className={`rounded-lg px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] border ${
+                  isVoice
+                    ? 'bg-[#0e1d18] border-[#f2b84b]/60 text-[#f3ead3]'
+                    : 'bg-amber-50 dark:bg-amber-500/10 border-amber-300 dark:border-amber-400/40 text-amber-950 dark:text-amber-100'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-bold">
+                  <BoxSelect size={12} className="text-amber-500 shrink-0" />
+                  <span>{activeSelectedList.length} pins selected</span>
+                  <span className={`font-normal ${subTextCls}`}>· Drag 3D gizmo to move group</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => nudgeSelectedGroup(1, 0.008)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                    title="Nudge selected pins up (+Y)"
+                  >
+                    Y+
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nudgeSelectedGroup(1, -0.008)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                    title="Nudge selected pins down (-Y)"
+                  >
+                    Y-
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nudgeSelectedGroup(2, 0.008)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                    title="Nudge selected pins forward (+Z)"
+                  >
+                    Z+
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nudgeSelectedGroup(2, -0.008)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                    title="Nudge selected pins back (-Z)"
+                  >
+                    Z-
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nudgeSelectedGroup(0, 0.008)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                    title="Nudge selected pins outward / +X"
+                  >
+                    X+
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nudgeSelectedGroup(0, -0.008)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                    title="Nudge selected pins inward / -X"
+                  >
+                    X-
+                  </button>
+                  {onSnapSelectedToMesh && (
+                    <button
+                      type="button"
+                      onClick={() => onSnapSelectedToMesh(activeSelectedList)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-1 ${btnIdleCls}`}
+                      title="Snap selected expression pins onto the nearest point on the head mesh"
+                    >
+                      <Magnet size={10} />
+                      <span>Snap to Mesh</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleClearSelection}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                  >
+                    Deselect
+                  </button>
+                </div>
+              </div>
+            )}
+
             {anchorTab === 'core' ? (
               <div className="flex flex-wrap gap-1.5">
                 {FACE_ANCHOR_META.map((anchor) => {
-                  const active = selectedAnchor === anchor.id;
+                  const isPrimary = selectedAnchor === anchor.id;
+                  const isInGroup = selectedSet.has(anchor.id);
+                  const multiCls =
+                    !isPrimary && isInGroup
+                      ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-400'
+                      : isPrimary
+                      ? btnActiveCls
+                      : btnIdleCls;
                   return (
                     <button
                       key={anchor.id}
                       type="button"
-                      onClick={() => onSelectAnchor(anchor.id)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                        active ? btnActiveCls : btnIdleCls
-                      }`}
+                      onClick={(e) => handlePinButtonClick(anchor.id, e.shiftKey)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${multiCls}`}
+                      title="Click to select · Shift+Click to add/remove from multi-selection"
                     >
                       <span
                         className="inline-block size-2.5 rounded-sm shrink-0"
@@ -836,6 +1404,24 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSocketFillTopOpen((v) => !v);
+                    setSocketFillAdjustOpen(true);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    showSocketFillAtTop ? btnActiveCls : btnIdleCls
+                  }`}
+                  title="Open Eye Socket Fill Move, Scale, Rotate, and Auto-Tuck controls right here"
+                >
+                  <span
+                    className="inline-block size-2.5 rounded-full shrink-0 border border-black/25"
+                    style={{ backgroundColor: cfg.eyelidColor }}
+                    aria-hidden="true"
+                  />
+                  <span>Socket Fill</span>
+                </button>
               </div>
             ) : (
               <div className="space-y-2">
@@ -848,15 +1434,21 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
                         {items.map((lm) => {
-                          const active = selectedAnchor === lm.id;
+                          const isPrimary = selectedAnchor === lm.id;
+                          const isInGroup = selectedSet.has(lm.id);
+                          const multiCls =
+                            !isPrimary && isInGroup
+                              ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-400'
+                              : isPrimary
+                              ? btnActiveCls
+                              : btnIdleCls;
                           return (
                             <button
                               key={lm.id}
                               type="button"
-                              onClick={() => onSelectAnchor(lm.id)}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-bold text-left inline-flex items-center gap-1.5 transition-colors whitespace-nowrap truncate ${
-                                active ? btnActiveCls : btnIdleCls
-                              }`}
+                              onClick={(e) => handlePinButtonClick(lm.id, e.shiftKey)}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-bold text-left inline-flex items-center gap-1.5 transition-colors whitespace-nowrap truncate ${multiCls}`}
+                              title="Click to select · Shift+Click to add/remove from multi-selection"
                             >
                               <span
                                 className="inline-block size-2 rounded-full shrink-0"
@@ -874,9 +1466,35 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
               </div>
             )}
 
-            <p className={`text-[11px] ${subTextCls}`}>{selectedHint}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className={`text-[11px] ${subTextCls}`}>{selectedHint}</p>
+              <div className="flex items-center gap-1.5">
+                {!hasMultiSelection && onSnapSelectedToMesh && isExpressionAnchor(selectedAnchor) && (
+                  <button
+                    type="button"
+                    onClick={() => onSnapSelectedToMesh([selectedAnchor])}
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${btnIdleCls}`}
+                    title="Snap this pin directly onto the nearest surface point of the head mesh"
+                  >
+                    <Magnet size={10} />
+                    <span>Snap Pin to Mesh</span>
+                  </button>
+                )}
+                {!hasMultiSelection && selectedAnchor && (
+                  <button
+                    type="button"
+                    onClick={handleClearSelection}
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${btnIdleCls}`}
+                    title="Deselect the active pin (you can also click off the face or press Esc)"
+                  >
+                    Deselect
+                  </button>
+                )}
+              </div>
+            </div>
 
             {/* Position & Radius/Scale Sliders for Selected Anchor */}
+            {selectedAnchor && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 pt-1">
               {(
                 [
@@ -1063,6 +1681,10 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                 </div>
               )}
             </div>
+            )}
+
+            {/* Direct Eye Socket Fill controls right at the top when Eye_L, Eye_R, or Socket Fill is active */}
+            {showSocketFillAtTop && renderEyeSocketFillCard('mt-2')}
           </div>
 
           {/* 2. Attachments, Expression Morphs, Eye Styling & Gaze Controller */}
@@ -1093,6 +1715,22 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                     {label}
                   </button>
                 ))}
+                {cfg.showEyes && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitPatch((d) => {
+                        d.showEyeballs = d.showEyeballs === false ? true : false;
+                      })
+                    }
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ${
+                      cfg.showEyeballs === false ? btnActiveCls : btnIdleCls
+                    }`}
+                    title="Hide just the eyeball spheres so you can inspect and adjust the eye sockets behind them"
+                  >
+                    {cfg.showEyeballs === false ? 'Show Eyeballs' : 'Hide Eyeballs'}
+                  </button>
+                )}
                 {cfg.showMouthInternals && (
                   <button
                     type="button"
@@ -1310,45 +1948,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className={subTextCls}>Eye Socket Fill</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          commitPatch((d) => {
-                            d.showEyeSocketFill = d.showEyeSocketFill === false ? true : false;
-                          })
-                        }
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          cfg.showEyeSocketFill !== false ? btnActiveCls : btnIdleCls
-                        }`}
-                        title="Fills behind the eyeballs with your skin/eyelid color so wide-eyed looks don't reveal black socket gaps"
-                      >
-                        {cfg.showEyeSocketFill !== false ? 'Filled' : 'Off'}
-                      </button>
-                    </div>
-                    <span className="font-mono tabular-nums">
-                      {Math.round((cfg.eyeSocketSize ?? 1.32) * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={1.05}
-                    max={1.8}
-                    step={0.05}
-                    aria-label="Eye Socket Fill Size"
-                    disabled={cfg.showEyeSocketFill === false}
-                    value={cfg.eyeSocketSize ?? 1.32}
-                    onChange={(e) =>
-                      commitPatch((d) => {
-                        d.eyeSocketSize = Number(e.target.value);
-                      })
-                    }
-                    className={`w-full h-1.5 cursor-pointer disabled:opacity-40 ${accentRangeCls}`}
-                  />
-                </div>
+                {!showSocketFillAtTop && renderEyeSocketFillCard('sm:col-span-2')}
               </div>
 
               {/* Independent Upper & Lower Eyelid Rest Calibration & Visibility */}
@@ -1708,6 +2308,146 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   </div>
                 )}
 
+                {(['fangs', 'canine', 'stripsAndCanine'].includes(cfg.upperTeethStyle ?? 'rounded') ||
+                  ['fangs', 'canine', 'stripsAndCanine'].includes(cfg.lowerTeethStyle ?? 'rounded')) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className={subTextCls}>Fang Sharpness (Dull ↔ Sharp)</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono tabular-nums">
+                            {Math.round((cfg.fangSharpness ?? 0.7) * 100)}%
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              commitPatch((d) => {
+                                d.fangSharpness = (d.fangSharpness ?? 0.7) >= 0.5 ? 0 : 1;
+                              })
+                            }
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              (cfg.fangSharpness ?? 0.7) < 0.25 ? btnActiveCls : btnIdleCls
+                            }`}
+                            title="Toggle between dull rounded fangs and razor-sharp pointed fangs"
+                          >
+                            {(cfg.fangSharpness ?? 0.7) < 0.25 ? 'Dull' : (cfg.fangSharpness ?? 0.7) > 0.85 ? 'Sharp' : 'Toggle'}
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        aria-label="Fang Sharpness"
+                        value={cfg.fangSharpness ?? 0.7}
+                        onChange={(e) =>
+                          commitPatch((d) => {
+                            d.fangSharpness = Number(e.target.value);
+                          })
+                        }
+                        className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                      />
+                    </div>
+                    <label className="block space-y-0.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className={subTextCls}>Fang Length</span>
+                        <span className="font-mono tabular-nums">
+                          {(cfg.fangSize ?? 1.0).toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2.0}
+                        step={0.05}
+                        aria-label="Fang Length"
+                        value={cfg.fangSize ?? 1.0}
+                        onChange={(e) =>
+                          commitPatch((d) => {
+                            d.fangSize = Number(e.target.value);
+                          })
+                        }
+                        className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {/* Tongue Shape, Vertical Tip Thickness & Horizontal Width */}
+                <div className="space-y-2 pt-1 border-t border-black/10 dark:border-white/[0.06]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={`text-[11px] font-semibold ${subTextCls}`}>Tongue Shape</span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {PROCEDURAL_TONGUE_STYLE_OPTIONS.map((opt) => {
+                        const active = (cfg.tongueStyle ?? 'curved') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              commitPatch((d) => {
+                                d.tongueStyle = opt.id as ProceduralTongueStyle;
+                              })
+                            }
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap ${
+                              active ? btnActiveCls : btnIdleCls
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block space-y-0.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className={subTextCls}>Tongue End Thickness (Vertical)</span>
+                        <span className="font-mono tabular-nums">
+                          {(cfg.tongueTipThickness ?? 1.0).toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.35}
+                        max={2.2}
+                        step={0.05}
+                        aria-label="Tongue End Thickness Vertical"
+                        value={cfg.tongueTipThickness ?? 1.0}
+                        onChange={(e) =>
+                          commitPatch((d) => {
+                            d.tongueTipThickness = Number(e.target.value);
+                          })
+                        }
+                        className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className={subTextCls}>Tongue Width (Horizontal)</span>
+                        <span className="font-mono tabular-nums">
+                          {(cfg.tongueWidth ?? 1.0).toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.45}
+                        max={1.8}
+                        step={0.05}
+                        aria-label="Tongue Width Horizontal"
+                        value={cfg.tongueWidth ?? 1.0}
+                        onChange={(e) =>
+                          commitPatch((d) => {
+                            d.tongueWidth = Number(e.target.value);
+                          })
+                        }
+                        className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
+                      />
+                    </label>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className={subTextCls}>Tooth Color</span>
@@ -1867,7 +2607,82 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                       {(cfg.restMouthClose ?? 0) >= 0.9 ? 'Sealed' : 'Close Mouth'}
                     </button>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const previewClose =
+                          testPose.active && (testPose.mouthClose ?? 0) > 0.02
+                            ? testPose.mouthClose!
+                            : 0;
+                        const targetRestClose =
+                          previewClose > 0.02
+                            ? previewClose
+                            : (cfg.restMouthClose ?? 0) > 0.02
+                            ? cfg.restMouthClose!
+                            : 1;
+                        commitPatch((d) => {
+                          d.restMouthClose = Math.round(targetRestClose * 100) / 100;
+                          d.savedClosedMouthPose = captureClosedMouthPose(d, d.restMouthClose);
+                        });
+                        if (testPose.active && (testPose.mouthClose ?? 0) > 0.02) {
+                          onChangeTestPose({
+                            ...testPose,
+                            mouthClose: 0,
+                          });
+                        }
+                        setClosedMouthNotice('rest');
+                      }}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-1 ${btnActiveCls}`}
+                      title="Save these closed-mouth slider settings as the character's persistent Default Mouth Rest position"
+                    >
+                      {closedMouthNotice === 'rest' ? <Check size={11} /> : <Save size={11} />}
+                      <span>
+                        {closedMouthNotice === 'rest' ? 'Saved as Default Rest' : 'Save as Default Rest'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetSnapClose =
+                          testPose.active && (testPose.mouthClose ?? 0) > 0.02
+                            ? testPose.mouthClose!
+                            : (cfg.restMouthClose ?? 0) > 0.02
+                            ? cfg.restMouthClose!
+                            : 1;
+                        commitPatch((d) => {
+                          d.savedClosedMouthPose = captureClosedMouthPose(d, targetSnapClose);
+                        });
+                        setClosedMouthNotice('closed');
+                      }}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-1 ${btnIdleCls}`}
+                      title="Save these lip-seal & jaw-close calibration values as the character's Closed Mouth (M/B/P) pose without changing Default Rest openness"
+                    >
+                      {closedMouthNotice === 'closed' ? <Check size={11} /> : <Save size={11} />}
+                      <span>
+                        {closedMouthNotice === 'closed' ? 'Saved Closed Pose' : 'Save Closed Mouth'}
+                      </span>
+                    </button>
+                    {cfg.savedClosedMouthPose && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const saved = cfg.savedClosedMouthPose!;
+                          commitPatch((d) => {
+                            const restored = applySavedClosedMouthPose(d, saved, true);
+                            Object.assign(d, restored);
+                          });
+                          if (testPose.active && (testPose.mouthClose ?? 0) > 0.02) {
+                            onChangeTestPose({ ...testPose, mouthClose: 0 });
+                          }
+                          setClosedMouthNotice('restored');
+                        }}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${btnIdleCls}`}
+                        title="Restore your last saved Closed Mouth / Default Rest pose"
+                      >
+                        {closedMouthNotice === 'restored' ? 'Restored' : 'Load Saved'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -2494,12 +3309,32 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
                 />
               </label>
-              <label className="block space-y-0.5">
-                <div className="flex items-center justify-between text-[11px]">
+              <div className="block space-y-0.5">
+                <div className="flex items-center justify-between gap-1 text-[11px]">
                   <span className={subTextCls}>Mouth Closed (M / B / P)</span>
-                  <span className="font-mono tabular-nums">
-                    {Math.round((testPose.mouthClose ?? 0) * 100)}%
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {(testPose.mouthClose ?? 0) > 0.02 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const closeAmt = Math.round((testPose.mouthClose ?? 1) * 100) / 100;
+                          commitPatch((d) => {
+                            d.restMouthClose = closeAmt;
+                            d.savedClosedMouthPose = captureClosedMouthPose(d, closeAmt);
+                          });
+                          onChangeTestPose({ ...testPose, mouthClose: 0 });
+                          setClosedMouthNotice('rest');
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${btnActiveCls}`}
+                        title="Save this closed mouth amount & lip seal as the character's Default Mouth Rest position"
+                      >
+                        Set Default Rest
+                      </button>
+                    )}
+                    <span className="font-mono tabular-nums">
+                      {Math.round((testPose.mouthClose ?? 0) * 100)}%
+                    </span>
+                  </div>
                 </div>
                 <input
                   type="range"
@@ -2517,7 +3352,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   }}
                   className={`w-full h-1.5 cursor-pointer ${accentRangeCls}`}
                 />
-              </label>
+              </div>
             </div>
 
             {/* Quick Phoneme Tongue & Jaw Test Presets */}

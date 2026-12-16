@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   Bone,
   Check,
@@ -611,9 +612,14 @@ export const CreatureSketchModal: React.FC<CreatureSketchModalProps> = ({
       c.enableDamping = !isSoftwareGl;
       c.dampingFactor = 0.08;
       c.target.set(0, 0.78, 0);
-      c.minDistance = 0.45;
+      c.minDistance = 0.35;
       c.maxDistance = 10.5;
       c.maxPolarAngle = Math.PI * 0.54;
+      attachCursorMagnify(c, camera, dom, {
+        onMagnifyStart: () => {
+          if (sceneRef.current) sceneRef.current.cameraFocusAnim = null;
+        },
+      });
       c.update();
       return c;
     };

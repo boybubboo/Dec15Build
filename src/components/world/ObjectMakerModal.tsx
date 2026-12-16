@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   ArrowLeftRight,
   ArrowUpRight,
@@ -2336,9 +2337,10 @@ export const ObjectMakerModal: React.FC<ObjectMakerModalProps> = ({
       c.target.set(0, 0.65, 0);
       c.enableDamping = !isSoftwareGl;
       c.dampingFactor = 0.08;
-      c.minDistance = 0.9;
+      c.minDistance = 0.4;
       c.maxDistance = 24;
       c.maxPolarAngle = Math.PI * 0.495;
+      attachCursorMagnify(c, camera, domEl);
       c.update();
       return c;
     };

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   ChevronDown,
   Copy,
@@ -1358,9 +1359,10 @@ export const PlantMakerModal: React.FC<PlantMakerModalProps> = ({
       c.target.set(0, 0.55, 0);
       c.enableDamping = !isSoftwareGl;
       c.dampingFactor = 0.08;
-      c.minDistance = 0.7;
+      c.minDistance = 0.35;
       c.maxDistance = 22;
       c.maxPolarAngle = Math.PI * 0.495;
+      attachCursorMagnify(c, camera, domEl);
       c.update();
       return c;
     };

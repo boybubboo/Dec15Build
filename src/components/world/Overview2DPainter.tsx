@@ -264,6 +264,12 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
 
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<[number, number]>([0, 0]);
+  const zoomRef = useRef<number>(1);
+  zoomRef.current = zoom;
+  const panRef = useRef<[number, number]>([0, 0]);
+  panRef.current = pan;
+  const cursorInside2DRef = useRef(false);
+  const cursorClient2DRef = useRef<[number, number] | null>(null);
   const [hoverWorld, setHoverWorld] = useState<[number, number] | null>(null);
   const [shiftHeld, setShiftHeld] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
@@ -1563,10 +1569,74 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
     ]
   );
 
-  if (!currentLevel) return null;
-
   const zoomPercent = Math.round(zoom * 100);
   const maxZoom = 6;
+
+  const zoom2DAtClientPoint = useCallback((factor: number, clientX?: number, clientY?: number) => {
+    const canvas = canvasRef.current;
+    const prevZ = zoomRef.current;
+    const nextZ = Math.max(0.65, Math.min(maxZoom, prevZ * factor));
+    const ratio = nextZ / Math.max(0.0001, prevZ);
+    if (Math.abs(ratio - 1) < 1e-5) return;
+    userAdjustedViewRef.current = true;
+    zoomRef.current = nextZ;
+    setZoom(nextZ);
+    if (canvas && clientX !== undefined && clientY !== undefined) {
+      const rect = canvas.getBoundingClientRect();
+      const dx = clientX - rect.left - rect.width * 0.5;
+      const dy = clientY - rect.top - rect.height * 0.5;
+      const prevPan = panRef.current;
+      const nextPan: [number, number] = [
+        dx - (dx - prevPan[0]) * ratio,
+        dy - (dy - prevPan[1]) * ratio,
+      ];
+      panRef.current = nextPan;
+      setPan(nextPan);
+    }
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      cursorInside2DRef.current = true;
+      cursorClient2DRef.current = [e.clientX, e.clientY];
+      const lineScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+      const pinchMult = e.ctrlKey ? 8 : 1;
+      const normDelta = Math.abs(e.deltaY * lineScale * pinchMult * 0.01);
+      const step = Math.pow(1.06, Math.max(0.25, Math.min(6, normDelta * 1.4)));
+      zoom2DAtClientPoint(e.deltaY < 0 ? step : 1 / step, e.clientX, e.clientY);
+    };
+    const onGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!cursorInside2DRef.current || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const pt = cursorClient2DRef.current;
+      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        zoom2DAtClientPoint(1.18, pt?.[0], pt?.[1]);
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        zoom2DAtClientPoint(1 / 1.18, pt?.[0], pt?.[1]);
+      }
+    };
+    canvas.addEventListener('wheel', onNativeWheel, { passive: false });
+    canvas.addEventListener('gesturestart', onGesture, { passive: false });
+    canvas.addEventListener('gesturechange', onGesture, { passive: false });
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      canvas.removeEventListener('wheel', onNativeWheel);
+      canvas.removeEventListener('gesturestart', onGesture);
+      canvas.removeEventListener('gesturechange', onGesture);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [zoom2DAtClientPoint, Boolean(currentLevel)]);
+
+  if (!currentLevel) return null;
 
   return (
     <div className="w-full h-full flex flex-col bg-[#081B2C] select-none overflow-hidden">
@@ -1667,6 +1737,8 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
                 setPan([panningRef.current.origPan[0] + dx, panningRef.current.origPan[1] + dy]);
                 return;
               }
+              cursorInside2DRef.current = true;
+              cursorClient2DRef.current = [e.clientX, e.clientY];
               const [wx, wz] = screenToWorld(e.clientX, e.clientY);
               setHoverWorld([wx, wz]);
               if (paintingRef.current) {
@@ -1694,18 +1766,13 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
               setIsPanning(false);
             }}
             onPointerLeave={() => {
+              cursorInside2DRef.current = false;
               if (!panningRef.current && !paintingRef.current) {
                 draggingInspectIdRef.current = null;
                 setHoverWorld(null);
               }
             }}
             onContextMenu={(e) => e.preventDefault()}
-            onWheel={(e) => {
-              e.preventDefault();
-              userAdjustedViewRef.current = true;
-              const factor = e.deltaY < 0 ? 1.12 : 0.89;
-              setZoom((z) => Math.max(0.65, Math.min(maxZoom, z * factor)));
-            }}
           />
 
           {/* Tactile skeuomorphic Zoom, Fit & Coords control in minimalChrome mode */}

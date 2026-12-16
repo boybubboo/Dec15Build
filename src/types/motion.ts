@@ -229,10 +229,13 @@ export type FaceCoreAnchorId =
 export type ProceduralTeethStyle =
   | 'rounded'
   | 'buck'
+  | 'fangs'
   | 'canine'
   | 'stripsAndCanine'
   | 'strips'
   | 'none';
+
+export type ProceduralTongueStyle = 'curved' | 'pointed' | 'forked';
 
 export type FaceExpressionLandmarkId =
   | 'browInnerL'
@@ -283,6 +286,15 @@ export interface MouthCavityAnchor {
   rotationDeg?: [number, number, number];
 }
 
+export interface EyeSocketFillTransform {
+  /** Local offset in eyeball-radius units [X, Y, Z] (default [0, 0, -0.18]) */
+  offset: [number, number, number];
+  /** Local scale multipliers [widthX, heightY, depthZ] (default [1, 1, 0.42]) */
+  scale: [number, number, number];
+  /** Local Euler XYZ rotation in degrees [pitchX, yawY, rollZ] (default [0, 0, 0]) */
+  rotationDeg: [number, number, number];
+}
+
 export interface FaceExpressionLandmarks {
   browInnerL: FaceAnchorPoint;
   browMidL: FaceAnchorPoint;
@@ -320,6 +332,8 @@ export interface ProceduralFaceRigSettings {
   enabled: boolean;
   /** Mirror left/right eye and landmark placement across X=0 and keep midline anchors centered */
   symmetryX: boolean;
+  /** Snap dragged surface expression pins onto the nearest point on the head mesh surface (default true) */
+  snapToMesh?: boolean;
   eyeL: FaceAnchorPoint;
   eyeR: FaceAnchorPoint;
   upperJawPivot: FaceAnchorPoint;
@@ -331,7 +345,7 @@ export interface ProceduralFaceRigSettings {
   lowerTeeth?: MouthCavityAnchor;
   /** Optional independent placement & 3D scale for tongue (parented to Lower_Jaw) */
   tongue?: MouthCavityAnchor;
-  /** Teeth style for top row ('rounded' | 'buck' | 'canine' | 'stripsAndCanine' | 'strips' | 'none') */
+  /** Teeth style for top row ('rounded' | 'buck' | 'fangs' | 'canine' | 'stripsAndCanine' | 'strips' | 'none') */
   upperTeethStyle?: ProceduralTeethStyle;
   /** Teeth style for bottom row */
   lowerTeethStyle?: ProceduralTeethStyle;
@@ -343,22 +357,40 @@ export interface ProceduralFaceRigSettings {
   buckTeethBottomWidth?: number;
   /** Buck tooth tip flatness (0 = rounded bottom edge, 1 = completely flat end, default 0) */
   buckTeethFlatness?: number;
+  /** Fang tip sharpness when using 'fangs', 'canine', or 'stripsAndCanine' (0 = dull rounded tip, 1 = razor-sharp point, default 0.7) */
+  fangSharpness?: number;
+  /** Fang length multiplier when using 'fangs', 'canine', or 'stripsAndCanine' (0.5..2.0, default 1.0) */
+  fangSize?: number;
   /** Gap / spacing multiplier between upper teeth & buck incisors (0 = touching, 1 = default, 2.5 = wide gap) */
   upperTeethGap?: number;
   /** Gap / spacing multiplier between lower teeth & buck incisors (0 = touching, 1 = default, 2.5 = wide gap) */
   lowerTeethGap?: number;
   /** Optional tooth enamel color hex (default '#F7F3E9') */
   toothColor?: string;
+  /** Procedural tongue shape preset ('curved' = fat rounded human/horse-like default, 'pointed', 'forked') */
+  tongueStyle?: ProceduralTongueStyle;
+  /** Vertical thickness multiplier toward the front end/tip of the tongue (0.35 = thin flat end, 1.0 = full default, 2.2 = extra fat vertical tip) */
+  tongueTipThickness?: number;
+  /** Horizontal width multiplier of the tongue (0.45 = narrow/thin, 1.0 = full default, 1.8 = extra wide) */
+  tongueWidth?: number;
   /** Optional tongue color hex (default '#D86776') */
   tongueColor?: string;
   /** Surface landmark pins used to bake smooth curve-coupled GPU expression blendshapes */
   landmarks?: FaceExpressionLandmarks;
   /** Spawn procedural Eye_L / Eye_R spheres + upper/lower eyelid hemispheres */
   showEyes: boolean;
+  /** Show procedural eyeball spheres independently of eyelids and socket fill (default true; hide to inspect & adjust sockets) */
+  showEyeballs?: boolean;
   /** Fill dark eye sockets behind eyeballs with skin-matched matte cup (default true) */
   showEyeSocketFill?: boolean;
-  /** Outer radius multiplier for behind-the-eye skin fill cup (1.05..1.85, default 1.32) */
+  /** Outer radius multiplier for behind-the-eye skin fill cup (0.6..1.85, default 1.32) */
   eyeSocketSize?: number;
+  /** Optional fine Move / Scale / Rotate adjustment for Left eye socket fill backing */
+  eyeSocketFillL?: EyeSocketFillTransform;
+  /** Optional fine Move / Scale / Rotate adjustment for Right eye socket fill backing */
+  eyeSocketFillR?: EyeSocketFillTransform;
+  /** Automatically tuck Eye Socket Fill vertices behind outer head skin so the cup seals leaks without poking through the face (default true) */
+  eyeSocketClampToSkin?: boolean;
   /** Spawn dark mouth cavity dome, upper/lower teeth, and procedural tongue */
   showMouthInternals: boolean;
   /** Spawn the dark concave inner mouth cavity dome behind teeth/tongue (default true; disable if model already has a sculpted mouth interior) */
@@ -419,10 +451,26 @@ export interface ProceduralFaceRigSettings {
   upperTeethCloseSlide?: number;
   /** Automatic backward upper-teeth tuck when mouth seals shut (0..1.5, default 0.15) */
   upperTeethCloseDepth?: number;
+  /** User-saved perfected Closed Mouth / Default Mouth Rest calibration snapshot */
+  savedClosedMouthPose?: SavedClosedMouthPose;
   /** Max subtle upper jaw lift rotation in degrees (default 8) */
   upperJawMaxDeg?: number;
   /** Overall displacement strength multiplier for baked facial expression blendshapes (0.4..1.8, default 1.0) */
   expressionStrength?: number;
+}
+
+export interface SavedClosedMouthPose {
+  /** Saved rest closure amount when applied as Default Mouth Rest (0..1) */
+  restMouthClose: number;
+  jawCloseMaxDeg: number;
+  jawCloseLift: number;
+  mouthCloseFront: number;
+  mouthCloseSides: number;
+  mouthCloseTuck: number;
+  mouthCloseReach: number;
+  mouthCloseBalance: number;
+  upperTeethCloseSlide: number;
+  upperTeethCloseDepth: number;
 }
 
 export interface FaceRigTestPose {

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import type { CustomAssetMeta, CustomClipSlot, GameLevel, GameProject, LevelEntity } from '../../types/maker';
 import {
   createMakerRenderer,
@@ -90,7 +91,9 @@ export const LogicCharacterViewport3D: React.FC<LogicCharacterViewport3DProps> =
       c.enableDamping = !isSoftwareGl;
       c.dampingFactor = 0.08;
       c.target.set(0, 0.9, 0);
+      c.minDistance = 0.4;
       c.maxPolarAngle = Math.PI / 2 + 0.05;
+      attachCursorMagnify(c, camera, domEl);
       c.update();
       return c;
     };

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import { RotateCcw, Trees } from 'lucide-react';
 import { getBiome, getProjectInventoryItems } from '../../data/registries';
 import { BUILTIN_FX_EFFECT_LIBRARY } from '../../data/fxEffectLibrary';
@@ -460,9 +461,10 @@ export const CastReadyViewport3D: React.FC<CastReadyViewport3DProps> = ({
       c.target.set(0.18, 1.0, 0);
       c.enableDamping = !isSoftwareGl;
       c.dampingFactor = 0.08;
-      c.minDistance = 1.5;
+      c.minDistance = 0.45;
       c.maxDistance = 16;
       c.maxPolarAngle = Math.PI * 0.51;
+      attachCursorMagnify(c, camera, domEl);
       c.update();
       return c;
     };

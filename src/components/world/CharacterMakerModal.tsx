@@ -7,6 +7,7 @@ import type {
 import {
   OrbitControls,
 } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   Bone,
   Camera,
@@ -634,6 +635,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       c.minDistance = 0.35;
       c.maxDistance = 12;
       c.maxPolarAngle = Math.PI * 0.54;
+      attachCursorMagnify(c, camera, domEl);
       c.update();
       return c;
     };

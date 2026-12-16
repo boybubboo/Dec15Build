@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import { Check, Pause, Play, RotateCcw, Sparkles, X } from 'lucide-react';
 import {
   OBJECT_ATTRIBUTE_BY_ID,
@@ -284,6 +285,8 @@ export const ObjectInteractionTestModal: React.FC<ObjectInteractionTestModalProp
       const c = new OrbitControls(camera, el);
       c.enableDamping = !isSoftwareGl;
       c.target.set(0, 0.72, 0);
+      c.minDistance = 0.35;
+      attachCursorMagnify(c, camera, el);
       c.update();
       return c;
     };

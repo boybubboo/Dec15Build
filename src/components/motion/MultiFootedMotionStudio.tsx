@@ -616,7 +616,7 @@ export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = (
       0.05,
       80
     );
-    const orbit = { yaw: 0.65, pitch: 0.22, dist: 3.6, targetY: 0.85 };
+    const orbit = { yaw: 0.65, pitch: 0.22, dist: 3.6, targetX: 0, targetY: 0.85, targetZ: 0 };
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -656,14 +656,65 @@ export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = (
     const rig = builtGroup.userData.quadrupedRig as QuadrupedMonsterRig | undefined;
     rigRef.current = rig ?? null;
 
-    // Orbit pointer controls
+    // Orbit pointer controls + magnify-to-cursor (wheel, trackpad scroll/pinch, keyboard +/-)
     let dragging = false;
     let lastX = 0;
     let lastY = 0;
+    let pointerInside = false;
+    let cursorNdcX = 0;
+    let cursorNdcY = 0;
+    const _unproj = new THREE.Vector3();
+    const _dollyDir = new THREE.Vector3();
+    const _fwd = new THREE.Vector3();
+
+    const updateCursorNdc = (clientX: number, clientY: number) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      cursorNdcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+      cursorNdcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    };
+
+    const dollyToCursor = (scale: number) => {
+      const prevDist = orbit.dist;
+      const nextDist = THREE.MathUtils.clamp(prevDist * scale, 0.55, 11.5);
+      const radiusDelta = prevDist - nextDist;
+      if (Math.abs(radiusDelta) < 1e-5) return;
+
+      camera.position.set(
+        orbit.targetX + Math.sin(orbit.yaw) * Math.cos(orbit.pitch) * prevDist,
+        orbit.targetY + Math.sin(orbit.pitch) * prevDist,
+        orbit.targetZ + Math.cos(orbit.yaw) * Math.cos(orbit.pitch) * prevDist
+      );
+      camera.lookAt(orbit.targetX, orbit.targetY, orbit.targetZ);
+      camera.updateMatrixWorld();
+
+      _unproj.set(cursorNdcX, cursorNdcY, 1).unproject(camera);
+      _dollyDir.copy(_unproj).sub(camera.position).normalize();
+      camera.position.addScaledVector(_dollyDir, radiusDelta);
+      camera.updateMatrixWorld();
+
+      _fwd.set(0, 0, -1).transformDirection(camera.matrixWorld).normalize();
+      orbit.targetX = camera.position.x + _fwd.x * nextDist;
+      orbit.targetY = camera.position.y + _fwd.y * nextDist;
+      orbit.targetZ = camera.position.z + _fwd.z * nextDist;
+      orbit.dist = nextDist;
+    };
+
     const onDown = (e: PointerEvent) => {
       dragging = true;
       lastX = e.clientX;
       lastY = e.clientY;
+    };
+    const onCanvasEnter = (e: PointerEvent) => {
+      pointerInside = true;
+      updateCursorNdc(e.clientX, e.clientY);
+    };
+    const onCanvasLeave = () => {
+      pointerInside = false;
+    };
+    const onCanvasMove = (e: PointerEvent) => {
+      pointerInside = true;
+      updateCursorNdc(e.clientX, e.clientY);
     };
     const onMove = (e: PointerEvent) => {
       if (!dragging) return;
@@ -676,12 +727,40 @@ export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = (
       dragging = false;
     };
     const onWheel = (e: WheelEvent) => {
-      orbit.dist = THREE.MathUtils.clamp(orbit.dist + e.deltaY * 0.003, 1.4, 9.5);
+      e.preventDefault();
+      pointerInside = true;
+      updateCursorNdc(e.clientX, e.clientY);
+      const lineScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+      const pinchMult = e.ctrlKey ? 10 : 1;
+      const normDelta = e.deltaY * lineScale * pinchMult * 0.01;
+      const zoomFactor = Math.pow(0.95, 1.35 * Math.abs(normDelta));
+      dollyToCursor(e.deltaY < 0 ? zoomFactor : 1 / zoomFactor);
+    };
+    const onSafariGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!pointerInside || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        dollyToCursor(0.8);
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        dollyToCursor(1.25);
+      }
     };
     renderer.domElement.addEventListener('pointerdown', onDown);
+    renderer.domElement.addEventListener('pointerenter', onCanvasEnter, { passive: true });
+    renderer.domElement.addEventListener('pointermove', onCanvasMove, { passive: true });
+    renderer.domElement.addEventListener('pointerleave', onCanvasLeave, { passive: true });
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
+    renderer.domElement.addEventListener('gesturestart', onSafariGesture, { passive: false });
+    renderer.domElement.addEventListener('gesturechange', onSafariGesture, { passive: false });
 
     const ro = new ResizeObserver(() => {
       if (!container) return;
@@ -759,11 +838,11 @@ export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = (
       }
 
       camera.position.set(
-        Math.sin(orbit.yaw) * Math.cos(orbit.pitch) * orbit.dist,
+        orbit.targetX + Math.sin(orbit.yaw) * Math.cos(orbit.pitch) * orbit.dist,
         orbit.targetY + Math.sin(orbit.pitch) * orbit.dist,
-        Math.cos(orbit.yaw) * Math.cos(orbit.pitch) * orbit.dist
+        orbit.targetZ + Math.cos(orbit.yaw) * Math.cos(orbit.pitch) * orbit.dist
       );
-      camera.lookAt(0, orbit.targetY, 0);
+      camera.lookAt(orbit.targetX, orbit.targetY, orbit.targetZ);
       renderer.render(scene, camera);
     };
     rafId = requestAnimationFrame(tick);
@@ -772,9 +851,15 @@ export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = (
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onDown);
+      renderer.domElement.removeEventListener('pointerenter', onCanvasEnter);
+      renderer.domElement.removeEventListener('pointermove', onCanvasMove);
+      renderer.domElement.removeEventListener('pointerleave', onCanvasLeave);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('keydown', onKeyDown);
       renderer.domElement.removeEventListener('wheel', onWheel);
+      renderer.domElement.removeEventListener('gesturestart', onSafariGesture);
+      renderer.domElement.removeEventListener('gesturechange', onSafariGesture);
       vfxInstRef.current?.dispose();
       vfxInstRef.current = null;
       markerRef.current = null;

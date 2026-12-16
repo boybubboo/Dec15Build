@@ -422,16 +422,37 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
 
   // Procedural Face Rig ("Face Setup") & live Voice Pin Sculpting state
   const [faceSetupOpen, setFaceSetupOpen] = useState(false);
-  const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId>('eyeL');
+  const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId | null>('eyeL');
+  const [selectedFaceAnchors, setSelectedFaceAnchors] = useState<FaceAnchorId[]>(['eyeL']);
+  const [faceMarqueeMode, setFaceMarqueeMode] = useState(false);
   const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
   const [showFaceGuides, setShowFaceGuides] = useState(true);
   const [faceTestPose, setFaceTestPose] = useState<FaceRigTestPose>(DEFAULT_FACE_RIG_TEST_POSE);
   const [faceRigStats, setFaceRigStats] = useState<ProceduralFaceRigStats | null>(null);
   const autoFitFaceRigRef = useRef<(() => ProceduralFaceRigSettings | null) | null>(null);
+  const snapFaceAnchorsToMeshRef = useRef<
+    ((ids: FaceAnchorId[]) => ProceduralFaceRigSettings | null) | null
+  >(null);
   type PinSculptSection = 'visemeMouth' | 'exprMouth' | 'exprBrows';
   const [pinSculptSection, setPinSculptSection] = useState<PinSculptSection | null>(null);
   const [selectedSculptPin, setSelectedSculptPin] = useState<FaceExpressionLandmarkId>('upperLipBackL');
   const [pinSymmetryX, setPinSymmetryX] = useState(true);
+
+  const handleSelectSingleFaceAnchor = useCallback((id: FaceAnchorId | null) => {
+    setSelectedFaceAnchor(id);
+    setSelectedFaceAnchors(id ? [id] : []);
+  }, []);
+
+  const handleSelectFaceAnchors = useCallback((ids: FaceAnchorId[], primary: FaceAnchorId | null) => {
+    if (ids.length === 0 && primary === null) {
+      setSelectedFaceAnchors([]);
+      setSelectedFaceAnchor(null);
+      return;
+    }
+    const clean = ids.length > 0 ? ids : primary ? [primary] : [];
+    setSelectedFaceAnchors(clean);
+    setSelectedFaceAnchor(primary ?? clean[0] ?? null);
+  }, []);
 
   useEffect(() => {
     setRuntime(null);
@@ -441,6 +462,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     setTestJawWave(false);
     setTestEyeSweep(false);
     setFaceSetupOpen(false);
+    setFaceMarqueeMode(false);
     setPinSculptSection(null);
     setActiveViewAngle(null);
     setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
@@ -2410,13 +2432,17 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
             onRuntimeReady={(info) => setRuntime({ boneNames: info.boneNames, rigSettings: info.rigSettings })}
             faceSetupMode={Boolean(faceSetupOpen && asset)}
             selectedFaceAnchor={selectedFaceAnchor}
+            selectedFaceAnchors={selectedFaceAnchors}
+            faceMarqueeMode={faceMarqueeMode}
             faceGizmoMode={faceGizmoMode}
             showFaceGuides={showFaceGuides}
             faceTestPose={faceSetupOpen && asset ? faceTestPose : null}
-            onSelectFaceAnchor={setSelectedFaceAnchor}
+            onSelectFaceAnchor={handleSelectSingleFaceAnchor}
+            onSelectFaceAnchors={handleSelectFaceAnchors}
             onChangeFaceRig={(next) => updateAssetFacialRig({ proceduralFaceRig: next })}
             onFaceRigStatsChange={setFaceRigStats}
             autoFitFaceRigRef={autoFitFaceRigRef}
+            snapFaceAnchorsToMeshRef={snapFaceAnchorsToMeshRef}
             pinSculptGroup={activePinSculptGroup}
             pinSculptLayer={activePinSculptLayer}
             selectedSculptPin={activePinSculptGroup ? selectedSculptPin : null}
@@ -2892,10 +2918,21 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                   settings={voiceRigSettings.proceduralFaceRig}
                   stats={faceRigStats}
                   selectedAnchor={selectedFaceAnchor}
+                  selectedAnchors={selectedFaceAnchors}
+                  faceMarqueeMode={faceMarqueeMode}
                   gizmoMode={faceGizmoMode}
                   showGuides={showFaceGuides}
                   testPose={faceTestPose}
-                  onSelectAnchor={setSelectedFaceAnchor}
+                  onSelectAnchor={handleSelectSingleFaceAnchor}
+                  onSelectAnchors={handleSelectFaceAnchors}
+                  onToggleFaceMarqueeMode={() => {
+                    setShowFaceGuides(true);
+                    setFaceMarqueeMode((v) => !v);
+                  }}
+                  onSnapSelectedToMesh={(ids) => {
+                    const snapped = snapFaceAnchorsToMeshRef.current?.(ids);
+                    if (snapped) updateAssetFacialRig({ proceduralFaceRig: snapped });
+                  }}
                   onChangeGizmoMode={setFaceGizmoMode}
                   onToggleGuides={() => setShowFaceGuides((v) => !v)}
                   onChangeSettings={(next) => updateAssetFacialRig({ proceduralFaceRig: next })}

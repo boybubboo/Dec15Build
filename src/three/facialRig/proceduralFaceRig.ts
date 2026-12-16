@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  EyeSocketFillTransform,
   FaceAnchorId,
   FaceExpressionLandmarkId,
   FacePinOffsets,
@@ -7,7 +8,9 @@ import type {
   MouthCavityAnchor,
   ProceduralFaceRigSettings,
   ProceduralTeethStyle,
+  ProceduralTongueStyle,
   RigBoneRole,
+  SavedClosedMouthPose,
 } from '../../types/motion';
 import type { SpeechVisemeFrame } from '../../utils/audio/gibberishSpeech';
 import {
@@ -37,6 +40,12 @@ export type FacePinSculptGroup = 'mouth' | 'brow' | 'noseCheek' | 'mouthAndCheek
 const MOUTH_LANDMARK_ID_SET = new Set<FaceExpressionLandmarkId>(
   EXPRESSION_LANDMARK_META.filter((m) => m.group === 'mouth').map((m) => m.id)
 );
+
+const EXPRESSION_LANDMARK_ID_SET = new Set<FaceAnchorId>(EXPRESSION_LANDMARK_IDS);
+
+export function isExpressionLandmarkId(id: FaceAnchorId): id is FaceExpressionLandmarkId {
+  return EXPRESSION_LANDMARK_ID_SET.has(id);
+}
 
 export function isLandmarkInSculptGroup(
   id: FaceAnchorId,
@@ -76,10 +85,17 @@ export interface FaceAnchorVisualMeta {
 export const PROCEDURAL_TEETH_STYLE_OPTIONS: { id: ProceduralTeethStyle; label: string }[] = [
   { id: 'rounded', label: 'Rounded Arch' },
   { id: 'buck', label: 'Buck Teeth' },
+  { id: 'fangs', label: 'Fangs' },
   { id: 'canine', label: 'Canine Fangs' },
   { id: 'stripsAndCanine', label: 'Strips + Fangs' },
   { id: 'strips', label: 'Flat Strips' },
   { id: 'none', label: 'None' },
+];
+
+export const PROCEDURAL_TONGUE_STYLE_OPTIONS: { id: ProceduralTongueStyle; label: string }[] = [
+  { id: 'curved', label: 'Curved (Full)' },
+  { id: 'pointed', label: 'Pointed' },
+  { id: 'forked', label: 'Forked' },
 ];
 
 export const FACE_ANCHOR_META: FaceAnchorVisualMeta[] = [
@@ -261,6 +277,7 @@ export function createDefaultProceduralFaceRigSettings(): ProceduralFaceRigSetti
   return {
     enabled: false,
     symmetryX: true,
+    snapToMesh: true,
     ...core,
     ...mouthParts,
     upperTeethStyle: 'rounded',
@@ -271,7 +288,12 @@ export function createDefaultProceduralFaceRigSettings(): ProceduralFaceRigSetti
     buckTeethTopWidth: 0.9,
     buckTeethBottomWidth: 1.08,
     buckTeethFlatness: 0,
+    fangSharpness: 0.7,
+    fangSize: 1.0,
     toothColor: '#F7F3E9',
+    tongueStyle: 'curved',
+    tongueTipThickness: 1.0,
+    tongueWidth: 1.0,
     tongueColor: '#D86776',
     landmarks: deriveLandmarksFromCoreAnchors(core),
     showEyes: true,
@@ -281,6 +303,7 @@ export function createDefaultProceduralFaceRigSettings(): ProceduralFaceRigSetti
     isolateSelectedGuide: false,
     enableJawSkinning: true,
     enableExpressionMorphs: true,
+    showEyeballs: true,
     showIris: true,
     irisColor: '#4A7BD0',
     irisSize: 1.0,
@@ -312,6 +335,92 @@ export function createDefaultProceduralFaceRigSettings(): ProceduralFaceRigSetti
 };
 }
 
+export function captureClosedMouthPose(
+  cfg: ProceduralFaceRigSettings,
+  overrideRestClose?: number
+): SavedClosedMouthPose {
+  const restVal =
+    overrideRestClose !== undefined
+      ? THREE.MathUtils.clamp(overrideRestClose, 0, 1)
+      : THREE.MathUtils.clamp(cfg.restMouthClose ?? 1, 0, 1);
+  return {
+    restMouthClose: Math.round(restVal * 100) / 100,
+    jawCloseMaxDeg: cfg.jawCloseMaxDeg ?? 20,
+    jawCloseLift: cfg.jawCloseLift ?? 0.35,
+    mouthCloseFront: cfg.mouthCloseFront ?? 1.0,
+    mouthCloseSides: cfg.mouthCloseSides ?? 1.25,
+    mouthCloseTuck: cfg.mouthCloseTuck ?? 0.4,
+    mouthCloseReach: cfg.mouthCloseReach ?? 1.45,
+    mouthCloseBalance: cfg.mouthCloseBalance ?? 0.15,
+    upperTeethCloseSlide: cfg.upperTeethCloseSlide ?? 0.25,
+    upperTeethCloseDepth: cfg.upperTeethCloseDepth ?? 0.15,
+  };
+}
+
+export function applySavedClosedMouthPose(
+  cfg: ProceduralFaceRigSettings,
+  pose: SavedClosedMouthPose,
+  applyRestClose = true
+): ProceduralFaceRigSettings {
+  return {
+    ...cfg,
+    ...(applyRestClose ? { restMouthClose: pose.restMouthClose } : {}),
+    jawCloseMaxDeg: pose.jawCloseMaxDeg,
+    jawCloseLift: pose.jawCloseLift,
+    mouthCloseFront: pose.mouthCloseFront,
+    mouthCloseSides: pose.mouthCloseSides,
+    mouthCloseTuck: pose.mouthCloseTuck,
+    mouthCloseReach: pose.mouthCloseReach,
+    mouthCloseBalance: pose.mouthCloseBalance,
+    upperTeethCloseSlide: pose.upperTeethCloseSlide,
+    upperTeethCloseDepth: pose.upperTeethCloseDepth,
+  };
+}
+
+export const DEFAULT_EYE_SOCKET_FILL_TRANSFORM: EyeSocketFillTransform = {
+  offset: [0, 0, -0.06],
+  scale: [1.0, 1.0, 0.32],
+  rotationDeg: [0, 0, 0],
+};
+
+export function normalizeEyeSocketFillTransform(
+  t?: Partial<EyeSocketFillTransform> | null
+): EyeSocketFillTransform {
+  return {
+    offset: t?.offset
+      ? [
+          THREE.MathUtils.clamp(t.offset[0] ?? 0, -1.5, 1.5),
+          THREE.MathUtils.clamp(t.offset[1] ?? 0, -1.5, 1.5),
+          THREE.MathUtils.clamp(t.offset[2] ?? -0.06, -1.5, 1.2),
+        ]
+      : [...DEFAULT_EYE_SOCKET_FILL_TRANSFORM.offset] as [number, number, number],
+    scale: t?.scale
+      ? [
+          THREE.MathUtils.clamp(t.scale[0] ?? 1.0, 0.3, 2.5),
+          THREE.MathUtils.clamp(t.scale[1] ?? 1.0, 0.3, 2.5),
+          THREE.MathUtils.clamp(t.scale[2] ?? 0.32, 0.08, 1.8),
+        ]
+      : [...DEFAULT_EYE_SOCKET_FILL_TRANSFORM.scale] as [number, number, number],
+    rotationDeg: t?.rotationDeg
+      ? [
+          THREE.MathUtils.clamp(t.rotationDeg[0] ?? 0, -85, 85),
+          THREE.MathUtils.clamp(t.rotationDeg[1] ?? 0, -85, 85),
+          THREE.MathUtils.clamp(t.rotationDeg[2] ?? 0, -85, 85),
+        ]
+      : [...DEFAULT_EYE_SOCKET_FILL_TRANSFORM.rotationDeg] as [number, number, number],
+  };
+}
+
+export function mirrorEyeSocketFillTransformX(
+  t: EyeSocketFillTransform
+): EyeSocketFillTransform {
+  return {
+    offset: [-t.offset[0], t.offset[1], t.offset[2]],
+    scale: [t.scale[0], t.scale[1], t.scale[2]],
+    rotationDeg: [t.rotationDeg[0], -t.rotationDeg[1], -t.rotationDeg[2]],
+  };
+}
+
 export function cloneProceduralFaceRigSettings(
   src?: ProceduralFaceRigSettings | null
 ): ProceduralFaceRigSettings | undefined {
@@ -320,6 +429,15 @@ export function cloneProceduralFaceRigSettings(
     r ? [r[0], r[1], r[2]] : undefined;
   return {
     ...src,
+    ...(src.savedClosedMouthPose
+      ? { savedClosedMouthPose: { ...src.savedClosedMouthPose } }
+      : {}),
+    ...(src.eyeSocketFillL
+      ? { eyeSocketFillL: normalizeEyeSocketFillTransform(src.eyeSocketFillL) }
+      : {}),
+    ...(src.eyeSocketFillR
+      ? { eyeSocketFillR: normalizeEyeSocketFillTransform(src.eyeSocketFillR) }
+      : {}),
     eyeL: {
       position: [...src.eyeL.position] as [number, number, number],
       radius: src.eyeL.radius,
@@ -433,6 +551,17 @@ const _vPinAccum = new THREE.Vector3();
 const _vPinDeltaLocal = new THREE.Vector3();
 const _mPinBoneSkin = new THREE.Matrix4();
 const _mPinBindInv = new THREE.Matrix4();
+const _triObj = new THREE.Triangle();
+const _triPt = new THREE.Vector3();
+const _triClosest = new THREE.Vector3();
+const _multiRel = new THREE.Vector3();
+const _multiDelta = new THREE.Vector3();
+const _multiQuat = new THREE.Quaternion();
+const _multiScale = new THREE.Vector3();
+const _ribbonTangent = new THREE.Vector3();
+const _ribbonSide = new THREE.Vector3();
+const _ribbonUp = new THREE.Vector3(0, 1, 0);
+const _ribbonFwd = new THREE.Vector3(0, 0, 1);
 
 function createEmptyPinOffsets(): Record<FaceExpressionLandmarkId, [number, number, number]> {
   const out = {} as Record<FaceExpressionLandmarkId, [number, number, number]>;
@@ -1644,8 +1773,59 @@ function createProceduralEyeTexture(opts: {
 }
 
 /**
- * Builds a stylized curved horseshoe dental arch (gums + teeth) supporting Rounded, Buck, Canine,
- * Strips, Strips+Canine, and None styles so imported GLBs get the full Character Maker teeth suite.
+/**
+ * Builds an anatomical 3D fang geometry whose tip smoothly morphs from a dull, blunt rounded
+ * dome (sharpness = 0) to a razor-sharp pointed fang (sharpness = 1).
+ */
+function buildFangGeometry(
+  fangR: number,
+  fangH: number,
+  sharpness: number,
+  isUpper: boolean
+): THREE.BufferGeometry {
+  const s = THREE.MathUtils.clamp(sharpness, 0, 1);
+  const halfH = fangH * 0.5;
+  // Where the shaft ends and the rounded tip dome begins (dull = larger rounded dome, sharp = needle tip)
+  const capStartT = THREE.MathUtils.lerp(0.68, 0.96, s);
+  const capStartR = fangR * THREE.MathUtils.lerp(0.62, 0.06, s);
+
+  const pts: THREE.Vector2[] = [];
+  // Closed root cap center
+  pts.push(new THREE.Vector2(0, -halfH));
+
+  // Tapered organic tooth shaft from root (t=0) to capStartT
+  const shaftSteps = 6;
+  for (let i = 0; i <= shaftSteps; i++) {
+    const f = i / shaftSteps;
+    const t = f * capStartT;
+    const y = -halfH + t * fangH;
+    // Slight organic convex curve along the fang shaft
+    const r = THREE.MathUtils.lerp(fangR, capStartR, Math.pow(f, 0.88));
+    pts.push(new THREE.Vector2(Math.max(1e-5, r), y));
+  }
+
+  // Smooth rounded tip dome (hemisphere-like when dull, crisp cone apex when sharp)
+  const capSteps = 5;
+  const capHeight = (1 - capStartT) * fangH;
+  for (let i = 1; i <= capSteps; i++) {
+    const theta = (i / capSteps) * (Math.PI * 0.5);
+    const r = i === capSteps ? 0 : Math.max(1e-5, Math.cos(theta) * capStartR);
+    const y = -halfH + capStartT * fangH + Math.sin(theta) * capHeight;
+    pts.push(new THREE.Vector2(r, y));
+  }
+
+  const geo = new THREE.LatheGeometry(pts, 12);
+  if (isUpper) {
+    geo.rotateX(Math.PI);
+  }
+  geo.scale(0.95, 1, 0.72);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a stylized curved horseshoe dental arch (gums + teeth) supporting Rounded, Buck, Fangs,
+ * Canine, Strips, Strips+Canine, and None styles so imported GLBs get the full Character Maker teeth suite.
  */
 function buildStylizedTeethArchGroup(
   isUpper: boolean,
@@ -1654,7 +1834,8 @@ function buildStylizedTeethArchGroup(
   gumMat: THREE.Material,
   style: ProceduralTeethStyle = 'rounded',
   buckOpts?: { size: number; topWidth: number; bottomWidth: number; tipFlatness?: number },
-  gapScale = 1.0
+  gapScale = 1.0,
+  fangOpts?: { sharpness?: number; size?: number }
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = isUpper ? 'Procedural_Upper_Teeth' : 'Procedural_Lower_Teeth';
@@ -1775,6 +1956,25 @@ function buildStylizedTeethArchGroup(
       sideTooth.userData._isProceduralFaceMesh = true;
       group.add(sideTooth);
     }
+  } else if (style === 'fangs') {
+    // Dedicated prominent Fangs layout: 4 subtle shorter front incisors nestled cleanly between 2 bold fangs
+    const incisorGeo = new THREE.SphereGeometry(0.5, 10, 8);
+    incisorGeo.scale(1.0, 1.0, 0.72);
+    const incisorCount = 4;
+    const angleSpan = Math.PI * THREE.MathUtils.clamp(0.46 + gScale * 0.06, 0.4, 0.62);
+    const toothWidthFactor = THREE.MathUtils.clamp(1.08 - gScale * 0.2, 0.42, 1.24);
+    for (let i = 0; i < incisorCount; i++) {
+      const frac = (i + 0.5) / incisorCount;
+      const angle = (frac - 0.5) * angleSpan;
+      const x = Math.sin(angle) * (archW * 0.49);
+      const z = Math.cos(angle) * (archD * 0.54) - archD * 0.1;
+      const tooth = new THREE.Mesh(incisorGeo, toothMat);
+      tooth.position.set(x, ySign * (toothH * 0.22), z);
+      tooth.rotation.y = angle;
+      tooth.scale.set(toothW * 0.78 * toothWidthFactor, toothH * 0.72, toothThick * 0.88);
+      tooth.userData._isProceduralFaceMesh = true;
+      group.add(tooth);
+    }
   } else {
     // 'rounded' or 'canine': stylized rounded teeth along the front horseshoe arc
     const baseToothGeo = new THREE.SphereGeometry(0.5, 10, 8);
@@ -1800,24 +2000,32 @@ function buildStylizedTeethArchGroup(
     }
   }
 
-  // Sharp corner canine fangs for 'canine' and 'stripsAndCanine'
-  if (style === 'canine' || style === 'stripsAndCanine') {
-    const fangH = Math.max(0.006, sy * 0.42);
-    const fangR = Math.max(0.003, archW * 0.085);
-    const fangGeo = new THREE.ConeGeometry(fangR, fangH, 10);
-    if (isUpper) {
-      fangGeo.rotateX(Math.PI);
-    }
-    fangGeo.scale(0.95, 1, 0.65);
+  // Corner canine fangs for 'fangs', 'canine', and 'stripsAndCanine' with dullness/sharpness + length
+  if (style === 'fangs' || style === 'canine' || style === 'stripsAndCanine') {
+    const fSharpness = THREE.MathUtils.clamp(fangOpts?.sharpness ?? 0.7, 0, 1);
+    const fSize = THREE.MathUtils.clamp(fangOpts?.size ?? 1.0, 0.5, 2.0);
+    const baseHeightMult = style === 'fangs' ? 0.54 : 0.42;
+    const baseRadiusMult = style === 'fangs' ? 0.102 : 0.085;
+    const fangH = Math.max(0.006, sy * baseHeightMult * fSize);
+    const fangR = Math.max(0.003, archW * baseRadiusMult * Math.sqrt(fSize));
+    const fangGeo = buildFangGeometry(fangR, fangH, fSharpness, isUpper);
+
+    // Anchor fang roots inside the gum line so longer fangs extend cleanly out into the bite
+    const fangCenterY = isUpper
+      ? toothH * 0.52 - fangH * 0.48
+      : -toothH * 0.52 + fangH * 0.48;
+    const fangAngle = style === 'fangs' ? 0.5 : 0.56;
 
     for (const side of [-1, 1] as const) {
-      const angle = side * 0.56;
+      const angle = side * fangAngle;
       const x = Math.sin(angle) * (archW * 0.49);
       const z = Math.cos(angle) * (archD * 0.54) - archD * 0.08;
       const fang = new THREE.Mesh(fangGeo, toothMat);
-      fang.position.set(x, isUpper ? -fangH * 0.06 : fangH * 0.06, z);
+      fang.name = `${isUpper ? 'Upper' : 'Lower'}Fang_${side < 0 ? 'R' : 'L'}`;
+      fang.position.set(x, fangCenterY, z);
       fang.rotation.y = angle;
       fang.userData._isProceduralFaceMesh = true;
+      fang.userData._isProceduralFang = true;
       group.add(fang);
     }
   }
@@ -1826,78 +2034,192 @@ function buildStylizedTeethArchGroup(
 }
 
 /**
- * Builds a subdivided curved 3D tongue geometry with stored rest positions & (u, v)
- * coordinates for zero-allocation procedural vertex-wave animation.
+ * Builds a subdivided 3D tongue geometry supporting 'curved' (plump, rounded human/horse-like default),
+ * 'pointed' (tapered tip), and 'forked' (twin-prong split tip), with independent vertical tip
+ * thickness and horizontal width controls, plus stored rest positions & (u, v) coordinates for
+ * zero-allocation procedural vertex-wave animation.
  */
 function buildProceduralTongue(
   scale: [number, number, number],
-  tongueMat: THREE.Material
+  tongueMat: THREE.Material,
+  opts?: {
+    style?: ProceduralTongueStyle;
+    tipThickness?: number;
+    width?: number;
+  }
 ): TongueMeshHandle {
   const [sx, sy, sz] = scale;
-  const segU = 14; // back root (0) -> front tip (1)
-  const segV = 10; // left (-1) -> right (+1)
-  const rings = segU + 1;
-  const cols = segV + 1;
+  const style: ProceduralTongueStyle = opts?.style ?? 'curved';
+  const tipThickness = THREE.MathUtils.clamp(opts?.tipThickness ?? 1.0, 0.35, 2.2);
+  const widthScale = THREE.MathUtils.clamp(opts?.width ?? 1.0, 0.45, 1.8);
 
-  const lengthSpan = Math.max(0.02, sz * 0.74);
-  const widthSpan = Math.max(0.015, sx * 0.56);
-  const heightSpan = Math.max(0.008, sy * 0.24);
+  const lengthSpan = Math.max(0.02, sz * 0.76);
+  const widthSpan = Math.max(0.015, sx * 0.68 * widthScale);
+  const heightSpan = Math.max(0.008, sy * 0.30);
 
-  // Create top + bottom closed surface by building a flattened tapered tube/lozenge
-  const vertCount = rings * cols * 2;
-  const positions = new Float32Array(vertCount * 3);
-  const uvs = new Float32Array(vertCount * 2);
-  const uCoords = new Float32Array(vertCount);
-  const vCoords = new Float32Array(vertCount);
+  const posList: number[] = [];
+  const uvList: number[] = [];
+  const uList: number[] = [];
+  const vList: number[] = [];
   const indices: number[] = [];
 
-  for (let side = 0; side < 2; side++) {
-    const isTop = side === 0;
-    const baseOffset = side * rings * cols;
-    for (let iu = 0; iu < rings; iu++) {
-      const u = iu / segU; // 0 = root (back), 1 = tip (front)
-      // Taper width smoothly at back and round off nicely at front tip
-      const widthEnv = Math.sin(Math.pow(u, 0.72) * Math.PI * 0.88 + 0.18) * (1 - Math.pow(u, 4) * 0.45);
-      // Slight gentle upward arch in the middle, soft taper at tip
-      const archY = Math.sin(u * Math.PI) * heightSpan * 0.45;
-      const thickEnv = Math.max(0.18, Math.sin(u * Math.PI * 0.92 + 0.12));
-
-      for (let iv = 0; iv < cols; iv++) {
-        const vNorm = iv / segV; // 0..1
-        const v = vNorm * 2 - 1; // -1..+1
-        const idx = baseOffset + iu * cols + iv;
-
-        const x = v * (widthSpan * 0.5) * widthEnv;
-        const dome = Math.sqrt(Math.max(0, 1 - v * v));
-        // Subtle medial groove along top center of tongue
-        const groove = isTop ? -Math.exp(-v * v * 14) * heightSpan * 0.16 * Math.sin(u * Math.PI) : 0;
-        const y = archY + (isTop ? 1 : -0.55) * dome * heightSpan * 0.55 * thickEnv + groove;
-        const z = (u - 0.52) * lengthSpan;
-
-        positions[idx * 3] = x;
-        positions[idx * 3 + 1] = y;
-        positions[idx * 3 + 2] = z;
-        uvs[idx * 2] = vNorm;
-        uvs[idx * 2 + 1] = u;
-        uCoords[idx] = u;
-        vCoords[idx] = v;
-      }
+  const appendClosedLoftPatch = (
+    segU: number,
+    segV: number,
+    sampleVertex: (uNorm: number, vNorm: number, isTop: boolean) => {
+      x: number;
+      y: number;
+      z: number;
+      uGlobal: number;
+      vGlobal: number;
     }
-
-    for (let iu = 0; iu < segU; iu++) {
-      for (let iv = 0; iv < segV; iv++) {
-        const a = baseOffset + iu * cols + iv;
-        const b = a + 1;
-        const c = a + cols;
-        const d = c + 1;
-        if (isTop) {
-          indices.push(a, c, b, b, c, d);
-        } else {
-          indices.push(a, b, c, b, d, c);
+  ) => {
+    const rings = segU + 1;
+    const cols = segV + 1;
+    for (let side = 0; side < 2; side++) {
+      const isTop = side === 0;
+      const baseOffset = posList.length / 3;
+      for (let iu = 0; iu < rings; iu++) {
+        const uNorm = iu / segU;
+        for (let iv = 0; iv < cols; iv++) {
+          const vNorm = iv / segV;
+          const pt = sampleVertex(uNorm, vNorm, isTop);
+          posList.push(pt.x, pt.y, pt.z);
+          uvList.push(vNorm, pt.uGlobal);
+          uList.push(pt.uGlobal);
+          vList.push(pt.vGlobal);
+        }
+      }
+      for (let iu = 0; iu < segU; iu++) {
+        for (let iv = 0; iv < segV; iv++) {
+          const a = baseOffset + iu * cols + iv;
+          const b = a + 1;
+          const c = a + cols;
+          const d = c + 1;
+          if (isTop) {
+            indices.push(a, c, b, b, c, d);
+          } else {
+            indices.push(a, b, c, b, d, c);
+          }
         }
       }
     }
+  };
+
+  if (style === 'forked') {
+    // 1. Main fleshy tongue base body (u = 0.0 -> 0.65)
+    appendClosedLoftPatch(10, 10, (uNorm, vNorm, isTop) => {
+      const u = uNorm * 0.65;
+      const v = vNorm * 2 - 1;
+      const rootRamp = u < 0.18 ? 0.78 + 0.22 * Math.sin((u / 0.18) * Math.PI * 0.5) : 1.0;
+      const bodyTaper = u > 0.4 ? THREE.MathUtils.lerp(1.0, 0.74, (u - 0.4) / 0.25) : 1.0;
+      const widthEnv = rootRamp * bodyTaper;
+
+      const archY = Math.sin(u * Math.PI * 0.9) * heightSpan * 0.34;
+      const frontCleftSeal = uNorm > 0.85 ? Math.sqrt(Math.max(0, 1 - ((uNorm - 0.85) / 0.15) ** 2)) : 1.0;
+      const thickEnv = THREE.MathUtils.lerp(0.86, 0.72, uNorm) * frontCleftSeal;
+      const tipWeight = smoothstep(0.28, 0.92, u);
+      const tipThickMult = THREE.MathUtils.lerp(1.0, tipThickness, tipWeight);
+
+      const x = v * (widthSpan * 0.5) * widthEnv;
+      const dome = Math.sqrt(Math.max(0, 1 - v * v));
+      const groove = isTop ? -Math.exp(-v * v * 12) * heightSpan * 0.14 * Math.sin(u * Math.PI) : 0;
+      const y = archY + (isTop ? 1 : -0.6) * dome * heightSpan * 0.58 * thickEnv * tipThickMult + groove;
+      const z = (u - 0.52) * lengthSpan;
+      return { x, y, z, uGlobal: u, vGlobal: v };
+    });
+
+    // 2. Twin tapered curved prongs (left & right, u = 0.54 -> 1.0) with clean open V-cleft
+    for (const sideSign of [-1, 1] as const) {
+      appendClosedLoftPatch(10, 8, (p, vNorm, isTop) => {
+        const u = 0.54 + p * 0.46;
+        const vLocal = vNorm * 2 - 1;
+        // Spread each prong smoothly outward from inside the body crotch so there's zero seam gap
+        const prongCenterX =
+          sideSign * (widthSpan * 0.17 + Math.pow(p, 1.18) * widthSpan * 0.31);
+        const prongHalfW =
+          widthSpan * 0.21 * Math.pow(Math.max(0.001, 1 - p), 0.88);
+        const x = prongCenterX + vLocal * prongHalfW;
+
+        const archY =
+          Math.sin(u * Math.PI * 0.9) * heightSpan * 0.34 -
+          Math.pow(p, 1.8) * heightSpan * 0.08;
+        const tipCap = p > 0.86 ? Math.sqrt(Math.max(0, 1 - ((p - 0.86) / 0.14) ** 2)) : 1.0;
+        const thickEnv = THREE.MathUtils.lerp(0.72, 0.26, p) * tipCap;
+        const tipWeight = smoothstep(0.28, 0.92, u);
+        const tipThickMult = THREE.MathUtils.lerp(1.0, tipThickness, tipWeight);
+
+        const dome = Math.sqrt(Math.max(0, 1 - vLocal * vLocal));
+        const y = archY + (isTop ? 1 : -0.58) * dome * heightSpan * 0.56 * thickEnv * tipThickMult;
+        const z = (u - 0.52) * lengthSpan;
+        const vGlobal = THREE.MathUtils.clamp(x / Math.max(1e-4, widthSpan * 0.5), -1, 1);
+        return { x, y, z, uGlobal: u, vGlobal };
+      });
+    }
+  } else {
+    // 'curved' (fat, rounded human/horse-like default) or 'pointed' (tapered tip)
+    appendClosedLoftPatch(18, 12, (u, vNorm, isTop) => {
+      const v = vNorm * 2 - 1;
+      let widthEnv: number;
+      let thickEnv: number;
+      let archY: number;
+      let groove: number;
+
+      if (style === 'pointed') {
+        if (u < 0.22) {
+          widthEnv = 0.72 + 0.24 * Math.sin((u / 0.22) * Math.PI * 0.5);
+        } else {
+          const t = (u - 0.22) / 0.78;
+          widthEnv = 0.96 * Math.pow(Math.max(0, 1 - t), 1.38);
+        }
+        if (u <= 0.86) {
+          thickEnv = THREE.MathUtils.lerp(0.88, 0.26, Math.pow(u / 0.86, 1.12));
+        } else {
+          const t = (u - 0.86) / 0.14;
+          thickEnv = 0.26 * Math.sqrt(Math.max(0, 1 - t * t));
+        }
+        archY = Math.sin(u * Math.PI) * heightSpan * 0.36;
+        groove = isTop ? -Math.exp(-v * v * 14) * heightSpan * 0.13 * Math.sin(u * Math.PI) : 0;
+      } else {
+        // 'curved': broad fleshy body that stays full up to u=0.72 and rounds off in a lush U-curve
+        if (u < 0.18) {
+          widthEnv = 0.78 + 0.22 * Math.sin((u / 0.18) * Math.PI * 0.5);
+        } else if (u <= 0.72) {
+          widthEnv = 1.0 - 0.03 * Math.sin(((u - 0.18) / 0.54) * Math.PI);
+        } else {
+          const t = (u - 0.72) / 0.28;
+          widthEnv = Math.sqrt(Math.max(0.0004, 1 - t * t));
+        }
+        // Stay thick & plump vertically all the way into the rounded front nose before smoothly closing
+        if (u <= 0.80) {
+          thickEnv = THREE.MathUtils.lerp(0.92, 0.86, u / 0.80);
+        } else {
+          const t = (u - 0.80) / 0.20;
+          thickEnv = 0.86 * Math.sqrt(Math.max(0, 1 - t * t));
+        }
+        archY =
+          Math.sin(u * Math.PI * 0.86) * heightSpan * 0.30 -
+          Math.pow(Math.max(0, u - 0.62) / 0.38, 2) * heightSpan * 0.10;
+        groove = isTop
+          ? -Math.exp(-v * v * 10) * heightSpan * 0.14 * Math.sin(u * Math.PI * 0.92)
+          : 0;
+      }
+
+      const tipWeight = smoothstep(0.28, 0.92, u);
+      const tipThickMult = THREE.MathUtils.lerp(1.0, tipThickness, tipWeight);
+
+      const x = v * (widthSpan * 0.5) * widthEnv;
+      const dome = Math.sqrt(Math.max(0, 1 - v * v));
+      const y = archY + (isTop ? 1 : -0.62) * dome * heightSpan * 0.58 * thickEnv * tipThickMult + groove;
+      const z = (u - 0.52) * lengthSpan;
+      return { x, y, z, uGlobal: u, vGlobal: v };
+    });
   }
+
+  const positions = new Float32Array(posList);
+  const uvs = new Float32Array(uvList);
+  const uCoords = new Float32Array(uList);
+  const vCoords = new Float32Array(vList);
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -1993,9 +2315,17 @@ export class ProceduralFaceRigController {
     browR: THREE.Line;
     mouthUpper: THREE.Line;
     mouthLower: THREE.Line;
+    mouthUpperRibbon: THREE.Mesh;
+    mouthLowerRibbon: THREE.Mesh;
   } | null = null;
   private guidesVisible = false;
   private selectedGizmoId: FaceAnchorId | null = null;
+  private selectedGizmoIds = new Set<FaceAnchorId>();
+  private multiSelectPivot: THREE.Group | null = null;
+  private headSurfaceVerts: THREE.Vector3[] = [];
+  private headSurfaceTris: Int32Array | null = null;
+  private headWidthEstimate = 0.24;
+  private headSurfaceReady = false;
 
   private modifiedMeshes = new Set<THREE.SkinnedMesh>();
   private expressionMorphBindings: BakedExpressionMorphBinding[] = [];
@@ -2138,6 +2468,7 @@ export class ProceduralFaceRigController {
     ]);
     const eyeSig = JSON.stringify([
       Boolean(cfg.showEyes),
+      cfg.showEyeballs !== false,
       cfg.showIris !== false,
       cfg.irisColor,
       cfg.irisSize ?? 1.0,
@@ -2151,6 +2482,9 @@ export class ProceduralFaceRigController {
       cfg.eyelidColor,
       cfg.showEyeSocketFill !== false,
       cfg.eyeSocketSize ?? 1.32,
+      cfg.eyeSocketClampToSkin !== false,
+      cfg.eyeSocketFillL ?? null,
+      cfg.eyeSocketFillR ?? null,
       cfg.eyeL,
       cfg.eyeR,
     ]);
@@ -2166,7 +2500,12 @@ export class ProceduralFaceRigController {
       cfg.buckTeethTopWidth ?? 0.9,
       cfg.buckTeethBottomWidth ?? 1.08,
       cfg.buckTeethFlatness ?? 0,
+      cfg.fangSharpness ?? 0.7,
+      cfg.fangSize ?? 1.0,
       cfg.toothColor ?? '#F7F3E9',
+      cfg.tongueStyle ?? 'curved',
+      cfg.tongueTipThickness ?? 1.0,
+      cfg.tongueWidth ?? 1.0,
       cfg.tongueColor ?? '#D86776',
       cfg.mouthCavity,
       cfg.upperJawPivot.position,
@@ -2241,6 +2580,7 @@ export class ProceduralFaceRigController {
 
     const prevGuides = this.guidesVisible;
     const prevSelected = this.selectedGizmoId;
+    const prevSelectedIds = Array.from(this.selectedGizmoIds);
     const wasActive = Boolean(this.settings?.enabled && this.headBone === headBone);
     const sigs = this.computeBakeSignatures(next, headBone, boneMap);
 
@@ -2270,7 +2610,7 @@ export class ProceduralFaceRigController {
         }
         this.lastMouthSig = sigs.mouthSig;
       }
-      this.setGuidesVisible(prevGuides, prevSelected);
+      this.setGuidesVisible(prevGuides, prevSelected, prevSelectedIds);
       this.syncGizmoVisualsOnly(this.settings);
       return;
     }
@@ -2364,7 +2704,7 @@ export class ProceduralFaceRigController {
 
     // 5. Build interactive Face Setup visual gizmo markers + brow/mouth spline curves inside anchorRoot
     this.buildAnchorGizmos(anchorRoot, this.settings);
-    this.setGuidesVisible(prevGuides, prevSelected);
+    this.setGuidesVisible(prevGuides, prevSelected, prevSelectedIds);
 
     // Restore live pose smoothing seamlessly when tuning sliders while active
     if (prevSmoothMorphs) {
@@ -2831,11 +3171,390 @@ export class ProceduralFaceRigController {
     const eyeSphereGeo = new THREE.SphereGeometry(1, 28, 20);
     eyeSphereGeo.rotateY(-Math.PI / 2);
 
-    // Skin-toned curved backing dome behind/around the eyeball so wide-eyed poses never reveal hollow black sockets
-    const socketFillGeo = new THREE.SphereGeometry(1, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.54);
-    socketFillGeo.rotateX(-Math.PI / 2);
-    const socketSize = THREE.MathUtils.clamp(cfg.eyeSocketSize ?? 1.32, 1.05, 1.85);
+    // Convex skin-toned polar backing dome seated snugly behind the eyeball equator.
+    // Inside open socket holes (e.g. an exposed corner gap), the inner plateau stays right
+    // behind the eyeball equator (z ≈ -0.06) and reaches wide enough to seal parallax leaks.
+    // Outside the inner plateau, it curves BACKWARD (-Z) like a real skull instead of
+    // poking forward, and when Auto-Tuck Behind Skin is active (default), every ring is
+    // evaluated against the live skinned head triangles and monotonically tucked behind
+    // outer skin (including steep nose bridges and cheek curves) with zero crinkling.
+    const SOCKET_RADIAL_RINGS = 20;
+    const SOCKET_ANGULAR_SEGS = 48;
+    const socketSize = THREE.MathUtils.clamp(cfg.eyeSocketSize ?? 1.32, 0.6, 1.85);
     const showSocketFill = cfg.showEyeSocketFill !== false;
+    const clampSocketToSkin = cfg.eyeSocketClampToSkin !== false;
+    const polarOuterReach = clampSocketToSkin ? 1.25 : 1.0;
+
+    const buildBaseConvexSocketFillGeo = (): THREE.BufferGeometry => {
+      const vertCount = 1 + SOCKET_RADIAL_RINGS * SOCKET_ANGULAR_SEGS;
+      const positions = new Float32Array(vertCount * 3);
+      const uvs = new Float32Array(vertCount * 2);
+      const indices: number[] = [];
+
+      // Center vertex (index 0) sits right behind the eyeball center at z = 0 (offset.z = -0.06)
+      positions[0] = 0;
+      positions[1] = 0;
+      positions[2] = 0;
+      uvs[0] = 0.5;
+      uvs[1] = 0.5;
+
+      for (let ri = 1; ri <= SOCKET_RADIAL_RINGS; ri++) {
+        const frac = ri / SOCKET_RADIAL_RINGS;
+        const r = frac * polarOuterReach;
+        // Flat plateau across inner seal zone (frac <= 0.65) to seal wide socket gaps without
+        // parallax leaks, then smooth CONVEX curve BACKWARD (-Z) down to -1.0 at the outer rim.
+        const z = frac <= 0.65 ? 0 : -Math.pow((frac - 0.65) / 0.35, 1.8);
+        for (let si = 0; si < SOCKET_ANGULAR_SEGS; si++) {
+          const theta = (si / SOCKET_ANGULAR_SEGS) * Math.PI * 2;
+          const cosT = Math.cos(theta);
+          const sinT = Math.sin(theta);
+          const idx = 1 + (ri - 1) * SOCKET_ANGULAR_SEGS + si;
+          positions[idx * 3] = r * cosT;
+          positions[idx * 3 + 1] = r * sinT;
+          positions[idx * 3 + 2] = z;
+          uvs[idx * 2] = 0.5 + 0.5 * frac * cosT;
+          uvs[idx * 2 + 1] = 0.5 + 0.5 * frac * sinT;
+        }
+      }
+
+      // Inner fan around center vertex (facing +Z)
+      for (let si = 0; si < SOCKET_ANGULAR_SEGS; si++) {
+        const nextSi = (si + 1) % SOCKET_ANGULAR_SEGS;
+        indices.push(0, 1 + si, 1 + nextSi);
+      }
+      // Concentric quad rings
+      for (let ri = 1; ri < SOCKET_RADIAL_RINGS; ri++) {
+        const innerStart = 1 + (ri - 1) * SOCKET_ANGULAR_SEGS;
+        const outerStart = 1 + ri * SOCKET_ANGULAR_SEGS;
+        for (let si = 0; si < SOCKET_ANGULAR_SEGS; si++) {
+          const nextSi = (si + 1) % SOCKET_ANGULAR_SEGS;
+          const a = innerStart + si;
+          const b = outerStart + si;
+          const c = outerStart + nextSi;
+          const d = innerStart + nextSi;
+          indices.push(a, b, c, a, c, d);
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      return geo;
+    };
+
+    const baseSocketFillGeo = buildBaseConvexSocketFillGeo();
+
+    // Collect live head mesh triangles in anchorRoot's actual world space once so both eye
+    // socket fills conform pixel-accurately even when the character's head is posed/animated.
+    const collectHeadTrianglesInAnchorSpace = (): {
+      tris: Float32Array;
+      triCount: number;
+    } | null => {
+      if (!clampSocketToSkin || !showSocketFill || !this.headBone) return null;
+      this.charRoot.updateWorldMatrix(true, true);
+      anchorRoot.updateWorldMatrix(true, false);
+      const anchorWorldInv = new THREE.Matrix4().copy(anchorRoot.matrixWorld).invert();
+      const skinnedMeshes = collectHeadSkinnedMeshes(this.modelRoot, this.headBone);
+      const skinnedSet = new Set<THREE.Object3D>(skinnedMeshes);
+      const out: number[] = [];
+      const matToAnchor = new THREE.Matrix4();
+      const vTmp = new THREE.Vector3();
+
+      const pushMeshTris = (
+        geom: THREE.BufferGeometry,
+        meshWorld: THREE.Matrix4,
+        skinnedMesh?: THREE.SkinnedMesh
+      ) => {
+        const pos = geom.attributes.position;
+        if (!pos || pos.count < 3) return;
+        matToAnchor.copy(anchorWorldInv).multiply(meshWorld);
+
+        const canApplySkin = Boolean(
+          skinnedMesh &&
+            skinnedMesh.isSkinnedMesh &&
+            skinnedMesh.skeleton &&
+            skinnedMesh.skeleton.bones.length > 0 &&
+            skinnedMesh.skeleton.boneInverses.length === skinnedMesh.skeleton.bones.length &&
+            geom.attributes.skinIndex &&
+            geom.attributes.skinWeight
+        );
+        if (canApplySkin && skinnedMesh) {
+          skinnedMesh.skeleton.update();
+        }
+
+        // Pre-transform unique vertices once (much faster than skinning per-triangle corner)
+        const transformed = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          vTmp.fromBufferAttribute(pos, i);
+          if (canApplySkin && skinnedMesh) {
+            skinnedMesh.applyBoneTransform(i, vTmp);
+          }
+          vTmp.applyMatrix4(matToAnchor);
+          transformed[i * 3] = vTmp.x;
+          transformed[i * 3 + 1] = vTmp.y;
+          transformed[i * 3 + 2] = vTmp.z;
+        }
+
+        const index = geom.index;
+        const triTotal = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+        for (let t = 0; t < triTotal; t++) {
+          const i0 = (index ? index.getX(t * 3) : t * 3) * 3;
+          const i1 = (index ? index.getX(t * 3 + 1) : t * 3 + 1) * 3;
+          const i2 = (index ? index.getX(t * 3 + 2) : t * 3 + 2) * 3;
+          out.push(
+            transformed[i0],
+            transformed[i0 + 1],
+            transformed[i0 + 2],
+            transformed[i1],
+            transformed[i1 + 1],
+            transformed[i1 + 2],
+            transformed[i2],
+            transformed[i2 + 1],
+            transformed[i2 + 2]
+          );
+        }
+      };
+
+      for (const sm of skinnedMeshes) {
+        sm.updateWorldMatrix(true, false);
+        pushMeshTris(sm.geometry, sm.matrixWorld, sm);
+      }
+      this.modelRoot.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh || skinnedSet.has(m)) return;
+        if (m.userData._isProceduralFaceMesh) return;
+        if (!isDescendantOf(m, this.headBone!)) return;
+        m.updateWorldMatrix(true, false);
+        pushMeshTris(m.geometry, m.matrixWorld);
+      });
+      if (out.length < 9) return null;
+      return { tris: new Float32Array(out), triCount: out.length / 9 };
+    };
+
+    const headTriData = collectHeadTrianglesInAnchorSpace();
+
+    const buildConformedSocketFillGeo = (
+      eyeGroup: THREE.Group,
+      socketFillMesh: THREE.Mesh
+    ): THREE.BufferGeometry => {
+      const geo = baseSocketFillGeo.clone();
+      if (!headTriData) return geo;
+
+      eyeGroup.updateMatrix();
+      socketFillMesh.updateMatrix();
+      const invEyeMat = new THREE.Matrix4().copy(eyeGroup.matrix).invert();
+      const cupToEye = new THREE.Matrix4().copy(socketFillMesh.matrix);
+      const eyeToCup = new THREE.Matrix4().copy(cupToEye).invert();
+
+      // Pre-filter head triangles into eye-local unit space (eyeball radius = 1, +Z = out of socket)
+      const localTris: {
+        ax: number;
+        ay: number;
+        az: number;
+        bx: number;
+        by: number;
+        bz: number;
+        cx: number;
+        cy: number;
+        cz: number;
+        minX: number;
+        maxX: number;
+        minY: number;
+        maxY: number;
+      }[] = [];
+      const a = new THREE.Vector3();
+      const b = new THREE.Vector3();
+      const c = new THREE.Vector3();
+      const ab = new THREE.Vector3();
+      const ac = new THREE.Vector3();
+      const triN = new THREE.Vector3();
+      const tris = headTriData.tris;
+      const xyBound = Math.max(2.6, socketSize * polarOuterReach * 1.65);
+
+      for (let t = 0; t < headTriData.triCount; t++) {
+        const o = t * 9;
+        a.set(tris[o], tris[o + 1], tris[o + 2]).applyMatrix4(invEyeMat);
+        b.set(tris[o + 3], tris[o + 4], tris[o + 5]).applyMatrix4(invEyeMat);
+        c.set(tris[o + 6], tris[o + 7], tris[o + 8]).applyMatrix4(invEyeMat);
+        const minX = Math.min(a.x, b.x, c.x);
+        const maxX = Math.max(a.x, b.x, c.x);
+        if (maxX < -xyBound || minX > xyBound) continue;
+        const minY = Math.min(a.y, b.y, c.y);
+        const maxY = Math.max(a.y, b.y, c.y);
+        if (maxY < -xyBound || minY > xyBound) continue;
+        const maxZ = Math.max(a.z, b.z, c.z);
+        const minZ = Math.min(a.z, b.z, c.z);
+        // Catch steeply curving nose bridges & temples all the way back to -2.4 eye radii
+        if (maxZ < -2.4 || minZ > 2.2) continue;
+
+        ab.subVectors(b, a);
+        ac.subVectors(c, a);
+        triN.crossVectors(ab, ac);
+        const lenSq = triN.lengthSq();
+        if (lenSq < 1e-12) continue;
+        // Skip only purely degenerate edge-on triangles so steep nose slopes are never missed
+        if (Math.abs(triN.z) / Math.sqrt(lenSq) <= 0.015) continue;
+
+        localTris.push({
+          ax: a.x,
+          ay: a.y,
+          az: a.z,
+          bx: b.x,
+          by: b.y,
+          bz: b.z,
+          cx: c.x,
+          cy: c.y,
+          cz: c.z,
+          minX,
+          maxX,
+          minY,
+          maxY,
+        });
+      }
+
+      if (localTris.length === 0) return geo;
+
+      const sampleFrontSkinZ = (px: number, py: number): number => {
+        let bestZ = -Infinity;
+        for (let t = 0; t < localTris.length; t++) {
+          const tri = localTris[t];
+          if (px < tri.minX - 1e-3 || px > tri.maxX + 1e-3 || py < tri.minY - 1e-3 || py > tri.maxY + 1e-3) {
+            continue;
+          }
+          const v0x = tri.cx - tri.ax;
+          const v0y = tri.cy - tri.ay;
+          const v1x = tri.bx - tri.ax;
+          const v1y = tri.by - tri.ay;
+          const v2x = px - tri.ax;
+          const v2y = py - tri.ay;
+          const denom = v0x * v1y - v1x * v0y;
+          if (Math.abs(denom) < 1e-10) continue;
+          const invDenom = 1 / denom;
+          const u = (v2x * v1y - v1x * v2y) * invDenom;
+          if (u < -1e-3 || u > 1.001) continue;
+          const v = (v0x * v2y - v2x * v0y) * invDenom;
+          if (v < -1e-3 || u + v > 1.001) continue;
+          const zHit = tri.az + u * (tri.cz - tri.az) + v * (tri.bz - tri.az);
+          // Front half of head spans -2.2..+2.0 eye radii (ignores far back-of-skull wall)
+          if (zHit > -2.2 && zHit < 2.0 && zHit > bestZ) {
+            bestZ = zHit;
+          }
+        }
+        return bestZ;
+      };
+
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      const pEye = new THREE.Vector3();
+      const pCup = new THREE.Vector3();
+      const skinMargin = 0.22;
+      let clampedAny = false;
+
+      // Track per-vertex eye-space coordinates & clamp flags for smooth monotonic tucking
+      const eyeX = new Float32Array(posAttr.count);
+      const eyeY = new Float32Array(posAttr.count);
+      const eyeZ = new Float32Array(posAttr.count);
+      const wasClamped = new Uint8Array(posAttr.count);
+
+      // Initialize center vertex (index 0)
+      pEye.fromBufferAttribute(posAttr, 0).applyMatrix4(cupToEye);
+      eyeX[0] = pEye.x;
+      eyeY[0] = pEye.y;
+      eyeZ[0] = pEye.z;
+
+      // Sweep radially outward along every angular spoke so once the dome passes behind
+      // outer face skin, EVERY subsequent outer ring stays monotonically tucked behind it
+      // (zero crinkling, zero silhouette bounce-back, zero nose/cheek breakthrough).
+      for (let si = 0; si < SOCKET_ANGULAR_SEGS; si++) {
+        const theta = (si / SOCKET_ANGULAR_SEGS) * Math.PI * 2;
+        const dirX = Math.cos(theta);
+        const dirY = Math.sin(theta);
+        const perpX = -dirY;
+        const perpY = dirX;
+
+        let hitSkinOnRay = false;
+        let prevClampedZ = Infinity;
+        let lastSkinX = 0;
+        let lastSkinY = 0;
+
+        for (let ri = 1; ri <= SOCKET_RADIAL_RINGS; ri++) {
+          const idx = 1 + (ri - 1) * SOCKET_ANGULAR_SEGS + si;
+          pEye.fromBufferAttribute(posAttr, idx).applyMatrix4(cupToEye);
+          let px = pEye.x;
+          let py = pEye.y;
+          let pz = pEye.z;
+
+          let skinZ = sampleFrontSkinZ(px, py);
+
+          if (skinZ > -Infinity) {
+            // Conservative neighborhood sampling along convex nose/cheek slopes prevents
+            // flat triangle chords from poking through steeply curving face skin.
+            const outHit = sampleFrontSkinZ(px + dirX * 0.08, py + dirY * 0.08);
+            if (outHit > -Infinity && outHit < skinZ) skinZ = outHit;
+            const sideA = sampleFrontSkinZ(px + perpX * 0.06, py + perpY * 0.06);
+            if (sideA > -Infinity && sideA < skinZ) skinZ = sideA;
+            const sideB = sampleFrontSkinZ(px - perpX * 0.06, py - perpY * 0.06);
+            if (sideB > -Infinity && sideB < skinZ) skinZ = sideB;
+
+            hitSkinOnRay = true;
+            lastSkinX = px;
+            lastSkinY = py;
+            const tuckedZ = Math.min(pz, skinZ - skinMargin);
+            const monoZ = prevClampedZ < Infinity ? Math.min(tuckedZ, prevClampedZ) : tuckedZ;
+            if (monoZ < pz - 1e-5) {
+              pz = monoZ;
+              wasClamped[idx] = 1;
+              clampedAny = true;
+            }
+            prevClampedZ = Math.min(prevClampedZ, pz);
+          } else if (hitSkinOnRay) {
+            // Vertex exited past the head's outer silhouette after crossing skin:
+            // keep it tucked strictly behind the last skin ring and pulled inward so
+            // it never flaps out beside the temple or nose bridge.
+            const tuckedZ = Math.min(pz, prevClampedZ - 0.08);
+            px = THREE.MathUtils.lerp(px, lastSkinX, 0.72);
+            py = THREE.MathUtils.lerp(py, lastSkinY, 0.72);
+            pz = tuckedZ;
+            prevClampedZ = tuckedZ;
+            wasClamped[idx] = 1;
+            clampedAny = true;
+          }
+
+          eyeX[idx] = px;
+          eyeY[idx] = py;
+          eyeZ[idx] = pz;
+        }
+      }
+
+      if (clampedAny) {
+        // One-way circumferential smoothing on clamped vertices (only moves backward, never forward)
+        // to eliminate micro-stepping where the head mesh triangulation meets the socket rim.
+        const smoothedZ = new Float32Array(eyeZ);
+        for (let ri = 1; ri <= SOCKET_RADIAL_RINGS; ri++) {
+          const ringStart = 1 + (ri - 1) * SOCKET_ANGULAR_SEGS;
+          for (let si = 0; si < SOCKET_ANGULAR_SEGS; si++) {
+            const idx = ringStart + si;
+            if (!wasClamped[idx]) continue;
+            const prevIdx = ringStart + ((si - 1 + SOCKET_ANGULAR_SEGS) % SOCKET_ANGULAR_SEGS);
+            const nextIdx = ringStart + ((si + 1) % SOCKET_ANGULAR_SEGS);
+            const avgNeighborZ = 0.5 * (eyeZ[prevIdx] + eyeZ[nextIdx]);
+            if (avgNeighborZ < smoothedZ[idx]) {
+              smoothedZ[idx] = THREE.MathUtils.lerp(smoothedZ[idx], avgNeighborZ, 0.5);
+            }
+          }
+        }
+
+        for (let i = 1; i < posAttr.count; i++) {
+          if (!wasClamped[i]) continue;
+          pCup.set(eyeX[i], eyeY[i], smoothedZ[i]).applyMatrix4(eyeToCup);
+          posAttr.setXYZ(i, pCup.x, pCup.y, pCup.z);
+        }
+        posAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+      }
+      return geo;
+    };
 
     // Upper eyelid hemisphere (theta 0..PI*0.52 covers upper half; rotation.x = 0 is closed, negative lifts open)
     const upperLidGeo = new THREE.SphereGeometry(1.075, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
@@ -2859,7 +3578,8 @@ export class ProceduralFaceRigController {
       side: 'L' | 'R',
       pos: [number, number, number],
       radius: number,
-      rotDeg?: [number, number, number]
+      rotDeg?: [number, number, number],
+      socketFillTransform?: EyeSocketFillTransform | null
     ) => {
       const r = Math.max(0.005, radius);
       const group = new THREE.Group();
@@ -2869,16 +3589,27 @@ export class ProceduralFaceRigController {
       applyAnchorRotation(group, rotDeg);
       group.scale.setScalar(r);
 
-      const socketFill = new THREE.Mesh(socketFillGeo, this.socketFillMaterial!);
+      const sf = normalizeEyeSocketFillTransform(socketFillTransform);
+      const socketFill = new THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>(
+        baseSocketFillGeo,
+        this.socketFillMaterial!
+      );
       socketFill.name = side === 'L' ? 'Eye_L_SocketFill' : 'Eye_R_SocketFill';
       socketFill.visible = showSocketFill;
-      socketFill.position.set(0, 0, -0.04);
-      socketFill.scale.set(socketSize, socketSize, 0.42);
+      socketFill.position.set(sf.offset[0], sf.offset[1], sf.offset[2]);
+      applyAnchorRotation(socketFill, sf.rotationDeg);
+      socketFill.scale.set(
+        socketSize * sf.scale[0],
+        socketSize * sf.scale[1],
+        sf.scale[2]
+      );
+      socketFill.geometry = buildConformedSocketFillGeo(group, socketFill);
       socketFill.userData._isProceduralFaceMesh = true;
       group.add(socketFill);
 
       const eyeball = new THREE.Mesh(eyeSphereGeo, this.eyeMaterial!);
       eyeball.name = side === 'L' ? 'Eye_L_Sphere' : 'Eye_R_Sphere';
+      eyeball.visible = cfg.showEyeballs !== false;
       eyeball.userData._isProceduralFaceMesh = true;
       group.add(eyeball);
 
@@ -2900,8 +3631,16 @@ export class ProceduralFaceRigController {
       this.eyeAssemblies.push({ side, anchorGroup: group, eyeball, socketFill, upperLid, lowerLid });
     };
 
-    spawnOne('L', cfg.eyeL.position, cfg.eyeL.radius, cfg.eyeL.rotationDeg);
-    spawnOne('R', cfg.eyeR.position, cfg.eyeR.radius, cfg.eyeR.rotationDeg);
+    const sfL = cfg.eyeSocketFillL ? normalizeEyeSocketFillTransform(cfg.eyeSocketFillL) : null;
+    const sfR = cfg.eyeSocketFillR
+      ? normalizeEyeSocketFillTransform(cfg.eyeSocketFillR)
+      : sfL
+      ? mirrorEyeSocketFillTransformX(sfL)
+      : null;
+
+    spawnOne('L', cfg.eyeL.position, cfg.eyeL.radius, cfg.eyeL.rotationDeg, sfL);
+    spawnOne('R', cfg.eyeR.position, cfg.eyeR.radius, cfg.eyeR.rotationDeg, sfR);
+    baseSocketFillGeo.dispose();
     this.stats.eyesSpawned = true;
   }
 
@@ -2971,6 +3710,10 @@ export class ProceduralFaceRigController {
       bottomWidth: cfg.buckTeethBottomWidth ?? 1.08,
       tipFlatness: cfg.buckTeethFlatness ?? 0,
     };
+    const fangOpts = {
+      sharpness: cfg.fangSharpness ?? 0.7,
+      size: cfg.fangSize ?? 1.0,
+    };
 
     // 2. Stylized Upper Teeth parented directly to Upper_Jaw bone at its independent anchor
     const [ux, uy, uz] = cfg.upperJawPivot.position;
@@ -2981,7 +3724,8 @@ export class ProceduralFaceRigController {
       gumMat,
       cfg.upperTeethStyle ?? 'rounded',
       buckOpts,
-      cfg.upperTeethGap ?? 1.0
+      cfg.upperTeethGap ?? 1.0,
+      fangOpts
     );
     upperTeeth.position.set(utx - ux, uty - uy, utz - uz);
     applyAnchorRotation(upperTeeth, parts.upperTeeth.rotationDeg);
@@ -3000,7 +3744,8 @@ export class ProceduralFaceRigController {
       gumMat,
       cfg.lowerTeethStyle ?? 'rounded',
       buckOpts,
-      cfg.lowerTeethGap ?? 1.0
+      cfg.lowerTeethGap ?? 1.0,
+      fangOpts
     );
     lowerTeeth.position.set(ltx - lx, lty - ly, ltz - lz);
     applyAnchorRotation(lowerTeeth, parts.lowerTeeth.rotationDeg);
@@ -3010,8 +3755,12 @@ export class ProceduralFaceRigController {
     this.lowerTeethRestScale.copy(lowerTeeth.scale);
     this.lowerTeethRestQuat.copy(lowerTeeth.quaternion);
 
-    // 4. Curved 3D Tongue parented directly to Lower_Jaw bone at its independent anchor
-    const tongue = buildProceduralTongue(parts.tongue.scale, tongueMat);
+    // 4. Curved / Pointed / Forked 3D Tongue parented directly to Lower_Jaw bone at its independent anchor
+    const tongue = buildProceduralTongue(parts.tongue.scale, tongueMat, {
+      style: cfg.tongueStyle ?? 'curved',
+      tipThickness: cfg.tongueTipThickness ?? 1.0,
+      width: cfg.tongueWidth ?? 1.0,
+    });
     tongue.mesh.position.set(tgx - lx, tgy - ly, tgz - lz);
     applyAnchorRotation(tongue.mesh, parts.tongue.rotationDeg);
     lowerJawBone.add(tongue.mesh);
@@ -3132,14 +3881,20 @@ export class ProceduralFaceRigController {
       makeOne(meta.id, meta.colorHex, pt.position, [pt.radius, pt.radius, pt.radius], true);
     }
 
-    // Smooth 3D spline guide curves connecting brow triplets and 5-point lip arches
-    const makeCurveLine = (color: string, pointCount: number) => {
+    // Multi-selection transform pivot (stays in anchorRoot local space)
+    const multiPivot = new THREE.Group();
+    multiPivot.name = 'FaceGizmo_MultiPivot';
+    group.add(multiPivot);
+    this.multiSelectPivot = multiPivot;
+
+    // Smooth 3D spline guide curves connecting brow triplets and 7-point lip arches
+    const makeCurveLine = (color: string, pointCount: number, opacity = 0.78) => {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pointCount * 3), 3));
       const mat = new THREE.LineBasicMaterial({
         color,
         transparent: true,
-        opacity: 0.72,
+        opacity,
         depthTest: false,
       });
       const line = new THREE.Line(geo, mat);
@@ -3148,11 +3903,40 @@ export class ProceduralFaceRigController {
       return line;
     };
 
+    // Thin dark double-sided ribbon companions so mouth/lip curves stay visibly darker and crisp on WebGL (where Line width is capped at 1px)
+    const makeCurveRibbon = (color: string, pointCount: number, opacity = 0.92) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pointCount * 2 * 3), 3));
+      const indices: number[] = [];
+      for (let i = 0; i < pointCount - 1; i++) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, b, c, b, d, c);
+      }
+      geo.setIndex(indices);
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        depthTest: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = 995;
+      mesh.userData._isProceduralFaceMesh = true;
+      group.add(mesh);
+      return mesh;
+    };
+
     this.guideCurveLines = {
-      browL: makeCurveLine('#C084FC', 17),
-      browR: makeCurveLine('#93C5FD', 17),
-      mouthUpper: makeCurveLine('#FBBF24', 25),
-      mouthLower: makeCurveLine('#FB7185', 25),
+      browL: makeCurveLine('#C084FC', 17, 0.8),
+      browR: makeCurveLine('#93C5FD', 17, 0.8),
+      mouthUpper: makeCurveLine('#2E0B09', 25, 0.98),
+      mouthLower: makeCurveLine('#1F0618', 25, 0.98),
+      mouthUpperRibbon: makeCurveRibbon('#2E0B09', 25, 0.9),
+      mouthLowerRibbon: makeCurveRibbon('#1F0618', 25, 0.9),
     };
     this.updateGuideCurveLines(cfg);
   }
@@ -3195,14 +3979,42 @@ export class ProceduralFaceRigController {
       posAttr.needsUpdate = true;
     };
 
-    const writeLip = (line: THREE.Line, pts: { position: [number, number, number]; radius: number }[]) => {
+    const writeLip = (
+      line: THREE.Line,
+      ribbon: THREE.Mesh,
+      pts: { position: [number, number, number]; radius: number }[]
+    ) => {
       const posAttr = line.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const ribAttr = ribbon.geometry.getAttribute('position') as THREE.BufferAttribute;
       const steps = posAttr.count - 1;
       const sampled = sampleLipCurve(pts, steps);
-      for (let i = 0; i <= steps && i < sampled.length; i++) {
-        posAttr.setXYZ(i, sampled[i].x, sampled[i].y, sampled[i].z);
+      const count = Math.min(posAttr.count, sampled.length);
+      const halfWidth = 0.00145;
+      for (let i = 0; i < count; i++) {
+        const cur = sampled[i];
+        posAttr.setXYZ(i, cur.x, cur.y, cur.z);
+
+        const prev = sampled[Math.max(0, i - 1)];
+        const next = sampled[Math.min(count - 1, i + 1)];
+        _ribbonTangent.set(next.x - prev.x, next.y - prev.y, next.z - prev.z);
+        if (_ribbonTangent.lengthSq() < 1e-10) {
+          _ribbonTangent.set(1, 0, 0);
+        } else {
+          _ribbonTangent.normalize();
+        }
+        _ribbonSide.crossVectors(_ribbonTangent, _ribbonFwd);
+        if (_ribbonSide.lengthSq() < 1e-6) {
+          _ribbonSide.crossVectors(_ribbonTangent, _ribbonUp);
+        }
+        _ribbonSide.normalize().multiplyScalar(halfWidth);
+
+        const vIdx = i * 2;
+        ribAttr.setXYZ(vIdx, cur.x + _ribbonSide.x, cur.y + _ribbonSide.y, cur.z + _ribbonSide.z);
+        ribAttr.setXYZ(vIdx + 1, cur.x - _ribbonSide.x, cur.y - _ribbonSide.y, cur.z - _ribbonSide.z);
       }
       posAttr.needsUpdate = true;
+      ribAttr.needsUpdate = true;
+      ribbon.geometry.computeBoundingSphere();
     };
 
     writeQuad(
@@ -3217,7 +4029,7 @@ export class ProceduralFaceRigController {
       getPos('browMidR'),
       getPos('browOuterR')
     );
-    writeLip(this.guideCurveLines.mouthUpper, [
+    writeLip(this.guideCurveLines.mouthUpper, this.guideCurveLines.mouthUpperRibbon, [
       getPt('mouthCornerL'),
       getPt('upperLipBackL'),
       getPt('upperLipSideL'),
@@ -3226,7 +4038,7 @@ export class ProceduralFaceRigController {
       getPt('upperLipBackR'),
       getPt('mouthCornerR'),
     ]);
-    writeLip(this.guideCurveLines.mouthLower, [
+    writeLip(this.guideCurveLines.mouthLower, this.guideCurveLines.mouthLowerRibbon, [
       getPt('mouthCornerL'),
       getPt('lowerLipBackL'),
       getPt('lowerLipSideL'),
@@ -3252,7 +4064,7 @@ export class ProceduralFaceRigController {
       // Restore rest gizmo positions & curves when leaving Voice Pin Sculpt mode
       this.syncGizmoVisualsOnly(this.settings);
     }
-    this.setGuidesVisible(this.guidesVisible, this.selectedGizmoId);
+    this.setGuidesVisible(this.guidesVisible, this.selectedGizmoId, Array.from(this.selectedGizmoIds));
   }
 
   public setPinSculptPreview(
@@ -3265,22 +4077,39 @@ export class ProceduralFaceRigController {
     this.pinSculptDraggingId = draggingId;
   }
 
-  public setGuidesVisible(visible: boolean, selectedId: FaceAnchorId | null) {
+  public setGuidesVisible(
+    visible: boolean,
+    selectedId: FaceAnchorId | null,
+    selectedIds?: readonly FaceAnchorId[] | null
+  ) {
     this.guidesVisible = visible;
     this.selectedGizmoId = selectedId;
+    this.selectedGizmoIds.clear();
+    if (selectedIds && selectedIds.length > 0) {
+      for (let i = 0; i < selectedIds.length; i++) {
+        this.selectedGizmoIds.add(selectedIds[i]);
+      }
+    } else if (selectedId) {
+      this.selectedGizmoIds.add(selectedId);
+    }
+
     if (this.gizmosGroup) {
       this.gizmosGroup.visible = visible;
     }
     const showWire = Boolean(this.settings?.showWireframe);
-    const isolateSelected = Boolean(this.settings?.isolateSelectedGuide);
+    const isolateSelected =
+      Boolean(this.settings?.isolateSelectedGuide) && this.selectedGizmoIds.size > 0;
     const sculptGroup = this.pinSculptGroup;
     this.gizmos.forEach((h, id) => {
-      const isSel = id === selectedId;
+      const isPrimary = id === selectedId;
+      const isSel = this.selectedGizmoIds.has(id);
       const inSculptGroup = !sculptGroup || isLandmarkInSculptGroup(id, sculptGroup);
       h.root.visible = visible && inSculptGroup && (sculptGroup ? true : !isolateSelected || isSel);
       const wireMat = h.wireMesh.material as THREE.MeshBasicMaterial;
       wireMat.opacity = isSel ? 0.44 : 0.12;
       h.wireMesh.visible = visible && inSculptGroup && isSel && showWire && !sculptGroup;
+      const ringMat = h.ringMesh.material as THREE.MeshBasicMaterial;
+      ringMat.color.set(isPrimary || this.selectedGizmoIds.size <= 1 ? '#FFFFFF' : '#FBBF24');
       h.ringMesh.visible = visible && inSculptGroup && isSel;
     });
 
@@ -3292,30 +4121,43 @@ export class ProceduralFaceRigController {
         this.guideCurveLines.mouthUpper.visible = visible && showMouthCurves;
         this.guideCurveLines.mouthLower.visible = visible && showMouthCurves;
       } else {
-        const sel = selectedId ?? '';
-        const isLeftBrow = sel === 'browInnerL' || sel === 'browMidL' || sel === 'browOuterL';
-        const isRightBrow = sel === 'browInnerR' || sel === 'browMidR' || sel === 'browOuterR';
-        const isCorner = sel === 'mouthCornerL' || sel === 'mouthCornerR';
-        const isUpperLip =
-          sel === 'upperLipBackL' ||
-          sel === 'upperLipBackR' ||
-          sel === 'upperLipSideL' ||
-          sel === 'upperLipSideR' ||
-          sel === 'upperLipMid' ||
-          isCorner;
-        const isLowerLip =
-          sel === 'lowerLipBackL' ||
-          sel === 'lowerLipBackR' ||
-          sel === 'lowerLipSideL' ||
-          sel === 'lowerLipSideR' ||
-          sel === 'lowerLipMid' ||
-          isCorner;
+        let hasLeftBrow = false;
+        let hasRightBrow = false;
+        let hasUpperLip = false;
+        let hasLowerLip = false;
+        this.selectedGizmoIds.forEach((sel) => {
+          if (sel === 'browInnerL' || sel === 'browMidL' || sel === 'browOuterL') hasLeftBrow = true;
+          if (sel === 'browInnerR' || sel === 'browMidR' || sel === 'browOuterR') hasRightBrow = true;
+          const isCorner = sel === 'mouthCornerL' || sel === 'mouthCornerR';
+          if (
+            isCorner ||
+            sel === 'upperLipBackL' ||
+            sel === 'upperLipBackR' ||
+            sel === 'upperLipSideL' ||
+            sel === 'upperLipSideR' ||
+            sel === 'upperLipMid'
+          ) {
+            hasUpperLip = true;
+          }
+          if (
+            isCorner ||
+            sel === 'lowerLipBackL' ||
+            sel === 'lowerLipBackR' ||
+            sel === 'lowerLipSideL' ||
+            sel === 'lowerLipSideR' ||
+            sel === 'lowerLipMid'
+          ) {
+            hasLowerLip = true;
+          }
+        });
 
-        this.guideCurveLines.browL.visible = visible && (!isolateSelected || isLeftBrow);
-        this.guideCurveLines.browR.visible = visible && (!isolateSelected || isRightBrow);
-        this.guideCurveLines.mouthUpper.visible = visible && (!isolateSelected || isUpperLip);
-        this.guideCurveLines.mouthLower.visible = visible && (!isolateSelected || isLowerLip);
+        this.guideCurveLines.browL.visible = visible && (!isolateSelected || hasLeftBrow);
+        this.guideCurveLines.browR.visible = visible && (!isolateSelected || hasRightBrow);
+        this.guideCurveLines.mouthUpper.visible = visible && (!isolateSelected || hasUpperLip);
+        this.guideCurveLines.mouthLower.visible = visible && (!isolateSelected || hasLowerLip);
       }
+      this.guideCurveLines.mouthUpperRibbon.visible = this.guideCurveLines.mouthUpper.visible;
+      this.guideCurveLines.mouthLowerRibbon.visible = this.guideCurveLines.mouthLower.visible;
     }
   }
 
@@ -3323,20 +4165,325 @@ export class ProceduralFaceRigController {
     return this.gizmos.get(id)?.root ?? null;
   }
 
+  /**
+   * Returns a shared pivot positioned at the centroid of `ids` in anchorRoot local space
+   * for multi-pin TransformControls dragging/scaling/rotating.
+   */
+  public getMultiSelectGizmoObject(
+    ids: readonly FaceAnchorId[],
+    updatePosition = true
+  ): THREE.Object3D | null {
+    if (!this.multiSelectPivot || ids.length === 0) return null;
+    if (updatePosition) {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      let count = 0;
+      for (let i = 0; i < ids.length; i++) {
+        const h = this.gizmos.get(ids[i]);
+        if (!h) continue;
+        sx += h.root.position.x;
+        sy += h.root.position.y;
+        sz += h.root.position.z;
+        count++;
+      }
+      if (count === 0) return null;
+      this.multiSelectPivot.position.set(sx / count, sy / count, sz / count);
+      this.multiSelectPivot.quaternion.identity();
+      this.multiSelectPivot.scale.set(1, 1, 1);
+    }
+    return this.multiSelectPivot;
+  }
+
   public getPickableGizmoMeshes(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
-    const isolateSelected = Boolean(this.settings?.isolateSelectedGuide);
+    const isolateSelected =
+      Boolean(this.settings?.isolateSelectedGuide) && this.selectedGizmoIds.size > 0;
     const sculptGroup = this.pinSculptGroup;
     this.gizmos.forEach((h, id) => {
       if (sculptGroup) {
         if (isLandmarkInSculptGroup(id, sculptGroup)) {
           out.push(h.coreMesh);
         }
-      } else if (!isolateSelected || id === this.selectedGizmoId) {
+      } else if (!isolateSelected || this.selectedGizmoIds.has(id) || id === this.selectedGizmoId) {
         out.push(h.coreMesh);
       }
     });
     return out;
+  }
+
+  /**
+   * Lazily caches head mesh vertices and triangle index triplets in anchorRoot local space
+   * so dragged expression pins can snap continuously onto the nearest point on the head surface.
+   */
+  private ensureHeadSurfaceCache() {
+    if (this.headSurfaceReady || !this.headBone) return;
+    this.headSurfaceReady = true;
+    this.headSurfaceVerts = [];
+    this.headSurfaceTris = null;
+
+    const headBone = this.headBone;
+    const { worldMatrixInv } = computeAnchorRootTransform(headBone, this.charRoot);
+    const skinnedMeshes = collectHeadSkinnedMeshes(this.modelRoot, headBone);
+    const skinnedSet = new Set<THREE.Object3D>(skinnedMeshes);
+
+    const verts: THREE.Vector3[] = [];
+    const triIndices: number[] = [];
+    let minX = Infinity;
+    let maxX = -Infinity;
+
+    const ingestGeometry = (
+      geom: THREE.BufferGeometry,
+      meshWorld: THREE.Matrix4,
+      vertexAccepted?: Uint8Array | null
+    ) => {
+      const pos = geom.attributes.position;
+      if (!pos || pos.count === 0) return;
+      _mMeshToAnchor.copy(worldMatrixInv).multiply(meshWorld);
+
+      // Map original vertex index -> compact index inside `verts`
+      const remap = new Int32Array(pos.count);
+      remap.fill(-1);
+      const getCompactIndex = (vi: number): number => {
+        const existing = remap[vi];
+        if (existing !== -1) return existing;
+        _vA.set(pos.getX(vi), pos.getY(vi), pos.getZ(vi)).applyMatrix4(_mMeshToAnchor);
+        const idx = verts.length;
+        verts.push(_vA.clone());
+        if (_vA.x < minX) minX = _vA.x;
+        if (_vA.x > maxX) maxX = _vA.x;
+        remap[vi] = idx;
+        return idx;
+      };
+
+      const indexAttr = geom.index;
+      if (indexAttr) {
+        const triCount = Math.floor(indexAttr.count / 3);
+        const stride = triCount > 16000 ? Math.ceil(triCount / 16000) : 1;
+        for (let t = 0; t < triCount; t += stride) {
+          const i0 = indexAttr.getX(t * 3);
+          const i1 = indexAttr.getX(t * 3 + 1);
+          const i2 = indexAttr.getX(t * 3 + 2);
+          if (
+            vertexAccepted &&
+            !vertexAccepted[i0] &&
+            !vertexAccepted[i1] &&
+            !vertexAccepted[i2]
+          ) {
+            continue;
+          }
+          triIndices.push(getCompactIndex(i0), getCompactIndex(i1), getCompactIndex(i2));
+        }
+      } else {
+        const triCount = Math.floor(pos.count / 3);
+        const stride = triCount > 16000 ? Math.ceil(triCount / 16000) : 1;
+        for (let t = 0; t < triCount; t += stride) {
+          const i0 = t * 3;
+          const i1 = i0 + 1;
+          const i2 = i0 + 2;
+          if (
+            vertexAccepted &&
+            !vertexAccepted[i0] &&
+            !vertexAccepted[i1] &&
+            !vertexAccepted[i2]
+          ) {
+            continue;
+          }
+          triIndices.push(getCompactIndex(i0), getCompactIndex(i1), getCompactIndex(i2));
+        }
+      }
+    };
+
+    for (const sm of skinnedMeshes) {
+      const orig = sm.userData._procFaceOriginal as OriginalSkinnedBackup | undefined;
+      const geom = orig ? orig.geometry : sm.geometry;
+      const bones = orig ? orig.skeleton.bones : sm.skeleton.bones;
+      const pos = geom.attributes.position;
+      const sIdx = geom.attributes.skinIndex;
+      const sWt = geom.attributes.skinWeight;
+      if (!pos || !sIdx || !sWt) continue;
+
+      const headIndices = new Set<number>();
+      bones.forEach((b, idx) => {
+        if (
+          b === headBone ||
+          (isDescendantOf(b, headBone) && b.name !== 'Upper_Jaw' && b.name !== 'Lower_Jaw')
+        ) {
+          headIndices.add(idx);
+        }
+      });
+
+      const accepted = new Uint8Array(pos.count);
+      for (let i = 0; i < pos.count; i++) {
+        let hw = 0;
+        if (headIndices.has(sIdx.getX(i))) hw += sWt.getX(i);
+        if (headIndices.has(sIdx.getY(i))) hw += sWt.getY(i);
+        if (headIndices.has(sIdx.getZ(i))) hw += sWt.getZ(i);
+        if (headIndices.has(sIdx.getW(i))) hw += sWt.getW(i);
+        if (hw >= 0.25) accepted[i] = 1;
+      }
+
+      sm.updateWorldMatrix(true, false);
+      ingestGeometry(geom, sm.matrixWorld, accepted);
+    }
+
+    // Also include static sub-meshes parented directly under the head bone (strictly excluding procedural rig eyes/teeth/gizmos)
+    this.modelRoot.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh || skinnedSet.has(m)) return;
+      if (m.userData._isProceduralFaceMesh || m.userData.faceAnchorId) return;
+      if (this.anchorRoot && (obj === this.anchorRoot || isDescendantOf(obj, this.anchorRoot))) return;
+      if (this.gizmosGroup && (obj === this.gizmosGroup || isDescendantOf(obj, this.gizmosGroup))) return;
+      if (this.upperJawBone && (obj === this.upperJawBone || isDescendantOf(obj, this.upperJawBone))) return;
+      if (this.lowerJawBone && (obj === this.lowerJawBone || isDescendantOf(obj, this.lowerJawBone))) return;
+      if (!isDescendantOf(m, headBone)) return;
+      m.updateWorldMatrix(true, false);
+      ingestGeometry(m.geometry, m.matrixWorld, null);
+    });
+
+    this.headSurfaceVerts = verts;
+    this.headSurfaceTris = triIndices.length >= 3 ? new Int32Array(triIndices) : null;
+    if (verts.length >= 4 && maxX > minX) {
+      this.headWidthEstimate = Math.max(0.08, maxX - minX);
+    }
+  }
+
+  /**
+   * Projects an anchor-space 3D point onto the nearest triangle on the character's head mesh
+   * if within `maxDist`, preventing dragged expression pins from accidentally floating in air.
+   */
+  public snapPointToHeadSurface(
+    pos: [number, number, number],
+    maxDist?: number
+  ): [number, number, number] {
+    this.ensureHeadSurfaceCache();
+    const verts = this.headSurfaceVerts;
+    if (verts.length === 0) return pos;
+
+    const px = pos[0];
+    const py = pos[1];
+    const pz = pos[2];
+    const limit = maxDist ?? Math.max(0.12, this.headWidthEstimate * 0.85);
+    const limitSq = limit * limit;
+
+    let bestDistSq = Infinity;
+    let bestX = px;
+    let bestY = py;
+    let bestZ = pz;
+
+    // Pass 1: fast nearest-vertex scan to establish a tight search radius
+    for (let i = 0; i < verts.length; i++) {
+      const v = verts[i];
+      const dx = v.x - px;
+      const dy = v.y - py;
+      const dz = v.z - pz;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestX = v.x;
+        bestY = v.y;
+        bestZ = v.z;
+      }
+    }
+
+    // Pass 2: exact nearest point on mesh triangles within the tight AABB bound
+    const tris = this.headSurfaceTris;
+    if (tris && tris.length >= 3) {
+      const searchR = Math.min(limit, Math.sqrt(bestDistSq)) + 0.025;
+      _triPt.set(px, py, pz);
+      for (let t = 0; t < tris.length; t += 3) {
+        const a = verts[tris[t]];
+        const b = verts[tris[t + 1]];
+        const c = verts[tris[t + 2]];
+
+        // Quick AABB reject against current best radius
+        if (
+          (a.x > px + searchR && b.x > px + searchR && c.x > px + searchR) ||
+          (a.x < px - searchR && b.x < px - searchR && c.x < px - searchR) ||
+          (a.y > py + searchR && b.y > py + searchR && c.y > py + searchR) ||
+          (a.y < py - searchR && b.y < py - searchR && c.y < py - searchR) ||
+          (a.z > pz + searchR && b.z > pz + searchR && c.z > pz + searchR) ||
+          (a.z < pz - searchR && b.z < pz - searchR && c.z < pz - searchR)
+        ) {
+          continue;
+        }
+
+        _triObj.set(a, b, c);
+        _triObj.closestPointToPoint(_triPt, _triClosest);
+        const dx = _triClosest.x - px;
+        const dy = _triClosest.y - py;
+        const dz = _triClosest.z - pz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestX = _triClosest.x;
+          bestY = _triClosest.y;
+          bestZ = _triClosest.z;
+        }
+      }
+    }
+
+    if (bestDistSq > limitSq) return pos;
+    const round3 = (n: number) => Math.round(n * 1000) / 1000;
+    return [
+      round3(THREE.MathUtils.clamp(bestX, -0.6, 0.6)),
+      round3(THREE.MathUtils.clamp(bestY, -0.6, 0.6)),
+      round3(THREE.MathUtils.clamp(bestZ, -0.6, 0.6)),
+    ];
+  }
+
+  /**
+   * Immediately snaps the specified surface expression pins (or all expression pins if none of `ids`
+   * are expression landmarks) onto the nearest point on the character's head mesh.
+   */
+  public snapAnchorsToHeadMesh(
+    ids: readonly FaceAnchorId[],
+    symmetryX: boolean
+  ): ProceduralFaceRigSettings | null {
+    if (!this.settings) return null;
+    const next = cloneProceduralFaceRigSettings(this.settings)!;
+    const lm = ensureExpressionLandmarks(next);
+    next.landmarks = lm;
+
+    const requestedExpr = ids.filter((id): id is FaceExpressionLandmarkId =>
+      isExpressionLandmarkId(id)
+    );
+    const targets: FaceExpressionLandmarkId[] =
+      requestedExpr.length > 0 ? requestedExpr : [...EXPRESSION_LANDMARK_IDS];
+    const targetSet = new Set<FaceExpressionLandmarkId>(targets);
+    const handled = new Set<FaceExpressionLandmarkId>();
+
+    for (let i = 0; i < targets.length; i++) {
+      const lmId = targets[i];
+      if (handled.has(lmId)) continue;
+      const meta = EXPRESSION_LANDMARK_META.find((m) => m.id === lmId);
+      const cur = lm[lmId];
+      const snapped = this.snapPointToHeadSurface(cur.position);
+
+      if (symmetryX && meta?.midline) {
+        snapped[0] = 0;
+        lm[lmId] = { position: snapped, radius: cur.radius };
+        handled.add(lmId);
+      } else if (symmetryX && meta?.mirrorPair) {
+        const pairId = meta.mirrorPair;
+        const isLeft = lmId.endsWith('L');
+        if (isLeft && snapped[0] < 0.002) snapped[0] = 0.002;
+        if (!isLeft && snapped[0] > -0.002) snapped[0] = -0.002;
+        lm[lmId] = { position: snapped, radius: cur.radius };
+        lm[pairId] = {
+          position: [-snapped[0], snapped[1], snapped[2]],
+          radius: cur.radius,
+        };
+        handled.add(lmId);
+        if (targetSet.has(pairId)) handled.add(pairId);
+      } else {
+        lm[lmId] = { position: snapped, radius: cur.radius };
+        handled.add(lmId);
+      }
+    }
+
+    this.syncGizmoVisualsOnly(next);
+    return next;
   }
 
   /**
@@ -3467,11 +4614,12 @@ export class ProceduralFaceRigController {
 
   /**
    * Reads back the dragged/scaled gizmo root transform into a new ProceduralFaceRigSettings,
-   * automatically applying X-axis mirroring when symmetryX is enabled.
+   * automatically applying nearest-surface mesh snap (for expression pins) and X-axis mirroring when enabled.
    */
   public readSettingsFromGizmoDrag(
     id: FaceAnchorId,
-    symmetryX: boolean
+    symmetryX: boolean,
+    snapToMesh = false
   ): ProceduralFaceRigSettings | null {
     if (!this.settings) return null;
     const handle = this.gizmos.get(id);
@@ -3496,7 +4644,7 @@ export class ProceduralFaceRigController {
       normDeg(_eTmp.z),
     ];
     const hasRot = rotDeg[0] !== 0 || rotDeg[1] !== 0 || rotDeg[2] !== 0;
-    const pos: [number, number, number] = [
+    let pos: [number, number, number] = [
       round3(THREE.MathUtils.clamp(p.x, -0.6, 0.6)),
       round3(THREE.MathUtils.clamp(p.y, -0.6, 0.6)),
       round3(THREE.MathUtils.clamp(p.z, -0.6, 0.6)),
@@ -3561,6 +4709,9 @@ export class ProceduralFaceRigController {
       const avgR = round3(
         THREE.MathUtils.clamp((Math.abs(s.x) + Math.abs(s.y) + Math.abs(s.z)) / 3, 0.012, 0.22)
       );
+      if (snapToMesh) {
+        pos = this.snapPointToHeadSurface(pos);
+      }
       if (meta?.midline && symmetryX) {
         pos[0] = 0;
       } else if (symmetryX && meta?.mirrorPair) {
@@ -3574,6 +4725,184 @@ export class ProceduralFaceRigController {
           position: [-pos[0], pos[1], pos[2]],
           radius: avgR,
         };
+      }
+    }
+
+    this.syncGizmoVisualsOnly(next);
+    return next;
+  }
+
+  /**
+   * Applies the multi-selection pivot transform (translate / rotate / scale around `pivotStartPos`)
+   * to all selected facial anchors cleanly, honoring X Mirror and nearest-surface mesh snap.
+   */
+  public readSettingsFromMultiGizmoDrag(
+    selectedIds: readonly FaceAnchorId[],
+    baseSettings: ProceduralFaceRigSettings,
+    pivotStartPos: THREE.Vector3,
+    symmetryX: boolean,
+    snapToMesh = false
+  ): ProceduralFaceRigSettings | null {
+    if (!this.multiSelectPivot || selectedIds.length === 0) return null;
+
+    const next = cloneProceduralFaceRigSettings(baseSettings)!;
+    next.landmarks = ensureExpressionLandmarks(next);
+    const baseLandmarks = ensureExpressionLandmarks(baseSettings);
+    const baseMouthParts = ensureMouthPartAnchors(baseSettings);
+    const nextMouthParts = ensureMouthPartAnchors(next);
+    next.upperTeeth = nextMouthParts.upperTeeth;
+    next.lowerTeeth = nextMouthParts.lowerTeeth;
+    next.tongue = nextMouthParts.tongue;
+
+    _multiDelta.copy(this.multiSelectPivot.position).sub(pivotStartPos);
+    _multiQuat.copy(this.multiSelectPivot.quaternion);
+    _multiScale.copy(this.multiSelectPivot.scale);
+    const avgScale = THREE.MathUtils.clamp(
+      (Math.abs(_multiScale.x) + Math.abs(_multiScale.y) + Math.abs(_multiScale.z)) / 3,
+      0.25,
+      4.0
+    );
+
+    const round3 = (n: number) => Math.round(n * 1000) / 1000;
+    const transformPos = (basePos: [number, number, number]): [number, number, number] => {
+      _multiRel.set(
+        (basePos[0] - pivotStartPos.x) * _multiScale.x,
+        (basePos[1] - pivotStartPos.y) * _multiScale.y,
+        (basePos[2] - pivotStartPos.z) * _multiScale.z
+      );
+      _multiRel.applyQuaternion(_multiQuat);
+      return [
+        round3(THREE.MathUtils.clamp(pivotStartPos.x + _multiRel.x + _multiDelta.x, -0.6, 0.6)),
+        round3(THREE.MathUtils.clamp(pivotStartPos.y + _multiRel.y + _multiDelta.y, -0.6, 0.6)),
+        round3(THREE.MathUtils.clamp(pivotStartPos.z + _multiRel.z + _multiDelta.z, -0.6, 0.6)),
+      ];
+    };
+
+    const selSet = new Set<FaceAnchorId>(selectedIds);
+    const handled = new Set<FaceAnchorId>();
+
+    for (let i = 0; i < selectedIds.length; i++) {
+      const id = selectedIds[i];
+      if (handled.has(id)) continue;
+
+      if (id === 'eyeL' || id === 'eyeR') {
+        const bothSelected = selSet.has('eyeL') && selSet.has('eyeR');
+        if (symmetryX && bothSelected) {
+          const pL = transformPos(baseSettings.eyeL.position);
+          const pR = transformPos(baseSettings.eyeR.position);
+          const absX = Math.max(0.004, round3((Math.abs(pL[0]) + Math.abs(pR[0])) * 0.5));
+          const avgY = round3((pL[1] + pR[1]) * 0.5);
+          const avgZ = round3((pL[2] + pR[2]) * 0.5);
+          const baseR = (baseSettings.eyeL.radius + baseSettings.eyeR.radius) * 0.5;
+          const r = round3(THREE.MathUtils.clamp(baseR * avgScale, 0.008, 0.16));
+          next.eyeL = { ...next.eyeL, position: [absX, avgY, avgZ], radius: r };
+          next.eyeR = { ...next.eyeR, position: [-absX, avgY, avgZ], radius: r };
+          handled.add('eyeL');
+          handled.add('eyeR');
+        } else if (id === 'eyeL') {
+          const p = transformPos(baseSettings.eyeL.position);
+          if (symmetryX && p[0] < 0.004) p[0] = 0.004;
+          const r = round3(THREE.MathUtils.clamp(baseSettings.eyeL.radius * avgScale, 0.008, 0.16));
+          next.eyeL = { ...next.eyeL, position: p, radius: r };
+          if (symmetryX) {
+            next.eyeR = { ...next.eyeR, position: [-p[0], p[1], p[2]], radius: r };
+            handled.add('eyeR');
+          }
+          handled.add('eyeL');
+        } else {
+          const p = transformPos(baseSettings.eyeR.position);
+          if (symmetryX && p[0] > -0.004) p[0] = -0.004;
+          const r = round3(THREE.MathUtils.clamp(baseSettings.eyeR.radius * avgScale, 0.008, 0.16));
+          next.eyeR = { ...next.eyeR, position: p, radius: r };
+          if (symmetryX) {
+            next.eyeL = { ...next.eyeL, position: [-p[0], p[1], p[2]], radius: r };
+            handled.add('eyeL');
+          }
+          handled.add('eyeR');
+        }
+      } else if (id === 'upperJawPivot') {
+        const p = transformPos(baseSettings.upperJawPivot.position);
+        if (symmetryX) p[0] = 0;
+        const r = round3(THREE.MathUtils.clamp(baseSettings.upperJawPivot.radius * avgScale, 0.02, 0.45));
+        next.upperJawPivot = { ...next.upperJawPivot, position: p, radius: r };
+        handled.add(id);
+      } else if (id === 'lowerJawPivot') {
+        const p = transformPos(baseSettings.lowerJawPivot.position);
+        if (symmetryX) p[0] = 0;
+        const r = round3(THREE.MathUtils.clamp(baseSettings.lowerJawPivot.radius * avgScale, 0.02, 0.5));
+        next.lowerJawPivot = { ...next.lowerJawPivot, position: p, radius: r };
+        handled.add(id);
+      } else if (id === 'mouthCavity' || id === 'upperTeeth' || id === 'lowerTeeth' || id === 'tongue') {
+        const src =
+          id === 'mouthCavity'
+            ? baseSettings.mouthCavity
+            : id === 'upperTeeth'
+              ? baseMouthParts.upperTeeth
+              : id === 'lowerTeeth'
+                ? baseMouthParts.lowerTeeth
+                : baseMouthParts.tongue;
+        const p = transformPos(src.position);
+        if (symmetryX && id === 'mouthCavity') p[0] = 0;
+        const boxAnchor: MouthCavityAnchor = {
+          ...src,
+          position: p,
+          scale: [
+            round3(THREE.MathUtils.clamp(src.scale[0] * Math.abs(_multiScale.x), 0.012, 0.35)),
+            round3(THREE.MathUtils.clamp(src.scale[1] * Math.abs(_multiScale.y), 0.01, 0.28)),
+            round3(THREE.MathUtils.clamp(src.scale[2] * Math.abs(_multiScale.z), 0.012, 0.35)),
+          ],
+        };
+        if (id === 'mouthCavity') next.mouthCavity = boxAnchor;
+        else if (id === 'upperTeeth') next.upperTeeth = boxAnchor;
+        else if (id === 'lowerTeeth') next.lowerTeeth = boxAnchor;
+        else next.tongue = boxAnchor;
+        handled.add(id);
+      } else {
+        const lmId = id as FaceExpressionLandmarkId;
+        const meta = EXPRESSION_LANDMARK_META.find((m) => m.id === lmId);
+        const pairId = meta?.mirrorPair;
+        const bothSelected = Boolean(pairId && selSet.has(pairId));
+
+        if (symmetryX && pairId && bothSelected) {
+          const leftId: FaceExpressionLandmarkId = lmId.endsWith('L') ? lmId : pairId;
+          const rightId: FaceExpressionLandmarkId = lmId.endsWith('L') ? pairId : lmId;
+          const pL = transformPos(baseLandmarks[leftId].position);
+          const pR = transformPos(baseLandmarks[rightId].position);
+          let avgPos: [number, number, number] = [
+            Math.max(0.002, round3((Math.abs(pL[0]) + Math.abs(pR[0])) * 0.5)),
+            round3((pL[1] + pR[1]) * 0.5),
+            round3((pL[2] + pR[2]) * 0.5),
+          ];
+          if (snapToMesh) {
+            avgPos = this.snapPointToHeadSurface(avgPos);
+            if (avgPos[0] < 0.002) avgPos[0] = 0.002;
+          }
+          const baseR = (baseLandmarks[leftId].radius + baseLandmarks[rightId].radius) * 0.5;
+          const r = round3(THREE.MathUtils.clamp(baseR * avgScale, 0.012, 0.22));
+          next.landmarks[leftId] = { position: avgPos, radius: r };
+          next.landmarks[rightId] = { position: [-avgPos[0], avgPos[1], avgPos[2]], radius: r };
+          handled.add(leftId);
+          handled.add(rightId);
+        } else {
+          let p = transformPos(baseLandmarks[lmId].position);
+          if (snapToMesh) {
+            p = this.snapPointToHeadSurface(p);
+          }
+          if (symmetryX && meta?.midline) {
+            p[0] = 0;
+          } else if (symmetryX && pairId) {
+            const isLeft = lmId.endsWith('L');
+            if (isLeft && p[0] < 0.002) p[0] = 0.002;
+            if (!isLeft && p[0] > -0.002) p[0] = -0.002;
+          }
+          const r = round3(THREE.MathUtils.clamp(baseLandmarks[lmId].radius * avgScale, 0.012, 0.22));
+          next.landmarks[lmId] = { position: p, radius: r };
+          handled.add(lmId);
+          if (symmetryX && pairId) {
+            next.landmarks[pairId] = { position: [-p[0], p[1], p[2]], radius: r };
+            handled.add(pairId);
+          }
+        }
       }
     }
 
@@ -3739,12 +5068,12 @@ export class ProceduralFaceRigController {
       this.hasCameraWorldPos = true;
     }
 
-    // Billboard selected gizmo halo ring toward camera
-    if (this.guidesVisible && this.selectedGizmoId) {
-      const sel = this.gizmos.get(this.selectedGizmoId);
-      if (sel && this.hasCameraWorldPos) {
-        sel.ringMesh.lookAt(this.cameraWorldPos);
-      }
+    // Billboard selected gizmo halo rings toward camera
+    if (this.guidesVisible && this.hasCameraWorldPos && this.selectedGizmoIds.size > 0) {
+      this.selectedGizmoIds.forEach((id) => {
+        const sel = this.gizmos.get(id);
+        if (sel) sel.ringMesh.lookAt(this.cameraWorldPos);
+      });
     }
 
     const cfg = this.settings;
@@ -4608,7 +5937,11 @@ export class ProceduralFaceRigController {
 
     this.gizmosGroup = null;
     this.guideCurveLines = null;
+    this.multiSelectPivot = null;
     this.gizmos.clear();
+    this.headSurfaceVerts = [];
+    this.headSurfaceTris = null;
+    this.headSurfaceReady = false;
     this.headBone = null;
     this.lastFullBakeSig = '';
     this.lastEyeSig = '';

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -635,9 +636,14 @@ export const CharacterSketchModal: React.FC<CharacterSketchModalProps> = ({
       c.enableDamping = !isSoftwareGl;
       c.dampingFactor = 0.08;
       c.target.set(0, 0.88, 0);
-      c.minDistance = 0.45;
+      c.minDistance = 0.35;
       c.maxDistance = 10.5;
       c.maxPolarAngle = Math.PI * 0.54;
+      attachCursorMagnify(c, camera, dom, {
+        onMagnifyStart: () => {
+          if (sceneRef.current) sceneRef.current.cameraFocusAnim = null;
+        },
+      });
       c.update();
       return c;
     };
@@ -1141,10 +1147,10 @@ export const CharacterSketchModal: React.FC<CharacterSketchModalProps> = ({
     const st = sceneRef.current;
     if (!st) return;
     st.cameraFocusAnim = null;
+    const targetDist = BASE_MAGNIFY_DISTANCE / clamped;
     const dir = st.camera.position.clone().sub(st.controls.target);
     if (dir.lengthSq() < 1e-6) dir.set(0, 0.3, 1);
     dir.normalize();
-    const targetDist = BASE_MAGNIFY_DISTANCE / clamped;
     st.camera.position.copy(st.controls.target).addScaledVector(dir, targetDist);
     st.controls.update();
   };

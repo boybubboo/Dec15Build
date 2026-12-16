@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   Apple,
   Check,
@@ -750,9 +751,10 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
       c.enableDamping = !isSoftwareGl;
       c.dampingFactor = 0.08;
       c.target.set(0, 2.75, 0);
-      c.minDistance = 4.5;
+      c.minDistance = 0.8;
       c.maxDistance = 28;
       c.maxPolarAngle = Math.PI * 0.49;
+      attachCursorMagnify(c, camera, domEl);
       return c;
     };
 

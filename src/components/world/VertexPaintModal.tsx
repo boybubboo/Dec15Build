@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   Eraser,
   Eye,
@@ -541,7 +542,7 @@ export const VertexPaintModal: React.FC<VertexPaintModalProps> = ({
     controls.enableDamping = !isSwGl;
     controls.dampingFactor = 0.08;
     controls.target.set(0, 2.4, 0);
-    controls.minDistance = 1.6;
+    controls.minDistance = 0.5;
     controls.maxDistance = 24;
     controls.maxPolarAngle = Math.PI * 0.62;
     controls.mouseButtons = {
@@ -549,6 +550,7 @@ export const VertexPaintModal: React.FC<VertexPaintModalProps> = ({
       MIDDLE: THREE.MOUSE.DOLLY,
       RIGHT: THREE.MOUSE.ROTATE,
     };
+    attachCursorMagnify(controls, camera, renderer.domElement);
     controls.update();
 
     const hemi = new THREE.HemisphereLight('#E4F2FF', '#3F4B3E', 1.15);

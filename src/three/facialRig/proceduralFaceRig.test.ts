@@ -3,6 +3,9 @@ import test from 'node:test';
 import * as THREE from 'three';
 import {
   ProceduralFaceRigController,
+  applySavedClosedMouthPose,
+  captureClosedMouthPose,
+  cloneProceduralFaceRigSettings,
   createDefaultProceduralFaceRigSettings,
   estimateDefaultProceduralFaceRig,
   fitEyeAnchorsFromSocketPicks,
@@ -1920,6 +1923,485 @@ test('fitEyeAnchorsFromSocketPicks handles open cutout eye sockets when ray hits
     `Ray-only open socket pick should still seat full eyeball cleanly in front cutout (z=${fittedMissOnly.eyeL.position[2]}, r=${fittedMissOnly.eyeL.radius})`
   );
 });
+
+test('Multi-pin group drag, X Mirror symmetry, nearest-neighbour mesh snap & darker lip guide curves', () => {
+  const { root } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.symmetryX = true;
+  settings.snapToMesh = true;
+  settings.eyeL = { position: [0.055, 0.15, 0.12], radius: 0.026 };
+  settings.eyeR = { position: [-0.055, 0.15, 0.12], radius: 0.026 };
+  settings.upperJawPivot = { position: [0, 0.11, 0.05], radius: 0.14 };
+  settings.lowerJawPivot = { position: [0, 0.04, 0.03], radius: 0.16 };
+  settings.mouthCavity = { position: [0, 0.065, 0.095], scale: [0.06, 0.04, 0.065] };
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  // 1. Multi-select eyes + all 6 brow pins and drag the group upward by +0.04m in Y
+  const groupIds = [
+    'eyeL',
+    'eyeR',
+    'browInnerL',
+    'browMidL',
+    'browOuterL',
+    'browInnerR',
+    'browMidR',
+    'browOuterR',
+  ] as const;
+  ctrl.setGuidesVisible(true, 'eyeL', groupIds);
+  const pivot = ctrl.getMultiSelectGizmoObject(groupIds, true)!;
+  assert.ok(pivot, 'Multi-select pivot should exist for selected pins');
+  const pivotStart = pivot.position.clone();
+  const baseCfg = ctrl.getSettings()!;
+  const origEyeLY = baseCfg.eyeL.position[1];
+  const origBrowMidLY = baseCfg.landmarks!.browMidL.position[1];
+
+  pivot.position.y += 0.04;
+  const movedGroup = ctrl.readSettingsFromMultiGizmoDrag(
+    groupIds,
+    baseCfg,
+    pivotStart,
+    true,
+    false
+  )!;
+  assert.ok(
+    Math.abs(movedGroup.eyeL.position[1] - (origEyeLY + 0.04)) < 0.002,
+    'Eye_L should shift up by +0.04m'
+  );
+  assert.ok(
+    Math.abs(movedGroup.eyeR.position[1] - (origEyeLY + 0.04)) < 0.002,
+    'Eye_R should shift up symmetrically by +0.04m'
+  );
+  assert.ok(
+    Math.abs(movedGroup.landmarks!.browMidL.position[1] - (origBrowMidLY + 0.04)) < 0.002,
+    'Left brow pin should move up with the eyes group'
+  );
+  assert.ok(
+    Math.abs(movedGroup.landmarks!.browMidR.position[0] + movedGroup.landmarks!.browMidL.position[0]) < 0.001,
+    'X Mirror should keep brow L/R symmetric across X=0'
+  );
+
+  // 2. Single-side right cheek pin drag with X Mirror ON mirrors left cheek pin symmetrically
+  const cheekRGizmo = ctrl.getGizmoObject('cheekR')!;
+  cheekRGizmo.position.set(-0.11, 0.09, 0.14);
+  const mirroredCheek = ctrl.readSettingsFromGizmoDrag('cheekR', true, false)!;
+  assert.deepEqual(mirroredCheek.landmarks!.cheekR.position, [-0.11, 0.09, 0.14]);
+  assert.deepEqual(mirroredCheek.landmarks!.cheekL.position, [0.11, 0.09, 0.14]);
+
+  // 3. Nearest-neighbour head mesh snap pulls a floating expression pin back onto the head mesh surface
+  cheekRGizmo.position.set(-0.08, 0.12, 0.23); // floating in air in front of head sphere (radius ~0.16)
+  const snappedCheek = ctrl.readSettingsFromGizmoDrag('cheekR', true, true)!;
+  assert.ok(
+    snappedCheek.landmarks!.cheekR.position[2] < 0.18,
+    `Mesh Snap should pull floating cheek pin onto head surface (got z=${snappedCheek.landmarks!.cheekR.position[2]})`
+  );
+  assert.ok(
+    Math.abs(snappedCheek.landmarks!.cheekL.position[0] + snappedCheek.landmarks!.cheekR.position[0]) < 0.001,
+    'Snapped cheek pin should still mirror across X=0 when X Mirror is enabled'
+  );
+
+  // Core anchors (like eyeL) must NOT be forced onto the outer skin surface when snapToMesh is true
+  const eyeLGizmo = ctrl.getGizmoObject('eyeL')!;
+  eyeLGizmo.position.set(0.055, 0.15, 0.21);
+  const eyeDrag = ctrl.readSettingsFromGizmoDrag('eyeL', true, true)!;
+  assert.equal(eyeDrag.eyeL.position[2], 0.21, 'Core eye anchor should keep its dragged Z depth');
+
+  // 4. Mouth/lip guide curves should be visibly dark high-contrast lines + companion ribbons
+  const gizmosGroup = eyeLGizmo.parent!;
+  assert.ok(gizmosGroup, 'Face gizmos group should exist');
+  const darkLines: THREE.Line[] = [];
+  gizmosGroup.traverse((obj) => {
+    const line = obj as THREE.Line;
+    if (line.isLine) {
+      const mat = line.material as THREE.LineBasicMaterial;
+      const lum = 0.2126 * mat.color.r + 0.7152 * mat.color.g + 0.0722 * mat.color.b;
+      if (lum < 0.12 && mat.opacity >= 0.95) darkLines.push(line);
+    }
+  });
+  assert.equal(darkLines.length, 2, 'Upper and lower mouth guide curves should both use dark high-contrast color');
+
+  // 5. Deselecting all pins (null / []) clears selection cleanly and keeps pins pickable even if Selected Only is on
+  ctrl.applySettings({ ...ctrl.getSettings()!, isolateSelectedGuide: true });
+  ctrl.setGuidesVisible(true, null, []);
+  const pickablesAfterDeselect = ctrl.getPickableGizmoMeshes();
+  assert.ok(
+    pickablesAfterDeselect.length > 10,
+    `Deselecting all pins should keep pins visible & pickable even with isolateSelectedGuide on (got ${pickablesAfterDeselect.length})`
+  );
+  assert.equal(
+    ctrl.getMultiSelectGizmoObject([], true),
+    null,
+    'Empty selection should return null for multi-select gizmo'
+  );
+
+  ctrl.dispose();
+});
+
+test('ProceduralFaceRigController builds curved/pointed/forked tongues with vertical tip thickness, horizontal width, and dull-to-sharp fangs', () => {
+  const { root } = buildSyntheticTripoCharacter();
+  const ctrl = new ProceduralFaceRigController(root, root);
+  const baseCfg = {
+    ...createDefaultProceduralFaceRigSettings(),
+    enabled: true,
+    showEyes: false,
+    showMouthInternals: true,
+  };
+
+  const findTongueMesh = (): THREE.Mesh => {
+    let found: THREE.Mesh | null = null;
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && obj.name === 'Procedural_Tongue') {
+        found = obj as THREE.Mesh;
+      }
+    });
+    assert.ok(found, 'Procedural_Tongue mesh should exist');
+    return found!;
+  };
+
+  const measureTongue = (mesh: THREE.Mesh) => {
+    const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), 'Tongue vertices must be finite');
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    const zSpan = maxZ - minZ;
+    // Measure front tip zone (78%..92% along Z)
+    let tipMaxAbsX = 0;
+    let tipMinAbsX = Infinity;
+    let tipMinY = Infinity;
+    let tipMaxY = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const zNorm = (pos.getZ(i) - minZ) / Math.max(1e-6, zSpan);
+      if (zNorm >= 0.78 && zNorm <= 0.92) {
+        const ax = Math.abs(pos.getX(i));
+        const y = pos.getY(i);
+        if (ax > tipMaxAbsX) tipMaxAbsX = ax;
+        if (ax < tipMinAbsX) tipMinAbsX = ax;
+        if (y < tipMinY) tipMinY = y;
+        if (y > tipMaxY) tipMaxY = y;
+      }
+    }
+    return {
+      widthX: maxX - minX,
+      heightY: maxY - minY,
+      tipWidthX: tipMaxAbsX * 2,
+      tipCenterGap: tipMinAbsX * 2,
+      tipHeightY: tipMaxY - tipMinY,
+    };
+  };
+
+  // 1. Default tongue style is 'curved' and is much fuller/broader near the tip than 'pointed'
+  assert.equal(baseCfg.tongueStyle, 'curved');
+  ctrl.applySettings(baseCfg);
+  const curvedM = measureTongue(findTongueMesh());
+
+  ctrl.applySettings({ ...baseCfg, tongueStyle: 'pointed' });
+  const pointedM = measureTongue(findTongueMesh());
+  assert.ok(
+    curvedM.tipWidthX > pointedM.tipWidthX * 1.6,
+    `Curved default tongue tip should be substantially wider/rounder than pointed (curved=${curvedM.tipWidthX}, pointed=${pointedM.tipWidthX})`
+  );
+
+  // 2. Forked tongue opens a clean center V-cleft between twin prongs at the front tip
+  ctrl.applySettings({ ...baseCfg, tongueStyle: 'forked' });
+  const forkedMesh = findTongueMesh();
+  const forkedM = measureTongue(forkedMesh);
+  assert.ok(
+    forkedM.tipCenterGap > 0.002,
+    `Forked tongue should have an open center cleft between prongs (gap=${forkedM.tipCenterGap})`
+  );
+  // Speech animation on forked tongue runs cleanly with finite vertices
+  ctrl.update(
+    1 / 60,
+    {
+      openAh: 0.7,
+      wideEe: 0.2,
+      roundOo: 0,
+      close: 0,
+      teeth: 0.5,
+      smile: 0.2,
+      snarl: 0,
+      energy: 0.8,
+      isSpeaking: true,
+      tongueTip: 0.7,
+      tongueOut: 0.3,
+      tongueLift: 0.2,
+      headBob: 0,
+      headTilt: 0,
+      mood: 'whimsical',
+    },
+    null
+  );
+  measureTongue(forkedMesh);
+
+  // 3. Vertical tip thickness changes tip Y span without changing horizontal X width
+  ctrl.applySettings({ ...baseCfg, tongueStyle: 'curved', tongueTipThickness: 0.4, tongueWidth: 1.0 });
+  const thinTipM = measureTongue(findTongueMesh());
+  ctrl.applySettings({ ...baseCfg, tongueStyle: 'curved', tongueTipThickness: 2.0, tongueWidth: 1.0 });
+  const fatTipM = measureTongue(findTongueMesh());
+  assert.ok(
+    fatTipM.tipHeightY > thinTipM.tipHeightY * 2.5,
+    `Increasing tongueTipThickness should make the end vertically fatter (thin=${thinTipM.tipHeightY}, fat=${fatTipM.tipHeightY})`
+  );
+  assert.ok(
+    Math.abs(fatTipM.widthX - thinTipM.widthX) < 1e-5,
+    'tongueTipThickness must not change horizontal tongue width'
+  );
+
+  // 4. Horizontal tongue width changes X span without changing vertical tip height
+  ctrl.applySettings({ ...baseCfg, tongueStyle: 'curved', tongueTipThickness: 1.0, tongueWidth: 0.55 });
+  const narrowM = measureTongue(findTongueMesh());
+  ctrl.applySettings({ ...baseCfg, tongueStyle: 'curved', tongueTipThickness: 1.0, tongueWidth: 1.65 });
+  const wideM = measureTongue(findTongueMesh());
+  assert.ok(
+    wideM.widthX > narrowM.widthX * 2.5,
+    `Increasing tongueWidth should widen the tongue horizontally (narrow=${narrowM.widthX}, wide=${wideM.widthX})`
+  );
+  assert.ok(
+    Math.abs(wideM.tipHeightY - narrowM.tipHeightY) < 1e-5,
+    'tongueWidth must not change vertical tongue thickness'
+  );
+
+  // 5. Dedicated 'fangs' teeth style + dullness/sharpness morph + fang length
+  const measureUpperFang = (): { height: number; tipRadius85: number; count: number } => {
+    const fangs: THREE.Mesh[] = [];
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && obj.userData._isProceduralFang && obj.name.startsWith('UpperFang')) {
+        fangs.push(obj as THREE.Mesh);
+      }
+    });
+    assert.ok(fangs.length >= 2, 'Should spawn left and right upper fangs');
+    const pos = fangs[0].geometry.attributes.position as THREE.BufferAttribute;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const h = maxY - minY;
+    // Upper fang points toward minY (tip is at minY, root at maxY). Measure radius near 85% toward tip.
+    let tipRadius85 = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const fracFromRoot = (maxY - pos.getY(i)) / Math.max(1e-6, h);
+      if (fracFromRoot >= 0.8 && fracFromRoot <= 0.92) {
+        const r = Math.hypot(pos.getX(i), pos.getZ(i));
+        if (r > tipRadius85) tipRadius85 = r;
+      }
+    }
+    return { height: h, tipRadius85, count: fangs.length };
+  };
+
+  ctrl.applySettings({ ...baseCfg, upperTeethStyle: 'fangs', fangSharpness: 0.0, fangSize: 1.0 });
+  const dullFang = measureUpperFang();
+  ctrl.applySettings({ ...baseCfg, upperTeethStyle: 'fangs', fangSharpness: 1.0, fangSize: 1.0 });
+  const sharpFang = measureUpperFang();
+  assert.ok(
+    dullFang.tipRadius85 > sharpFang.tipRadius85 * 1.8,
+    `Dull fang (sharpness=0) should be measurably blunter/wider near tip than sharp fang (dull=${dullFang.tipRadius85}, sharp=${sharpFang.tipRadius85})`
+  );
+
+  ctrl.applySettings({ ...baseCfg, upperTeethStyle: 'fangs', fangSharpness: 0.7, fangSize: 1.8 });
+  const longFang = measureUpperFang();
+  assert.ok(
+    longFang.height > sharpFang.height * 1.5,
+    `Increasing fangSize should lengthen fangs (base=${sharpFang.height}, long=${longFang.height})`
+  );
+
+  // 6. Save as Default Rest / Closed Mouth pose snapshot round-trip + idle rest closure
+  const tunedCfg = {
+    ...baseCfg,
+    restMouthClose: 0.92,
+    jawCloseMaxDeg: 31,
+    jawCloseLift: 0.85,
+    mouthCloseFront: 1.35,
+    mouthCloseSides: 1.75,
+    mouthCloseTuck: 0.65,
+    mouthCloseReach: 1.7,
+    mouthCloseBalance: 0.35,
+    upperTeethCloseSlide: 0.55,
+    upperTeethCloseDepth: 0.4,
+  };
+  const snapshot = captureClosedMouthPose(tunedCfg);
+  const savedCfg = cloneProceduralFaceRigSettings({
+    ...tunedCfg,
+    savedClosedMouthPose: snapshot,
+  })!;
+  assert.deepEqual(savedCfg.savedClosedMouthPose, snapshot);
+
+  const restored = applySavedClosedMouthPose(createDefaultProceduralFaceRigSettings(), savedCfg.savedClosedMouthPose!, true);
+  assert.equal(restored.restMouthClose, 0.92);
+  assert.equal(restored.jawCloseMaxDeg, 31);
+  assert.equal(restored.jawCloseLift, 0.85);
+  assert.equal(restored.mouthCloseFront, 1.35);
+  assert.equal(restored.mouthCloseSides, 1.75);
+  assert.equal(restored.mouthCloseTuck, 0.65);
+  assert.equal(restored.mouthCloseReach, 1.7);
+  assert.equal(restored.mouthCloseBalance, 0.35);
+  assert.equal(restored.upperTeethCloseSlide, 0.55);
+  assert.equal(restored.upperTeethCloseDepth, 0.4);
+
+  // Applying saved default rest keeps mouth closed in idle without active testPose
+  ctrl.applySettings({ ...restored, enabled: true });
+  for (let i = 0; i < 20; i++) ctrl.update(1 / 30, null, null);
+  const lowerJaw = root.getObjectByName('Lower_Jaw') as THREE.Bone;
+  assert.ok(lowerJaw && lowerJaw.rotation.x < -0.25, `Saved Default Rest should hold Lower_Jaw closed at idle (rotX=${lowerJaw?.rotation.x})`);
+
+  // 7. Eye Socket Fill Move / Scale / Rotate + automatic X-Mirror onto right eye
+  ctrl.applySettings({
+    ...baseCfg,
+    showEyes: true,
+    showEyeSocketFill: true,
+    eyeSocketSize: 1.0,
+    eyeSocketFillL: {
+      offset: [0.15, -0.08, -0.35],
+      scale: [0.85, 1.15, 0.25],
+      rotationDeg: [10, 22, -12],
+    },
+  });
+  const sfL = root.getObjectByName('Eye_L_SocketFill') as THREE.Mesh;
+  const sfR = root.getObjectByName('Eye_R_SocketFill') as THREE.Mesh;
+  assert.ok(sfL && sfR, 'Both Eye_L_SocketFill and Eye_R_SocketFill should exist');
+  assert.ok(Math.abs(sfL.position.x - 0.15) < 1e-4 && Math.abs(sfL.position.z - -0.35) < 1e-4);
+  assert.ok(Math.abs(sfR.position.x - -0.15) < 1e-4 && Math.abs(sfR.position.z - -0.35) < 1e-4, 'Right socket fill should mirror X offset');
+  assert.ok(Math.abs(sfL.scale.x - 0.85) < 1e-4 && Math.abs(sfL.scale.y - 1.15) < 1e-4 && Math.abs(sfL.scale.z - 0.25) < 1e-4);
+  assert.ok(Math.abs(sfL.rotation.y + sfR.rotation.y) < 1e-4 && Math.abs(sfL.rotation.y) > 0.3, 'Right socket fill should mirror Yaw rotation');
+
+  ctrl.dispose();
+});
+
+test('Eye Socket Fill uses convex skull curvature and Auto-Tuck Behind Skin handles steep deep nose walls while sealing wide open holes', () => {
+  const { root, head } = buildSyntheticTripoCharacter();
+  const eyePos: [number, number, number] = [0.055, 0.16, 0.16];
+  const eyeR = 0.028;
+
+  // 1. Add a front cheek/nose skin wall on +X at z = -0.14 * eyeR AND a deeper steep nose-bridge
+  // wall at z = -0.85 * eyeR (deeper than the old -0.52 cutoff!) while leaving -X completely open.
+  const skinPatchGeo = new THREE.PlaneGeometry(eyeR * 0.8, eyeR * 3.0);
+  const skinPatch = new THREE.Mesh(skinPatchGeo, new THREE.MeshBasicMaterial());
+  skinPatch.name = 'NoseBridgeSkinWall';
+  skinPatch.position.set(eyePos[0] + eyeR * 0.85, eyePos[1], eyePos[2] - eyeR * 0.14);
+  head.add(skinPatch);
+
+  const deepWallGeo = new THREE.PlaneGeometry(eyeR * 0.7, eyeR * 3.0);
+  const deepWall = new THREE.Mesh(deepWallGeo, new THREE.MeshBasicMaterial());
+  deepWall.name = 'SteepNoseSlopeWall';
+  deepWall.position.set(eyePos[0] + eyeR * 1.60, eyePos[1], eyePos[2] - eyeR * 0.85);
+  head.add(deepWall);
+  root.updateMatrixWorld(true);
+
+  const ctrl = new ProceduralFaceRigController(root, root);
+  const cfg = {
+    ...createDefaultProceduralFaceRigSettings(),
+    enabled: true,
+    showEyes: true,
+    showEyeSocketFill: true,
+    eyeSocketSize: 1.4,
+    eyeSocketClampToSkin: true,
+    eyeL: { position: eyePos, radius: eyeR },
+    eyeR: { position: [-eyePos[0], eyePos[1], eyePos[2]] as [number, number, number], radius: eyeR },
+  };
+  ctrl.applySettings(cfg);
+
+  const measureInEyeSpace = (mesh: THREE.Mesh) => {
+    mesh.updateMatrix();
+    const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+    const p = new THREE.Vector3();
+    let centerZ = 0;
+    let outerRimZ = 0;
+    let outerRimMaxR = 0;
+    let maxZRightNear = -Infinity;
+    let maxZRightDeep = -Infinity;
+    let maxZLeftHole = -Infinity;
+    let maxLeftReach = 0;
+    for (let i = 0; i < pos.count; i++) {
+      p.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrix);
+      const r = Math.hypot(p.x, p.y);
+      if (i === 0) centerZ = p.z;
+      if (r > outerRimMaxR) {
+        outerRimMaxR = r;
+        outerRimZ = p.z;
+      }
+      if (p.x > 0.5 && p.x < 1.35 && Math.abs(p.y) < 0.7) {
+        if (p.z > maxZRightNear) maxZRightNear = p.z;
+      }
+      if (p.x >= 1.35 && Math.abs(p.y) < 0.7) {
+        if (p.z > maxZRightDeep) maxZRightDeep = p.z;
+      }
+      if (p.x < -0.5 && Math.abs(p.y) < 0.7) {
+        if (p.z > maxZLeftHole) maxZLeftHole = p.z;
+        if (-p.x > maxLeftReach) maxLeftReach = -p.x;
+      }
+    }
+    return { centerZ, outerRimZ, maxZRightNear, maxZRightDeep, maxZLeftHole, maxLeftReach };
+  };
+
+  const clampedMesh = root.getObjectByName('Eye_L_SocketFill') as THREE.Mesh;
+  assert.ok(clampedMesh, 'Eye_L_SocketFill should exist');
+  const clamped = measureInEyeSpace(clampedMesh);
+
+  // Near skin wall sits at z = -0.14 -> Auto-Tuck must push +X vertices well behind z = -0.14
+  assert.ok(
+    clamped.maxZRightNear < -0.25,
+    `Auto-Tuck must clamp skin-covered right rim behind nose wall at z=-0.14 (got maxZ=${clamped.maxZRightNear})`
+  );
+  // Deep steep nose-slope wall sits at z = -0.85 -> Auto-Tuck must STILL catch and tuck behind z=-0.85!
+  assert.ok(
+    clamped.maxZRightDeep < -0.95,
+    `Auto-Tuck must clamp steep deep nose slope behind z=-0.85 with no crinkle/bounce-back (got maxZ=${clamped.maxZRightDeep})`
+  );
+  // Open hole side (-X) has NO skin wall, so dome stays right behind eyeball equator and reaches wide (>1.5) to seal corner leaks
+  assert.ok(
+    clamped.maxZLeftHole > -0.10,
+    `Open socket hole on left side should remain forward near eyeball equator (got maxZ=${clamped.maxZLeftHole})`
+  );
+  assert.ok(
+    clamped.maxLeftReach > 1.55,
+    `Open socket hole backing should reach wide (>1.55) to seal wide corner gaps (got ${clamped.maxLeftReach})`
+  );
+
+  // Turning Auto-Tuck OFF restores the unclamped CONVEX dome (outer rim curves BACKWARD behind center!)
+  ctrl.applySettings({ ...cfg, eyeSocketClampToSkin: false });
+  const unclampedMesh = root.getObjectByName('Eye_L_SocketFill') as THREE.Mesh;
+  const unclamped = measureInEyeSpace(unclampedMesh);
+  assert.ok(
+    unclamped.outerRimZ < unclamped.centerZ - 0.15,
+    `Unclamped socket fill must be CONVEX (outer rim behind center: centerZ=${unclamped.centerZ}, rimZ=${unclamped.outerRimZ})`
+  );
+  assert.ok(
+    unclamped.maxZRightNear > -0.12,
+    `With Auto-Tuck OFF, inner plateau remains unclamped (got maxZ=${unclamped.maxZRightNear})`
+  );
+
+  // Hiding eyeballs via showEyeballs=false hides Eye_L_Sphere / Eye_R_Sphere while keeping sockets visible
+  ctrl.applySettings({ ...cfg, showEyeballs: false });
+  assert.equal((root.getObjectByName('Eye_L_Sphere') as THREE.Mesh).visible, false);
+  assert.equal((root.getObjectByName('Eye_R_Sphere') as THREE.Mesh).visible, false);
+  assert.equal((root.getObjectByName('Eye_L_SocketFill') as THREE.Mesh).visible, true);
+  assert.equal((root.getObjectByName('Eye_R_SocketFill') as THREE.Mesh).visible, true);
+
+  ctrl.dispose();
+  skinPatchGeo.dispose();
+  deepWallGeo.dispose();
+});
+
+
 
 
 

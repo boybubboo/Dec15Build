@@ -144,6 +144,12 @@ export const LogicFlowWorkspace: React.FC<LogicFlowWorkspaceProps> = ({
   const [showCrossLinks, setShowCrossLinks] = useState(true);
   const [zoom, setZoom] = useState(0.92);
   const [pan, setPan] = useState({ x: 24, y: 24 });
+  const zoomRef = useRef(0.92);
+  zoomRef.current = zoom;
+  const panRef = useRef({ x: 24, y: 24 });
+  panRef.current = pan;
+  const cursorInsideRef = useRef(false);
+  const cursorClientRef = useRef<[number, number] | null>(null);
   const [nodeOffsets, setNodeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<'inspect' | 'simulate' | 'issues'>('simulate');
@@ -160,6 +166,75 @@ export const LogicFlowWorkspace: React.FC<LogicFlowWorkspaceProps> = ({
   const [traceLog, setTraceLog] = useState<TraceLogEntry[]>([]);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
+
+  const zoomFlowAtPoint = useCallback((factor: number, clientX?: number, clientY?: number) => {
+    const el = canvasRef.current;
+    const prevZ = zoomRef.current;
+    const nextZ = Math.max(0.45, Math.min(1.6, Number((prevZ * factor).toFixed(3))));
+    const ratio = nextZ / Math.max(0.0001, prevZ);
+    if (Math.abs(ratio - 1) < 1e-5) return;
+    zoomRef.current = nextZ;
+    setZoom(nextZ);
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const mx = clientX !== undefined ? clientX - rect.left : rect.width * 0.5;
+      const my = clientY !== undefined ? clientY - rect.top : rect.height * 0.5;
+      const prevPan = panRef.current;
+      const nextPan = {
+        x: mx - (mx - prevPan.x) * ratio,
+        y: my - (my - prevPan.y) * ratio,
+      };
+      panRef.current = nextPan;
+      setPan(nextPan);
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      cursorInsideRef.current = true;
+      cursorClientRef.current = [e.clientX, e.clientY];
+      if (!e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setPan((p) => {
+          const next = { x: p.x - e.deltaX * 0.6, y: p.y - e.deltaY * 0.6 };
+          panRef.current = next;
+          return next;
+        });
+        return;
+      }
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.09 : 0.917;
+      zoomFlowAtPoint(factor, e.clientX, e.clientY);
+    };
+    const onGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!cursorInsideRef.current || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const pt = cursorClientRef.current;
+      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        zoomFlowAtPoint(1.14, pt?.[0], pt?.[1]);
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        zoomFlowAtPoint(1 / 1.14, pt?.[0], pt?.[1]);
+      }
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    el.addEventListener('gesturestart', onGesture, { passive: false });
+    el.addEventListener('gesturechange', onGesture, { passive: false });
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      el.removeEventListener('wheel', onNativeWheel);
+      el.removeEventListener('gesturestart', onGesture);
+      el.removeEventListener('gesturechange', onGesture);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [zoomFlowAtPoint, currentLevel?.entities.length]);
   const dragStateRef = useRef<
     | { mode: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
     | {
@@ -963,7 +1038,7 @@ export const LogicFlowWorkspace: React.FC<LogicFlowWorkspaceProps> = ({
               <button
                 type="button"
                 title="Zoom out"
-                onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.12).toFixed(2))))}
+                onClick={() => zoomFlowAtPoint(1 / 1.14)}
                 className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-[#272D3C] text-slate-600 dark:text-[#A3ACBF]"
               >
                 <ZoomOut size={14} />
@@ -974,7 +1049,7 @@ export const LogicFlowWorkspace: React.FC<LogicFlowWorkspaceProps> = ({
               <button
                 type="button"
                 title="Zoom in"
-                onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.12).toFixed(2))))}
+                onClick={() => zoomFlowAtPoint(1.14)}
                 className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-[#272D3C] text-slate-600 dark:text-[#A3ACBF]"
               >
                 <ZoomIn size={14} />
@@ -1088,6 +1163,17 @@ export const LogicFlowWorkspace: React.FC<LogicFlowWorkspaceProps> = ({
             ) : (
               <div
                 ref={canvasRef}
+                onPointerEnter={(e) => {
+                  cursorInsideRef.current = true;
+                  cursorClientRef.current = [e.clientX, e.clientY];
+                }}
+                onPointerMove={(e) => {
+                  cursorInsideRef.current = true;
+                  cursorClientRef.current = [e.clientX, e.clientY];
+                }}
+                onPointerLeave={() => {
+                  cursorInsideRef.current = false;
+                }}
                 onPointerDown={(e) => {
                   if ((e.target as HTMLElement).closest('[data-flow-node="true"]')) return;
                   setSelectedNodeId(null);
@@ -1098,15 +1184,6 @@ export const LogicFlowWorkspace: React.FC<LogicFlowWorkspaceProps> = ({
                     origPanX: pan.x,
                     origPanY: pan.y,
                   };
-                }}
-                onWheel={(e) => {
-                  if (!e.ctrlKey && !e.metaKey) {
-                    setPan((p) => ({ x: p.x - e.deltaX * 0.6, y: p.y - e.deltaY * 0.6 }));
-                    return;
-                  }
-                  e.preventDefault();
-                  const factor = e.deltaY < 0 ? 1.08 : 0.92;
-                  setZoom((z) => Math.max(0.45, Math.min(1.6, Number((z * factor).toFixed(3)))));
                 }}
                 className="flex-1 w-full h-full cursor-grab active:cursor-grabbing relative overflow-hidden"
                 style={{

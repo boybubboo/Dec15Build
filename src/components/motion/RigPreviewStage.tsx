@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   getCachedAssetSync,
   instantiateCustomModel,
@@ -47,12 +48,13 @@ import type {
   ProceduralFaceRigSettings,
   VisualStyleId,
 } from '../../types/maker';
-import type {
-  FacePinSculptGroup,
-  GuidedEyeSocketPickInput,
-  GuidedEyeSocketPickRay,
-  GuidedMouthArchPickInput,
-  ProceduralFaceRigStats,
+import {
+  cloneProceduralFaceRigSettings,
+  type FacePinSculptGroup,
+  type GuidedEyeSocketPickInput,
+  type GuidedEyeSocketPickRay,
+  type GuidedMouthArchPickInput,
+  type ProceduralFaceRigStats,
 } from '../../three/facialRig/proceduralFaceRig';
 import {
   applyContextPropsToHeroRig,
@@ -125,6 +127,7 @@ const _ringNdc = new THREE.Vector2();
 const _hitNormalWorld = new THREE.Vector3();
 const _hitNormalMat = new THREE.Matrix3();
 const _rayProjPt = new THREE.Vector3();
+const _projVec = new THREE.Vector3();
 
 type InternalGizmoGroup = THREE.Object3D & {
   gizmo?: Record<string, THREE.Object3D>;
@@ -378,13 +381,19 @@ export interface RigPreviewStageProps {
   /** Interactive Face Setup mode: shows draggable/scalable 3D head-parented anchor gizmos */
   faceSetupMode?: boolean;
   selectedFaceAnchor?: FaceAnchorId | null;
+  selectedFaceAnchors?: FaceAnchorId[];
+  faceMarqueeMode?: boolean;
   faceGizmoMode?: 'translate' | 'rotate' | 'scale';
   showFaceGuides?: boolean;
   faceTestPose?: FaceRigTestPose | null;
-  onSelectFaceAnchor?: (id: FaceAnchorId) => void;
+  onSelectFaceAnchor?: (id: FaceAnchorId | null) => void;
+  onSelectFaceAnchors?: (ids: FaceAnchorId[], primary: FaceAnchorId | null) => void;
   onChangeFaceRig?: (next: ProceduralFaceRigSettings) => void;
   onFaceRigStatsChange?: (stats: ProceduralFaceRigStats | null) => void;
   autoFitFaceRigRef?: React.MutableRefObject<(() => ProceduralFaceRigSettings | null) | null>;
+  snapFaceAnchorsToMeshRef?: React.MutableRefObject<
+    ((ids: FaceAnchorId[]) => ProceduralFaceRigSettings | null) | null
+  >;
   facePickMode?: FacePickMode;
   facePickPreview?: FacePickPreviewState | null;
   onFacePickPoint?: (
@@ -469,13 +478,17 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   onVoiceRigInspected,
   faceSetupMode = false,
   selectedFaceAnchor = null,
+  selectedFaceAnchors,
+  faceMarqueeMode = false,
   faceGizmoMode = 'translate',
   showFaceGuides = true,
   faceTestPose = null,
   onSelectFaceAnchor,
+  onSelectFaceAnchors,
   onChangeFaceRig,
   onFaceRigStatsChange,
   autoFitFaceRigRef,
+  snapFaceAnchorsToMeshRef,
   facePickMode = 'idle',
   facePickPreview = null,
   onFacePickPoint,
@@ -496,6 +509,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<StageRefs | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const stateRef = useRef({
     paused,
     animSpeed: asset?.animSpeed ?? 1,
@@ -535,10 +554,13 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onVoiceRigInspected,
     faceSetupMode,
     selectedFaceAnchor,
+    selectedFaceAnchors,
+    faceMarqueeMode,
     faceGizmoMode,
     showFaceGuides,
     faceTestPose,
     onSelectFaceAnchor,
+    onSelectFaceAnchors,
     onChangeFaceRig,
     onFaceRigStatsChange,
     facePickMode,
@@ -596,10 +618,13 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onVoiceRigInspected,
     faceSetupMode,
     selectedFaceAnchor,
+    selectedFaceAnchors,
+    faceMarqueeMode,
     faceGizmoMode,
     showFaceGuides,
     faceTestPose,
     onSelectFaceAnchor,
+    onSelectFaceAnchors,
     onChangeFaceRig,
     onFaceRigStatsChange,
     facePickMode,
@@ -700,6 +725,19 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       fitFaceMouthFromPicksRef.current = null;
     };
   }, [fitFaceMouthFromPicksRef]);
+
+  useEffect(() => {
+    if (!snapFaceAnchorsToMeshRef) return;
+    snapFaceAnchorsToMeshRef.current = (ids: FaceAnchorId[]) => {
+      const inst = stageRef.current?.instance;
+      if (!inst?.proceduralRig) return null;
+      const symmetryX = stateRef.current.rigSettings.proceduralFaceRig?.symmetryX !== false;
+      return inst.proceduralRig.getProceduralFaceRig().snapAnchorsToHeadMesh(ids, symmetryX);
+    };
+    return () => {
+      snapFaceAnchorsToMeshRef.current = null;
+    };
+  }, [snapFaceAnchorsToMeshRef]);
 
   // Expose live pose capture function so "Grab Live Pose" & "Snap 0% to Idle" capture crisp canonical poses
   useEffect(() => {
@@ -1166,20 +1204,100 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     let lastHoverTime = 0;
     let hoveredBone: string | null = null;
     let pendingFaceDragSettings: ProceduralFaceRigSettings | null = null;
+    let multiDragStartSettings: ProceduralFaceRigSettings | null = null;
+    let multiDragPivotStart: THREE.Vector3 | null = null;
+    let multiDragIds: FaceAnchorId[] = [];
     let draggingSculptPin: FaceExpressionLandmarkId | null = null;
     let lastSculptConfigSig = '';
     let lastGizmoScaleApplied = -1;
+    let shiftKeyHeld = false;
+
+    const getActiveFaceAnchors = (cur: typeof stateRef.current): FaceAnchorId[] => {
+      if (cur.selectedFaceAnchors !== undefined) {
+        return cur.selectedFaceAnchors;
+      }
+      return cur.selectedFaceAnchor ? [cur.selectedFaceAnchor] : [];
+    };
+
+    const syncOrbitForMarquee = () => {
+      if (!refs.controls) return;
+      const cur = stateRef.current;
+      const marqueeReady = Boolean(
+        cur.faceSetupMode &&
+          cur.showFaceGuides &&
+          (!cur.facePickMode || cur.facePickMode === 'idle') &&
+          (cur.faceMarqueeMode || shiftKeyHeld)
+      );
+      refs.controls.mouseButtons.LEFT = marqueeReady
+        ? (null as unknown as THREE.MOUSE)
+        : THREE.MOUSE.ROTATE;
+      refs.controls.touches.ONE = marqueeReady
+        ? (null as unknown as THREE.TOUCH)
+        : THREE.TOUCH.ROTATE;
+    };
+
+    const onWindowKeyChange = (ev: KeyboardEvent) => {
+      if (ev.shiftKey !== shiftKeyHeld) {
+        shiftKeyHeld = ev.shiftKey;
+        syncOrbitForMarquee();
+      }
+      if (ev.type === 'keydown' && ev.key === 'Escape') {
+        const tag = (ev.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        const cur = stateRef.current;
+        if (
+          cur.faceSetupMode &&
+          (!cur.facePickMode || cur.facePickMode === 'idle') &&
+          (getActiveFaceAnchors(cur).length > 0 || cur.selectedFaceAnchor !== null)
+        ) {
+          if (cur.onSelectFaceAnchors) {
+            cur.onSelectFaceAnchors([], null);
+          } else {
+            cur.onSelectFaceAnchor?.(null);
+          }
+        }
+      }
+    };
+    const onWindowBlur = () => {
+      if (shiftKeyHeld) {
+        shiftKeyHeld = false;
+        syncOrbitForMarquee();
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyChange);
+    window.addEventListener('keyup', onWindowKeyChange);
+    window.addEventListener('blur', onWindowBlur);
 
     const onGizmoDraggingChanged = (e: { value: unknown }) => {
       const dragging = Boolean(e.value);
       refs.gizmoDragging = dragging;
       const cur = stateRef.current;
       if (dragging) {
+        if (cur.faceSetupMode && refs.instance?.proceduralRig) {
+          const activeAnchors = getActiveFaceAnchors(cur);
+          if (activeAnchors.length > 1) {
+            const pfr = refs.instance.proceduralRig.getProceduralFaceRig();
+            const liveCfg = pfr.getSettings();
+            const pivotObj = pfr.getMultiSelectGizmoObject(activeAnchors, false);
+            if (liveCfg && pivotObj) {
+              multiDragStartSettings = cloneProceduralFaceRigSettings(liveCfg) ?? null;
+              multiDragPivotStart = pivotObj.position.clone();
+              multiDragIds = [...activeAnchors];
+            }
+          } else {
+            multiDragStartSettings = null;
+            multiDragPivotStart = null;
+            multiDragIds = [];
+          }
+        }
         if (!cur.faceSetupMode && cur.pinSculptGroup && cur.selectedSculptPin) {
           draggingSculptPin = cur.selectedSculptPin;
         }
       } else {
         refs.lastGizmoDragEndMs = performance.now();
+        multiDragStartSettings = null;
+        multiDragPivotStart = null;
+        multiDragIds = [];
         if (pendingFaceDragSettings) {
           const committed = pendingFaceDragSettings;
           pendingFaceDragSettings = null;
@@ -1193,18 +1311,39 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         }
       }
       refs.controls.enabled = !dragging && !cur.lockCameraOrbit;
+      syncOrbitForMarquee();
     };
 
     const onGizmoObjectChange = () => {
       if (!refs.gizmoDragging || !gizmoDragMoved) return;
       const cur = stateRef.current;
-      // Face Setup Mode: drag/scale procedural face anchor gizmos live (commit full re-skin on drag end)
-      if (cur.faceSetupMode && cur.selectedFaceAnchor && refs.instance?.proceduralRig) {
+      // Face Setup Mode: drag/scale single or multi-selected procedural face anchor gizmos live (commit full re-skin on drag end)
+      if (cur.faceSetupMode && refs.instance?.proceduralRig) {
         const pfr = refs.instance.proceduralRig.getProceduralFaceRig();
         const symmetryX = cur.rigSettings.proceduralFaceRig?.symmetryX !== false;
-        const nextFace = pfr.readSettingsFromGizmoDrag(cur.selectedFaceAnchor, symmetryX);
-        if (nextFace) {
-          pendingFaceDragSettings = nextFace;
+        const snapToMesh = cur.rigSettings.proceduralFaceRig?.snapToMesh !== false;
+        if (multiDragStartSettings && multiDragPivotStart && multiDragIds.length > 1) {
+          const nextFace = pfr.readSettingsFromMultiGizmoDrag(
+            multiDragIds,
+            multiDragStartSettings,
+            multiDragPivotStart,
+            symmetryX,
+            snapToMesh
+          );
+          if (nextFace) {
+            pendingFaceDragSettings = nextFace;
+          }
+          return;
+        }
+        if (cur.selectedFaceAnchor) {
+          const nextFace = pfr.readSettingsFromGizmoDrag(
+            cur.selectedFaceAnchor,
+            symmetryX,
+            snapToMesh
+          );
+          if (nextFace) {
+            pendingFaceDragSettings = nextFace;
+          }
         }
         return;
       }
@@ -1301,6 +1440,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     let activeFacePickPainting: Exclude<FacePickMode, 'idle'> | null = null;
     let lastPaintClientX = 0;
     let lastPaintClientY = 0;
+    let marqueeDrag: {
+      startX: number;
+      startY: number;
+      curX: number;
+      curY: number;
+      additive: boolean;
+      moved: boolean;
+    } | null = null;
 
     const raycastCharacterHeadSurface = (
       ev: PointerEvent,
@@ -1412,6 +1559,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       downGizmoAxis = wasGizmoDown ? refs.transformControls.axis : null;
       gizmoDragMoved = false;
       activeFacePickPainting = null;
+      marqueeDrag = null;
       const cur = stateRef.current;
 
       if (
@@ -1434,6 +1582,30 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         }
       }
 
+      // Face Rig 2D Marquee Box selection (when Marquee Mode is toggled ON or Shift+Left-Drag)
+      if (
+        cur.faceSetupMode &&
+        cur.showFaceGuides &&
+        (!cur.facePickMode || cur.facePickMode === 'idle') &&
+        !wasGizmoDown &&
+        (ev.pointerType === 'touch' || ev.button === 0) &&
+        (cur.faceMarqueeMode || ev.shiftKey)
+      ) {
+        const rect = refs.renderer.domElement.getBoundingClientRect();
+        const lx = ev.clientX - rect.left;
+        const ly = ev.clientY - rect.top;
+        marqueeDrag = {
+          startX: lx,
+          startY: ly,
+          curX: lx,
+          curY: ly,
+          additive: ev.shiftKey,
+          moved: false,
+        };
+        refs.controls.enabled = false;
+        return;
+      }
+
       const canPickJoint = cur.poseMode || cur.allowJointPick;
       if (canPickJoint && !cur.motionPlaying && cur.showJointDots && refs.jointHandlesGroup.visible) {
         setNdcFromEvent(ev);
@@ -1447,6 +1619,25 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const onPointerMove = (ev: PointerEvent) => {
       const cur = stateRef.current;
       const domEl = refs.renderer.domElement;
+
+      if (marqueeDrag) {
+        const rect = domEl.getBoundingClientRect();
+        const lx = THREE.MathUtils.clamp(ev.clientX - rect.left, 0, rect.width);
+        const ly = THREE.MathUtils.clamp(ev.clientY - rect.top, 0, rect.height);
+        marqueeDrag.curX = lx;
+        marqueeDrag.curY = ly;
+        if (Math.hypot(lx - marqueeDrag.startX, ly - marqueeDrag.startY) >= 6) {
+          marqueeDrag.moved = true;
+          setMarqueeRect({
+            left: Math.min(marqueeDrag.startX, lx),
+            top: Math.min(marqueeDrag.startY, ly),
+            width: Math.abs(lx - marqueeDrag.startX),
+            height: Math.abs(ly - marqueeDrag.startY),
+          });
+        }
+        domEl.style.cursor = 'crosshair';
+        return;
+      }
 
       if (activeFacePickPainting) {
         if (Math.hypot(ev.clientX - lastPaintClientX, ev.clientY - lastPaintClientY) >= 8) {
@@ -1475,7 +1666,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           gizmoDragMoved = true;
         }
       }
-      if (cur.faceSetupMode && cur.facePickMode && cur.facePickMode !== 'idle') {
+      if (
+        cur.faceSetupMode &&
+        ((cur.facePickMode && cur.facePickMode !== 'idle') ||
+          (cur.showFaceGuides && (cur.faceMarqueeMode || ev.shiftKey) && !refs.gizmoDragging))
+      ) {
         domEl.style.cursor = 'crosshair';
         return;
       }
@@ -1499,6 +1694,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     };
 
     const onPointerCancel = () => {
+      if (marqueeDrag) {
+        marqueeDrag = null;
+        setMarqueeRect(null);
+        refs.controls.enabled = !stateRef.current.lockCameraOrbit && !refs.gizmoDragging;
+        syncOrbitForMarquee();
+      }
       if (activeFacePickPainting) {
         activeFacePickPainting = null;
         refs.controls.enabled = !stateRef.current.lockCameraOrbit && !refs.gizmoDragging;
@@ -1512,6 +1713,68 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const onPointerUp = (ev: PointerEvent) => {
       const cur = stateRef.current;
       const inst = refs.instance;
+
+      if (marqueeDrag) {
+        const finishedMarquee = marqueeDrag;
+        marqueeDrag = null;
+        setMarqueeRect(null);
+        refs.controls.enabled = !cur.lockCameraOrbit && !refs.gizmoDragging;
+        syncOrbitForMarquee();
+
+        if (finishedMarquee.moved && cur.faceSetupMode && inst?.proceduralRig) {
+          const rect = refs.renderer.domElement.getBoundingClientRect();
+          const wPx = Math.max(1, rect.width);
+          const hPx = Math.max(1, rect.height);
+          const minX = Math.min(finishedMarquee.startX, finishedMarquee.curX);
+          const maxX = Math.max(finishedMarquee.startX, finishedMarquee.curX);
+          const minY = Math.min(finishedMarquee.startY, finishedMarquee.curY);
+          const maxY = Math.max(finishedMarquee.startY, finishedMarquee.curY);
+
+          const pfr = inst.proceduralRig.getProceduralFaceRig();
+          const pickables = pfr.getPickableGizmoMeshes();
+          const boxedIds: FaceAnchorId[] = [];
+          camera.updateMatrixWorld();
+          for (let i = 0; i < pickables.length; i++) {
+            const mesh = pickables[i];
+            const anchorId = mesh.userData.faceAnchorId as FaceAnchorId | undefined;
+            if (!anchorId) continue;
+            mesh.getWorldPosition(_projVec);
+            _projVec.project(camera);
+            if (_projVec.z < -1 || _projVec.z > 1) continue;
+            const px = (_projVec.x * 0.5 + 0.5) * wPx;
+            const py = (-_projVec.y * 0.5 + 0.5) * hPx;
+            if (px >= minX && px <= maxX && py >= minY && py <= maxY) {
+              boxedIds.push(anchorId);
+            }
+          }
+
+          if (boxedIds.length > 0) {
+            const currentIds = getActiveFaceAnchors(cur);
+            const merged = finishedMarquee.additive
+              ? Array.from(new Set<FaceAnchorId>([...currentIds, ...boxedIds]))
+              : boxedIds;
+            const primary = merged[0];
+            if (cur.onSelectFaceAnchors) {
+              cur.onSelectFaceAnchors(merged, primary);
+            } else {
+              cur.onSelectFaceAnchor?.(primary);
+            }
+          } else if (!finishedMarquee.additive) {
+            if (cur.onSelectFaceAnchors) {
+              cur.onSelectFaceAnchors([], null);
+            } else {
+              cur.onSelectFaceAnchor?.(null);
+            }
+          }
+          wasGizmoDown = false;
+          downGizmoAxis = null;
+          downJointBone = null;
+          gizmoDragMoved = false;
+          return;
+        }
+        // If user clicked without dragging in Marquee Mode, fall through to normal single-pin tap picking
+      }
+
       if (activeFacePickPainting) {
         activeFacePickPainting = null;
         refs.controls.enabled = !cur.lockCameraOrbit && !refs.gizmoDragging;
@@ -1522,6 +1785,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         return;
       }
 
+      const gizmoDownAtStart = wasGizmoDown;
       const didDragGizmo =
         gizmoDragMoved &&
         (wasGizmoDown || refs.gizmoDragging || performance.now() - refs.lastGizmoDragEndMs < 180);
@@ -1559,12 +1823,48 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             const anchorId = hits[0].object.userData.faceAnchorId as FaceAnchorId | undefined;
             if (anchorId) {
               if (cur.faceSetupMode) {
-                cur.onSelectFaceAnchor?.(anchorId);
+                if (ev.shiftKey && cur.onSelectFaceAnchors) {
+                  const prevIds = getActiveFaceAnchors(cur);
+                  const exists = prevIds.includes(anchorId);
+                  let nextIds: FaceAnchorId[];
+                  if (exists) {
+                    nextIds = prevIds.filter((x) => x !== anchorId);
+                  } else {
+                    nextIds = [...prevIds, anchorId];
+                  }
+                  const primary =
+                    nextIds.length === 0
+                      ? null
+                      : nextIds.includes(anchorId)
+                      ? anchorId
+                      : nextIds[0];
+                  cur.onSelectFaceAnchors(nextIds, primary);
+                } else if (cur.onSelectFaceAnchors) {
+                  cur.onSelectFaceAnchors([anchorId], anchorId);
+                } else {
+                  cur.onSelectFaceAnchor?.(anchorId);
+                }
               } else {
                 cur.onSelectSculptPin?.(anchorId as FaceExpressionLandmarkId);
               }
               return;
             }
+          }
+        }
+        // Clean click off any facial pin (and not on the active 3D gizmo): deselect active pin(s)
+        if (
+          cur.faceSetupMode &&
+          (!cur.facePickMode || cur.facePickMode === 'idle') &&
+          !gizmoDownAtStart &&
+          !axisOnDown &&
+          !ev.shiftKey &&
+          (ev.pointerType === 'touch' || downButton === 0 || ev.button === 0) &&
+          (getActiveFaceAnchors(cur).length > 0 || cur.selectedFaceAnchor !== null)
+        ) {
+          if (cur.onSelectFaceAnchors) {
+            cur.onSelectFaceAnchors([], null);
+          } else {
+            cur.onSelectFaceAnchor?.(null);
           }
         }
         return;
@@ -1637,6 +1937,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       controls.minDistance = prevMinDist;
       controls.maxDistance = prevMaxDist;
       controls.enabled = !stateRef.current.lockCameraOrbit;
+      attachCursorMagnify(controls, camera, domEl, { onMagnifyStart: cancelCamGoal });
       controls.update();
       controls.addEventListener('start', cancelCamGoal);
 
@@ -1856,6 +2157,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           }
 
           // Update Face Setup / Voice Pin Sculpt guide visibility & config
+          syncOrbitForMarquee();
+          const activeFaceAnchors = cur.faceSetupMode ? getActiveFaceAnchors(cur) : [];
           if (inst.proceduralRig) {
             const pfr = inst.proceduralRig.getProceduralFaceRig();
             const activeSculptGroup = cur.faceSetupMode ? null : cur.pinSculptGroup ?? null;
@@ -1872,11 +2175,15 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               pfr.isEnabled() && ((cur.faceSetupMode && cur.showFaceGuides) || Boolean(activeSculptGroup))
             );
             const activeSel = cur.faceSetupMode
-              ? cur.selectedFaceAnchor ?? null
+              ? cur.selectedFaceAnchor ?? activeFaceAnchors[0] ?? null
               : activeSculptGroup
               ? cur.selectedSculptPin ?? null
               : null;
-            pfr.setGuidesVisible(showGuidesNow, activeSel);
+            pfr.setGuidesVisible(
+              showGuidesNow,
+              activeSel,
+              cur.faceSetupMode ? activeFaceAnchors : activeSel ? [activeSel] : null
+            );
           }
 
           const targetNode =
@@ -1894,8 +2201,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           }
 
           const faceGizmoObj =
-            cur.faceSetupMode && cur.selectedFaceAnchor && inst.proceduralRig
-              ? inst.proceduralRig.getProceduralFaceRig().getGizmoObject(cur.selectedFaceAnchor)
+            cur.faceSetupMode && inst.proceduralRig
+              ? activeFaceAnchors.length > 1
+                ? inst.proceduralRig
+                    .getProceduralFaceRig()
+                    .getMultiSelectGizmoObject(activeFaceAnchors, !refs.gizmoDragging)
+                : cur.selectedFaceAnchor
+                  ? inst.proceduralRig.getProceduralFaceRig().getGizmoObject(cur.selectedFaceAnchor)
+                  : null
               : null;
           const enableFaceGizmo = Boolean(cur.faceSetupMode && faceGizmoObj && cur.showFaceGuides);
           const pinSculptGizmoObj =
@@ -2151,6 +2464,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       loopRunning = false;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      window.removeEventListener('keydown', onWindowKeyChange);
+      window.removeEventListener('keyup', onWindowKeyChange);
+      window.removeEventListener('blur', onWindowBlur);
       resizeObserver.disconnect();
       unbindDomControls();
       timer.dispose();
@@ -3136,6 +3452,17 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   return (
     <div className={`overflow-hidden bg-[#111521] relative ${containerClassName}`}>
       <div ref={mountRef} className="w-full h-full touch-none" />
+      {marqueeRect && marqueeRect.width > 2 && marqueeRect.height > 2 && (
+        <div
+          className="pointer-events-none absolute border-[1.5px] border-dashed border-amber-300 bg-amber-400/15 rounded-sm z-20"
+          style={{
+            left: marqueeRect.left,
+            top: marqueeRect.top,
+            width: marqueeRect.width,
+            height: marqueeRect.height,
+          }}
+        />
+      )}
       <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-medium text-white/75">
         <span>
           {faceSetupMode && facePickMode === 'eyeL'
@@ -3146,8 +3473,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             ? 'Draw or click points along the Top Teeth arch · Drag background to orbit'
             : faceSetupMode && facePickMode === 'lowerTeeth'
             ? 'Draw or click points along the Bottom Teeth arch · Drag background to orbit'
+            : faceSetupMode && faceMarqueeMode
+            ? 'Marquee Select · Drag a box over pins to group-select · Drag 3D arrows to move group · Right-drag or wheel to navigate'
             : faceSetupMode
-            ? 'Face Rig · Click any colored head pin · Drag 3D arrows to place or scale anchors'
+            ? 'Face Rig · Click pins · Shift+Drag to marquee-select multiple pins · Drag 3D arrows to place'
             : pinSculptGroup
             ? 'Edit Pins · Click any colored pin · Drag 3D arrows to sculpt mesh live for this pose'
             : propEditMode
@@ -3160,7 +3489,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           {faceSetupMode && facePickMode !== 'idle'
             ? 'Cyan Dots = Eye Centers · Amber = Top Teeth · Sky = Bottom Teeth'
             : faceSetupMode
-            ? 'Cyan Eyes · Amber/Rose Jaws · Violet Brows · Pink Mouth · Teal Nostrils · Sky Cheeks'
+            ? 'Cyan Eyes · Amber/Rose Jaws · Violet Brows · Dark Mouth Curves · Teal Nostrils · Sky Cheeks'
             : pinSculptGroup
             ? 'Move X/Y/Z arrows · Drag updates active viseme/expression mesh immediately'
             : poseMode && onionSkin?.enabled && !motionPlaying

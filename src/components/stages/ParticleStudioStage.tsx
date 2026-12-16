@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
   Check,
   Compass,
@@ -707,8 +708,9 @@ export const ParticleStudioStage: React.FC<{ store: MakerStore }> = ({ store }) 
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.target.set(0, 1.05, 0);
-    controls.minDistance = 1.2;
+    controls.minDistance = 0.5;
     controls.maxDistance = 32;
+    attachCursorMagnify(controls, camera, renderer.domElement);
 
     // Studio Lighting
     const hemi = new THREE.HemisphereLight('#CFE8FF', '#547342', 0.9);

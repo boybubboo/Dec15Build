@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { attachCursorMagnify } from '../../three/cursorMagnify';
 import { Grid2X2, Layers, RotateCw, X } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
 import {
@@ -403,8 +404,9 @@ export const TextureStudioModal: React.FC<TextureStudioModalProps> = ({
     controls.enableDamping = !isSwGl;
     controls.dampingFactor = 0.08;
     controls.target.set(0, 1.05, 0);
-    controls.minDistance = 2.2;
+    controls.minDistance = 0.65;
     controls.maxDistance = 12;
+    attachCursorMagnify(controls, camera, renderer.domElement);
     controls.update();
 
     sceneRefs.current = { scene, camera, controls, renderer, showcaseContainer };

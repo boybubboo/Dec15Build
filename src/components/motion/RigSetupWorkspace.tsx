@@ -145,13 +145,18 @@ export interface RigSetupWorkspaceProps {
   onChangeRigSubTab: (tab: 'body' | 'facial') => void;
   faceRigStats: ProceduralFaceRigStats | null;
   voiceRigReport?: VoiceRigInspectionReport | null;
-  selectedFaceAnchor: FaceAnchorId;
+  selectedFaceAnchor: FaceAnchorId | null;
+  selectedFaceAnchors: FaceAnchorId[];
+  faceMarqueeMode: boolean;
   faceGizmoMode: 'translate' | 'rotate' | 'scale';
   showFaceGuides: boolean;
   faceTestPose: FaceRigTestPose;
   facePickMode: FacePickMode;
   facePickPreview: FacePickPreviewState;
-  onSelectFaceAnchor: (id: FaceAnchorId) => void;
+  onSelectFaceAnchor: (id: FaceAnchorId | null) => void;
+  onSelectFaceAnchors: (ids: FaceAnchorId[], primary: FaceAnchorId | null) => void;
+  onToggleFaceMarqueeMode: () => void;
+  onSnapFaceAnchorsToMesh: (ids: FaceAnchorId[]) => void;
   onChangeFaceGizmoMode: (mode: 'translate' | 'rotate' | 'scale') => void;
   onToggleFaceGuides: () => void;
   onChangeFaceRigSettings: (next: ProceduralFaceRigSettings) => void;
@@ -191,12 +196,17 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
   faceRigStats,
   voiceRigReport = null,
   selectedFaceAnchor,
+  selectedFaceAnchors,
+  faceMarqueeMode,
   faceGizmoMode,
   showFaceGuides,
   faceTestPose,
   facePickMode,
   facePickPreview,
   onSelectFaceAnchor,
+  onSelectFaceAnchors,
+  onToggleFaceMarqueeMode,
+  onSnapFaceAnchorsToMesh,
   onChangeFaceGizmoMode,
   onToggleFaceGuides,
   onChangeFaceRigSettings,
@@ -579,10 +589,15 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
           settings={effectiveRig.proceduralFaceRig}
           stats={faceRigStats}
           selectedAnchor={selectedFaceAnchor}
+          selectedAnchors={selectedFaceAnchors}
+          faceMarqueeMode={faceMarqueeMode}
           gizmoMode={faceGizmoMode}
           showGuides={showFaceGuides}
           testPose={faceTestPose}
           onSelectAnchor={onSelectFaceAnchor}
+          onSelectAnchors={onSelectFaceAnchors}
+          onToggleFaceMarqueeMode={onToggleFaceMarqueeMode}
+          onSnapSelectedToMesh={onSnapFaceAnchorsToMesh}
           onChangeGizmoMode={onChangeFaceGizmoMode}
           onToggleGuides={onToggleFaceGuides}
           onChangeSettings={onChangeFaceRigSettings}
