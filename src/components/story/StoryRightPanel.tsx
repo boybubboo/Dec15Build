@@ -1,20 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Camera,
+  Copy,
   Eye,
   EyeOff,
+  Flag,
   FlipHorizontal2,
+  Hand,
+  KeyRound,
   Lightbulb,
   Link2,
   Lock,
   Move,
+  Music,
   Palette,
+  Pin,
   Plus,
+  Repeat,
   RotateCcw,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
+  Sun,
+  Trash2,
   Unlock,
   Video,
+  Zap,
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
 import {
@@ -25,15 +36,24 @@ import {
 import type {
   CustomClipSlot,
   StoryAttachJoint,
+  StoryBeatMarker,
   StoryCameraItem,
+  StoryCameraLookCue,
+  StoryCollisionTriggerRule,
   StoryLightItem,
   StoryMaterialFinish,
   StoryMotionChainStep,
+  StoryPropPhysicsSettings,
   StoryPuppetJointPose,
   StoryPuppetPartId,
+  StoryHandGesturePresetId,
+  StoryHandPose,
   StorySceneItem,
+  StorySceneKeyframe,
   StorySceneState,
+  StorySecondaryMotionSettings,
 } from '../../types/maker';
+import { useAudioLibrary } from '../../utils/audio/useAudioLibrary';
 import { uid } from '../../utils/terrain';
 import {
   EMBOSSED_PANEL_CLASS,
@@ -45,9 +65,13 @@ import {
 import { StoryAssetSquareViewer } from './StoryAssetSquareViewer';
 import {
   clampNum,
+  DEFAULT_HAND_POSE,
   EMPTY_PUPPET_JOINT_POSE,
+  formatFrameTimecode,
   STORY_ATTACH_JOINTS,
   STORY_EXPRESSION_PRESETS,
+  STORY_HAND_GESTURE_PRESETS,
+  STORY_LOOK_PRESETS,
   STORY_PUPPET_PARTS,
   STORY_VISEME_CHART,
   type StoryAssetPreviewTarget,
@@ -61,6 +85,7 @@ interface StoryRightPanelProps {
   selectedIds: string[];
   modifyContext: StoryModifyContext;
   activeCharacter: StorySceneItem | null;
+  playhead: number;
   onAddAssetToScene: (asset: StoryAssetPreviewTarget) => void;
   onApplyBackdrop: (backdropId: string) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
@@ -78,10 +103,39 @@ interface StoryRightPanelProps {
     mirrorToOpposite?: boolean
   ) => void;
   onResetPuppetJoint: (itemId: string, part: StoryPuppetPartId) => void;
+  onUpdateHandPose?: (
+    charId: string,
+    side: 'left' | 'right',
+    pose: Partial<StoryHandPose>,
+    mirrorOpposite?: boolean
+  ) => void;
   onUpdateVisemeOverride: (visemeId: string, patch: Partial<MouthShape>) => void;
   onResetVisemeOverride: (visemeId: string) => void;
   onChangeVisemeStrength: (strength: number) => void;
   onSaveVisemeOverride: (visemeId: string) => void;
+  onBakePropPhysics: (itemId: string) => void;
+  onSmoothItemPath: (itemId: string, strength: number) => void;
+  onUpdateMotionStep: (
+    itemId: string,
+    stepId: string,
+    patch: Partial<StoryMotionChainStep>
+  ) => void;
+  onSplitMotionStep: (itemId: string, stepId: string, splitTimeNorm: number) => void;
+  onDuplicateMotionStep: (itemId: string, stepId: string) => void;
+  onDeleteMotionStep: (itemId: string, stepId: string) => void;
+  onUpdateKeyframe: (
+    itemId: string,
+    kfId: string,
+    patch: Partial<StorySceneKeyframe>
+  ) => void;
+  onJumpToTime: (t: number) => void;
+  onDuplicateKeyframe: (itemId: string, kfId: string) => void;
+  onDeleteKeyframe: (itemId: string, kfId: string) => void;
+  onUpdateCameraLookCue: (cueId: string, patch: Partial<StoryCameraLookCue>) => void;
+  onDeleteCameraLookCue: (cueId: string) => void;
+  onUpdateBeat: (beatId: string, patch: Partial<StoryBeatMarker>) => void;
+  onJumpToBeat: (beat: StoryBeatMarker) => void;
+  onDeleteBeat: (beatId: string) => void;
 }
 
 const MOTION_SLOTS: { slot: CustomClipSlot; label: string }[] = [
@@ -211,6 +265,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   selectedIds,
   modifyContext,
   activeCharacter,
+  playhead,
   onAddAssetToScene,
   onApplyBackdrop,
   onUpdateSceneItem,
@@ -223,18 +278,42 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onSelectPuppetPart,
   onUpdatePuppetJoint,
   onResetPuppetJoint,
+  onUpdateHandPose,
   onUpdateVisemeOverride,
   onResetVisemeOverride,
   onChangeVisemeStrength,
   onSaveVisemeOverride,
+  onBakePropPhysics,
+  onSmoothItemPath,
+  onUpdateMotionStep,
+  onSplitMotionStep,
+  onDuplicateMotionStep,
+  onDeleteMotionStep,
+  onUpdateKeyframe,
+  onJumpToTime,
+  onDuplicateKeyframe,
+  onDeleteKeyframe,
+  onUpdateCameraLookCue,
+  onDeleteCameraLookCue,
+  onUpdateBeat,
+  onJumpToBeat,
+  onDeleteBeat,
 }) => {
-  // Local tuning controls when previewing a Motion Preset before adding to chain
+  const { clips: audioClips } = useAudioLibrary();
   const [presetSpeed, setPresetSpeed] = useState(1.0);
   const [presetBlendIn, setPresetBlendIn] = useState(0.2);
   const [presetBlendOut, setPresetBlendOut] = useState(0.2);
   const [presetMirror, setPresetMirror] = useState(false);
   const [presetLoop, setPresetLoop] = useState(true);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [smoothStrength, setSmoothStrength] = useState(
+    sceneState.smoothPathStrength ?? 0.35
+  );
+  const [newRuleTargetId, setNewRuleTargetId] = useState('');
+  const [newRuleActionKind, setNewRuleActionKind] = useState<'motion' | 'expression' | 'sound'>('expression');
+  const [newRuleMotionSlot, setNewRuleMotionSlot] = useState<CustomClipSlot>('jump');
+  const [newRuleExpressionId, setNewRuleExpressionId] = useState('surprised');
+  const [newRuleAudioId, setNewRuleAudioId] = useState('');
 
   const selectedMotionPresetId =
     modifyContext?.kind === 'motionPreset' ? modifyContext.preset.id : null;
@@ -341,8 +420,25 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         const pDef = STORY_PUPPET_PARTS.find((p) => p.id === resolvedContext.part);
         return { name: pDef?.label ?? 'Joint', type: 'Puppet Rig' };
       }
+      case 'motionClip': {
+        const item = sceneState.items.find((i) => i.id === resolvedContext.itemId);
+        const step = item?.motionChain?.find((s) => s.id === resolvedContext.stepId);
+        return { name: step?.label ?? 'Motion Clip', type: 'Timeline Clip' };
+      }
+      case 'keyframe': {
+        const item = sceneState.items.find((i) => i.id === resolvedContext.itemId);
+        return { name: item?.name ?? 'Keyframe', type: 'Keyframe' };
+      }
+      case 'cameraLookCue': {
+        const cue = (sceneState.cameraLookCues ?? []).find((c) => c.id === resolvedContext.cueId);
+        return { name: cue?.label ?? 'Cue Marker', type: cue?.kind === 'look' ? 'Look Cue' : 'Cam Cut' };
+      }
+      case 'beat': {
+        const beat = (sceneState.beats ?? []).find((b) => b.id === resolvedContext.beatId);
+        return { name: beat?.name ?? 'Story Beat', type: 'Story Beat' };
+      }
     }
-  }, [resolvedContext, sceneItem, sceneLight, sceneCamera]);
+  }, [resolvedContext, sceneItem, sceneLight, sceneCamera, sceneState.items, sceneState.cameraLookCues, sceneState.beats]);
 
   // Viseme current merged shape
   const visemeDef =
@@ -572,88 +668,485 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                     </select>
                   </label>
                 </div>
+
+                {/* Prop Physics (Static vs Dynamic + Bake to Keyframes) */}
+                {(() => {
+                  const phys: StoryPropPhysicsSettings = sceneItem.propPhysics ?? {
+                    mode: 'static',
+                    gravityScale: 1.0,
+                    bounciness: 0.42,
+                    friction: 0.55,
+                  };
+                  const isDynamic = phys.mode === 'dynamic';
+                  const updatePhys = (patch: Partial<StoryPropPhysicsSettings>) =>
+                    onUpdateSceneItem(sceneItem.id, { propPhysics: { ...phys, ...patch } });
+                  return (
+                    <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                          <Zap size={12} />
+                          <span>Prop Physics</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => updatePhys({ mode: 'static' })}
+                            className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                              !isDynamic ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                            }`}
+                          >
+                            Static
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updatePhys({ mode: 'dynamic' })}
+                            className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                              isDynamic ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                            }`}
+                          >
+                            Dynamic
+                          </button>
+                        </div>
+                      </div>
+
+                      {isDynamic && (
+                        <div className="space-y-2">
+                          <SliderNumericPair
+                            label="Gravity Scale"
+                            value={phys.gravityScale}
+                            min={0.1}
+                            max={3}
+                            step={0.05}
+                            unit="x"
+                            onChange={(gravityScale) => updatePhys({ gravityScale })}
+                          />
+                          <SliderNumericPair
+                            label="Bounciness"
+                            value={phys.bounciness}
+                            min={0}
+                            max={0.92}
+                            step={0.02}
+                            onChange={(bounciness) => updatePhys({ bounciness })}
+                          />
+                          <SliderNumericPair
+                            label="Friction"
+                            value={phys.friction}
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            onChange={(friction) => updatePhys({ friction })}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onBakePropPhysics(sceneItem.id)}
+                            className={`w-full py-1.5 rounded-xl text-[11px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+                          >
+                            <Sparkles size={12} />
+                            <span>Bake to Keyframes</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </>
             )}
 
             {/* Character Motion & Appearance */}
             {sceneItem.kind === 'character' && (
-              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="space-y-1 text-[10px] font-bold">
-                    <span className="text-slate-600 dark:text-[#9CB0A3]">Active Motion</span>
-                    <select
-                      value={sceneItem.animSlot}
-                      onChange={(e) =>
+              <>
+                <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1 text-[10px] font-bold">
+                      <span className="text-slate-600 dark:text-[#9CB0A3]">Active Motion</span>
+                      <select
+                        value={sceneItem.animSlot}
+                        onChange={(e) =>
+                          onUpdateSceneItem(sceneItem.id, {
+                            animSlot: e.target.value as CustomClipSlot,
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
+                      >
+                        {MOTION_SLOTS.map((m) => (
+                          <option key={m.slot} value={m.slot}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="space-y-1 text-[10px] font-bold">
+                      <span className="text-slate-600 dark:text-[#9CB0A3]">Expression</span>
+                      <select
+                        value={sceneItem.expressionId ?? 'neutral'}
+                        onChange={(e) =>
+                          onUpdateSceneItem(sceneItem.id, { expressionId: e.target.value })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
+                      >
+                        {STORY_EXPRESSION_PRESETS.map((exp) => (
+                          <option key={exp.id} value={exp.id}>
+                            {exp.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <SliderNumericPair
+                    label="Playback Speed"
+                    value={sceneItem.animSpeed}
+                    min={0.25}
+                    max={2.5}
+                    step={0.05}
+                    unit="x"
+                    onChange={(animSpeed) => onUpdateSceneItem(sceneItem.id, { animSpeed })}
+                  />
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSceneItem(sceneItem.id, { animMirror: !sceneItem.animMirror })
+                      }
+                      className={`flex-1 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                        sceneItem.animMirror ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      <FlipHorizontal2 size={12} />
+                      <span>Mirror L/R</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectPuppetPart('head')}
+                      className={`flex-1 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+                    >
+                      <Move size={12} />
+                      <span>Pose Rig</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Balance & Grounding Assist */}
+                <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                    Balance &amp; Grounding
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
                         onUpdateSceneItem(sceneItem.id, {
-                          animSlot: e.target.value as CustomClipSlot,
+                          keepFeetPlanted: !(sceneItem.keepFeetPlanted ?? true),
                         })
                       }
-                      className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
+                      className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                        sceneItem.keepFeetPlanted !== false ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                      }`}
                     >
-                      {MOTION_SLOTS.map((m) => (
-                        <option key={m.slot} value={m.slot}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="space-y-1 text-[10px] font-bold">
-                    <span className="text-slate-600 dark:text-[#9CB0A3]">Expression</span>
-                    <select
-                      value={sceneItem.expressionId ?? 'neutral'}
-                      onChange={(e) =>
-                        onUpdateSceneItem(sceneItem.id, { expressionId: e.target.value })
+                      Keep Feet Planted: {sceneItem.keepFeetPlanted !== false ? 'On' : 'Off'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSceneItem(sceneItem.id, {
+                          autoBalance: !(sceneItem.autoBalance ?? true),
+                        })
                       }
-                      className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
+                      className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                        sceneItem.autoBalance !== false ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                      }`}
                     >
-                      {STORY_EXPRESSION_PRESETS.map((exp) => (
-                        <option key={exp.id} value={exp.id}>
-                          {exp.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      Auto-Balance: {sceneItem.autoBalance !== false ? 'On' : 'Off'}
+                    </button>
+                  </div>
                 </div>
+              </>
+            )}
 
+            {/* Secondary Motion / Follow-Through (Characters & Props) */}
+            {sceneItem.kind !== 'audio' && (() => {
+              const sec: StorySecondaryMotionSettings = sceneItem.secondaryMotion ?? {
+                enabled: false,
+                bounciness: 0.45,
+                damping: 0.55,
+                drag: 0.35,
+              };
+              const updateSec = (patch: Partial<StorySecondaryMotionSettings>) =>
+                onUpdateSceneItem(sceneItem.id, { secondaryMotion: { ...sec, ...patch } });
+              return (
+                <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                      Follow-Through
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateSec({ enabled: !sec.enabled })}
+                      className={`px-2.5 py-0.5 rounded text-[10px] font-black ${EMBOSSED_TAB_BASE} ${
+                        sec.enabled ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      {sec.enabled ? 'Enabled' : 'Off'}
+                    </button>
+                  </div>
+                  {sec.enabled && (
+                    <div className="space-y-2 pt-0.5">
+                      <SliderNumericPair
+                        label="Bounciness"
+                        value={sec.bounciness}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        onChange={(bounciness) => updateSec({ bounciness })}
+                      />
+                      <SliderNumericPair
+                        label="Damping"
+                        value={sec.damping}
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        onChange={(damping) => updateSec({ damping })}
+                      />
+                      <SliderNumericPair
+                        label="Drag"
+                        value={sec.drag}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        onChange={(drag) => updateSec({ drag })}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Path Smoothing (when recorded/multiple keyframes exist) */}
+            {sceneItem.kind !== 'audio' && sceneItem.keyframes.length >= 3 && (
+              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+                <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                  Motion Path Smooth
+                </div>
                 <SliderNumericPair
-                  label="Playback Speed"
-                  value={sceneItem.animSpeed}
-                  min={0.25}
-                  max={2.5}
+                  label="Smooth Path Strength"
+                  value={smoothStrength}
+                  min={0.05}
+                  max={1}
                   step={0.05}
-                  unit="x"
-                  onChange={(animSpeed) => onUpdateSceneItem(sceneItem.id, { animSpeed })}
+                  onChange={setSmoothStrength}
                 />
-
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateSceneItem(sceneItem.id, { animMirror: !sceneItem.animMirror })
-                    }
-                    className={`flex-1 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
-                      sceneItem.animMirror ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                    }`}
-                  >
-                    <FlipHorizontal2 size={12} />
-                    <span>Mirror L/R</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSelectPuppetPart('head')}
-                    className={`flex-1 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
-                  >
-                    <Move size={12} />
-                    <span>Pose Rig</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => onSmoothItemPath(sceneItem.id, smoothStrength)}
+                  className={`w-full py-1.5 rounded-lg text-[11px] font-black inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                >
+                  <Sparkles size={11} className="text-[#F3C454]" />
+                  <span>Smooth Recorded Keyframes ({sceneItem.keyframes.length})</span>
+                </button>
               </div>
             )}
 
+            {/* Collision Trigger Builder (Slapstick / Reaction Rule) */}
+            {sceneItem.kind !== 'audio' && nonAudioTargets.length > 1 && (() => {
+              const otherTargets = nonAudioTargets.filter((t) => t.id !== sceneItem.id);
+              const resolvedTargetId =
+                newRuleTargetId && otherTargets.some((t) => t.id === newRuleTargetId)
+                  ? newRuleTargetId
+                  : otherTargets[0]?.id ?? '';
+              const existingRules = sceneItem.collisionRules ?? [];
+              return (
+                <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                    Collision Trigger
+                  </div>
+                  <div className="space-y-1.5 text-[10px] font-bold">
+                    <div className="flex items-center gap-1">
+                      <span className="text-slate-600 dark:text-[#9CB0A3] shrink-0">When touches</span>
+                      <select
+                        value={resolvedTargetId}
+                        onChange={(e) => setNewRuleTargetId(e.target.value)}
+                        className="flex-1 min-w-0 px-1.5 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold"
+                      >
+                        {otherTargets.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={newRuleActionKind}
+                        onChange={(e) =>
+                          setNewRuleActionKind(e.target.value as 'motion' | 'expression' | 'sound')
+                        }
+                        className="px-1.5 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold"
+                      >
+                        <option value="expression">Expression</option>
+                        <option value="motion">Motion Clip</option>
+                        <option value="sound">Sound FX</option>
+                      </select>
+                      {newRuleActionKind === 'motion' && (
+                        <select
+                          value={newRuleMotionSlot}
+                          onChange={(e) => setNewRuleMotionSlot(e.target.value as CustomClipSlot)}
+                          className="px-1.5 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold"
+                        >
+                          {MOTION_SLOTS.map((m) => (
+                            <option key={m.slot} value={m.slot}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {newRuleActionKind === 'expression' && (
+                        <select
+                          value={newRuleExpressionId}
+                          onChange={(e) => setNewRuleExpressionId(e.target.value)}
+                          className="px-1.5 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold"
+                        >
+                          {STORY_EXPRESSION_PRESETS.map((ex) => (
+                            <option key={ex.id} value={ex.id}>
+                              {ex.label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {newRuleActionKind === 'sound' && (
+                        <select
+                          value={newRuleAudioId || audioClips[0]?.id || ''}
+                          onChange={(e) => setNewRuleAudioId(e.target.value)}
+                          className="px-1.5 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold"
+                        >
+                          {audioClips.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!resolvedTargetId}
+                      onClick={() => {
+                        const newRule: StoryCollisionTriggerRule = {
+                          id: `col_${uid()}`,
+                          sourceItemId: sceneItem.id,
+                          targetItemId: resolvedTargetId,
+                          actionKind: newRuleActionKind,
+                          motionSlot: newRuleActionKind === 'motion' ? newRuleMotionSlot : undefined,
+                          expressionId:
+                            newRuleActionKind === 'expression' ? newRuleExpressionId : undefined,
+                          audioClipId:
+                            newRuleActionKind === 'sound'
+                              ? newRuleAudioId || audioClips[0]?.id
+                              : undefined,
+                        };
+                        onUpdateSceneItem(sceneItem.id, {
+                          collisionRules: [...existingRules, newRule],
+                        });
+                      }}
+                      className={`w-full py-1 rounded-lg text-[10px] font-black inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
+                    >
+                      <Plus size={11} />
+                      <span>Add Collision Trigger</span>
+                    </button>
+                  </div>
+
+                  {existingRules.length > 0 && (
+                    <div className="space-y-1 pt-1 border-t border-[#365B43]/60">
+                      {existingRules.map((rule) => {
+                        const tName =
+                          nonAudioTargets.find((t) => t.id === rule.targetItemId)?.name ?? 'Target';
+                        const actLabel =
+                          rule.actionKind === 'motion'
+                            ? `Motion: ${rule.motionSlot}`
+                            : rule.actionKind === 'expression'
+                            ? `Face: ${rule.expressionId}`
+                            : `Sound`;
+                        return (
+                          <div
+                            key={rule.id}
+                            className="px-2 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] flex items-center justify-between gap-1 text-[10px] font-bold"
+                          >
+                            <span className="truncate">
+                              Touch {tName} → {actLabel}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSceneItem(sceneItem.id, {
+                                  collisionRules: existingRules.filter((r) => r.id !== rule.id),
+                                })
+                              }
+                              className="p-0.5 hover:text-[#F2545B] shrink-0"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Audio Item */}
             {sceneItem.kind === 'audio' && (
-              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                  <Music size={12} />
+                  <span>Audio Clip Timing</span>
+                </div>
+                <SliderNumericPair
+                  label="Start Time"
+                  value={sceneItem.clipStart * sceneState.duration}
+                  min={0}
+                  max={Math.max(0.5, sceneState.duration * (1 - sceneItem.clipDuration))}
+                  step={0.05}
+                  unit="s"
+                  onChange={(sec) =>
+                    onUpdateSceneItem(sceneItem.id, {
+                      clipStart: clampNum(
+                        sec / Math.max(0.5, sceneState.duration),
+                        0,
+                        1 - sceneItem.clipDuration
+                      ),
+                    })
+                  }
+                />
+                <SliderNumericPair
+                  label="Clip Duration"
+                  value={sceneItem.clipDuration * sceneState.duration}
+                  min={0.2}
+                  max={sceneState.duration * (1 - sceneItem.clipStart)}
+                  step={0.05}
+                  unit="s"
+                  onChange={(sec) =>
+                    onUpdateSceneItem(sceneItem.id, {
+                      clipDuration: clampNum(
+                        sec / Math.max(0.5, sceneState.duration),
+                        0.04,
+                        1 - sceneItem.clipStart
+                      ),
+                    })
+                  }
+                />
+                <SliderNumericPair
+                  label="Trim Start Offset"
+                  value={Math.round((sceneItem.clipTrimStart ?? 0) * 100)}
+                  min={0}
+                  max={85}
+                  step={1}
+                  unit="%"
+                  onChange={(pct) =>
+                    onUpdateSceneItem(sceneItem.id, { clipTrimStart: pct / 100 })
+                  }
+                />
                 <SliderNumericPair
                   label="Clip Volume"
                   value={Math.round(sceneItem.volume * 100)}
@@ -663,6 +1156,16 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                   unit="%"
                   onChange={(v) => onUpdateSceneItem(sceneItem.id, { volume: v / 100 })}
                 />
+                <button
+                  type="button"
+                  onClick={() => onUpdateSceneItem(sceneItem.id, { loop: !sceneItem.loop })}
+                  className={`w-full py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                    sceneItem.loop ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                  }`}
+                >
+                  <Repeat size={11} />
+                  <span>Loop Audio: {sceneItem.loop ? 'On' : 'Off'}</span>
+                </button>
               </div>
             )}
           </div>
@@ -1013,77 +1516,395 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                 </div>
               </div>
 
+              {/* Axis-by-Axis Rotation Controls */}
               <div className="space-y-2">
-                <div className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
-                  Joint Rotation (Deg)
+                <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
+                  <span>Target Axis Rotation (Deg)</span>
+                  <span className="font-mono text-slate-500">Individual Reset</span>
                 </div>
-                <SliderNumericPair
-                  label="Tilt / Pitch (X)"
-                  value={jointPose.rxDeg}
-                  min={rxBounds[0]}
-                  max={rxBounds[1]}
-                  step={1}
-                  unit="°"
-                  onChange={(rxDeg) => onUpdatePuppetJoint(targetChar.id, partDef.id, { rxDeg })}
-                />
-                <SliderNumericPair
-                  label="Turn / Twist (Y)"
-                  value={jointPose.ryDeg}
-                  min={ryBounds[0]}
-                  max={ryBounds[1]}
-                  step={1}
-                  unit="°"
-                  onChange={(ryDeg) => onUpdatePuppetJoint(targetChar.id, partDef.id, { ryDeg })}
-                />
-                <SliderNumericPair
-                  label="Roll / Side (Z)"
-                  value={jointPose.rzDeg}
-                  min={rzBounds[0]}
-                  max={rzBounds[1]}
-                  step={1}
-                  unit="°"
-                  onChange={(rzDeg) => onUpdatePuppetJoint(targetChar.id, partDef.id, { rzDeg })}
-                />
+
+                {/* X Axis */}
+                <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-500 text-[10px] font-black border border-rose-500/40">
+                        X
+                      </span>
+                      <span>Tilt / Pitch</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-extrabold text-[#D99B26] dark:text-[#F3C454]">
+                        {jointPose.rxDeg}°
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePuppetJoint(targetChar.id, partDef.id, { rxDeg: 0 })
+                        }
+                        className="px-1.5 py-0.5 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43] hover:text-[#F3C454]"
+                        title="Reset X to 0°"
+                      >
+                        0°
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={rxBounds[0]}
+                    max={rxBounds[1]}
+                    step={1}
+                    value={jointPose.rxDeg}
+                    onChange={(e) =>
+                      onUpdatePuppetJoint(targetChar.id, partDef.id, {
+                        rxDeg: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
+                  />
+                </div>
+
+                {/* Y Axis */}
+                <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-500 text-[10px] font-black border border-emerald-500/40">
+                        Y
+                      </span>
+                      <span>Twist / Yaw</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-extrabold text-[#D99B26] dark:text-[#F3C454]">
+                        {jointPose.ryDeg}°
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePuppetJoint(targetChar.id, partDef.id, { ryDeg: 0 })
+                        }
+                        className="px-1.5 py-0.5 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43] hover:text-[#F3C454]"
+                        title="Reset Y to 0°"
+                      >
+                        0°
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={ryBounds[0]}
+                    max={ryBounds[1]}
+                    step={1}
+                    value={jointPose.ryDeg}
+                    onChange={(e) =>
+                      onUpdatePuppetJoint(targetChar.id, partDef.id, {
+                        ryDeg: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
+                  />
+                </div>
+
+                {/* Z Axis */}
+                <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-500 text-[10px] font-black border border-sky-500/40">
+                        Z
+                      </span>
+                      <span>Roll / Lean</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-extrabold text-[#D99B26] dark:text-[#F3C454]">
+                        {jointPose.rzDeg}°
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePuppetJoint(targetChar.id, partDef.id, { rzDeg: 0 })
+                        }
+                        className="px-1.5 py-0.5 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43] hover:text-[#F3C454]"
+                        title="Reset Z to 0°"
+                      >
+                        0°
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={rzBounds[0]}
+                    max={rzBounds[1]}
+                    step={1}
+                    value={jointPose.rzDeg}
+                    onChange={(e) =>
+                      onUpdatePuppetJoint(targetChar.id, partDef.id, {
+                        rzDeg: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
+                  />
+                </div>
               </div>
 
+              {/* Axis-by-Axis Position Offset Controls */}
               <div className="space-y-2 pt-1 border-t border-[#365B43]/60">
-                <div className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
-                  Position / Offset
+                <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
+                  <span>Position Offset</span>
+                  <span className="font-mono text-[10px]">Meters</span>
                 </div>
-                <SliderNumericPair
-                  label="Offset X"
-                  value={jointPose.offsetX}
-                  min={-0.35}
-                  max={0.35}
-                  step={0.01}
-                  unit="m"
-                  onChange={(offsetX) =>
-                    onUpdatePuppetJoint(targetChar.id, partDef.id, { offsetX })
-                  }
-                />
-                <SliderNumericPair
-                  label="Offset Y"
-                  value={jointPose.offsetY}
-                  min={-0.35}
-                  max={0.35}
-                  step={0.01}
-                  unit="m"
-                  onChange={(offsetY) =>
-                    onUpdatePuppetJoint(targetChar.id, partDef.id, { offsetY })
-                  }
-                />
-                <SliderNumericPair
-                  label="Offset Z"
-                  value={jointPose.offsetZ}
-                  min={-0.35}
-                  max={0.35}
-                  step={0.01}
-                  unit="m"
-                  onChange={(offsetZ) =>
-                    onUpdatePuppetJoint(targetChar.id, partDef.id, { offsetZ })
-                  }
-                />
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div className="bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-1.5 rounded-lg border border-[#365B43]/70 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-bold">
+                      <span className="text-rose-500 font-black">X</span>
+                      <span className="font-mono text-[10px]">
+                        {jointPose.offsetX.toFixed(2)}m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.35}
+                      max={0.35}
+                      step={0.01}
+                      value={jointPose.offsetX}
+                      onChange={(e) =>
+                        onUpdatePuppetJoint(targetChar.id, partDef.id, {
+                          offsetX: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
+                    />
+                  </div>
+
+                  <div className="bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-1.5 rounded-lg border border-[#365B43]/70 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-bold">
+                      <span className="text-emerald-500 font-black">Y</span>
+                      <span className="font-mono text-[10px]">
+                        {jointPose.offsetY.toFixed(2)}m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.35}
+                      max={0.35}
+                      step={0.01}
+                      value={jointPose.offsetY}
+                      onChange={(e) =>
+                        onUpdatePuppetJoint(targetChar.id, partDef.id, {
+                          offsetY: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
+                    />
+                  </div>
+
+                  <div className="bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-1.5 rounded-lg border border-[#365B43]/70 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-bold">
+                      <span className="text-sky-500 font-black">Z</span>
+                      <span className="font-mono text-[10px]">
+                        {jointPose.offsetZ.toFixed(2)}m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.35}
+                      max={0.35}
+                      step={0.01}
+                      value={jointPose.offsetZ}
+                      onChange={(e) =>
+                        onUpdatePuppetJoint(targetChar.id, partDef.id, {
+                          offsetZ: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
+                    />
+                  </div>
+                </div>
               </div>
+
+              {/* Hand & Finger Controls (Triggered when Left Hand or Right Hand is selected) */}
+              {(partDef.id === 'leftHand' || partDef.id === 'rightHand') && (() => {
+                const side = partDef.id === 'leftHand' ? 'left' : 'right';
+                const handPose: StoryHandPose =
+                  (side === 'left' ? targetChar.handPoses?.left : targetChar.handPoses?.right) ??
+                  DEFAULT_HAND_POSE;
+
+                return (
+                  <div className="pt-2 border-t border-[#365B43]/60 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-slate-800 dark:text-[#FFF5C8] inline-flex items-center gap-1.5">
+                        <Hand size={12} className="text-[#D99B26] dark:text-[#F3C454]" />
+                        <span>{side === 'left' ? 'Left' : 'Right'} Hand &amp; Fingers</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-[#D99B26] dark:text-[#F3C454]">
+                        {Math.round(handPose.fingerBend * 100)}% Curl
+                      </span>
+                    </div>
+
+                    {/* Presets */}
+                    <div className="grid grid-cols-3 gap-1">
+                      {STORY_HAND_GESTURE_PRESETS.map((gp) => {
+                        const active = handPose.preset === gp.id;
+                        return (
+                          <button
+                            key={gp.id}
+                            type="button"
+                            onClick={() => {
+                              if (onUpdateHandPose) {
+                                onUpdateHandPose(targetChar.id, side, { ...gp.pose });
+                              }
+                            }}
+                            className={`py-1 px-1 rounded-lg text-[10px] font-black truncate border transition-colors ${
+                              active
+                                ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+                                : 'bg-[#E6F0E4] dark:bg-[#15251B] text-slate-700 dark:text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+                            }`}
+                          >
+                            {gp.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Global Curl */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-bold">
+                        <span>Global Curl</span>
+                        <span className="font-mono text-xs text-[#D99B26] dark:text-[#F3C454]">
+                          {Math.round(handPose.fingerBend * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={handPose.fingerBend}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (onUpdateHandPose) {
+                            onUpdateHandPose(targetChar.id, side, {
+                              fingerBend: v,
+                              thumbBend: v,
+                              indexBend: v,
+                              middleBend: v,
+                              ringBend: v,
+                              pinkyBend: v,
+                              preset: undefined,
+                            });
+                          }
+                        }}
+                        className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
+                      />
+                    </div>
+
+                    {/* Individual Fingers */}
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      {/* Thumb */}
+                      <div className="p-1.5 rounded-lg bg-[#E6F0E4]/70 dark:bg-[#15251B]/80 border border-[#365B43]/70 space-y-0.5">
+                        <div className="flex items-center justify-between text-[10px] font-bold">
+                          <span>Thumb</span>
+                          <span className="font-mono text-[10px] text-[#D99B26] dark:text-[#F3C454]">
+                            {Math.round(handPose.thumbBend * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={handPose.thumbBend}
+                          onChange={(e) => {
+                            if (onUpdateHandPose) {
+                              onUpdateHandPose(targetChar.id, side, {
+                                thumbBend: Number(e.target.value),
+                                preset: undefined,
+                              });
+                            }
+                          }}
+                          className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
+                        />
+                      </div>
+
+                      {/* Index */}
+                      <div className="p-1.5 rounded-lg bg-[#E6F0E4]/70 dark:bg-[#15251B]/80 border border-[#365B43]/70 space-y-0.5">
+                        <div className="flex items-center justify-between text-[10px] font-bold">
+                          <span>Index</span>
+                          <span className="font-mono text-[10px] text-[#D99B26] dark:text-[#F3C454]">
+                            {Math.round(handPose.indexBend * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={handPose.indexBend}
+                          onChange={(e) => {
+                            if (onUpdateHandPose) {
+                              onUpdateHandPose(targetChar.id, side, {
+                                indexBend: Number(e.target.value),
+                                preset: undefined,
+                              });
+                            }
+                          }}
+                          className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
+                        />
+                      </div>
+
+                      {/* Middle */}
+                      <div className="p-1.5 rounded-lg bg-[#E6F0E4]/70 dark:bg-[#15251B]/80 border border-[#365B43]/70 space-y-0.5">
+                        <div className="flex items-center justify-between text-[10px] font-bold">
+                          <span>Middle</span>
+                          <span className="font-mono text-[10px] text-[#D99B26] dark:text-[#F3C454]">
+                            {Math.round(handPose.middleBend * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={handPose.middleBend}
+                          onChange={(e) => {
+                            if (onUpdateHandPose) {
+                              onUpdateHandPose(targetChar.id, side, {
+                                middleBend: Number(e.target.value),
+                                preset: undefined,
+                              });
+                            }
+                          }}
+                          className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
+                        />
+                      </div>
+
+                      {/* Pinky */}
+                      <div className="p-1.5 rounded-lg bg-[#E6F0E4]/70 dark:bg-[#15251B]/80 border border-[#365B43]/70 space-y-0.5">
+                        <div className="flex items-center justify-between text-[10px] font-bold">
+                          <span>Pinky</span>
+                          <span className="font-mono text-[10px] text-[#D99B26] dark:text-[#F3C454]">
+                            {Math.round(handPose.pinkyBend * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={handPose.pinkyBend}
+                          onChange={(e) => {
+                            if (onUpdateHandPose) {
+                              onUpdateHandPose(targetChar.id, side, {
+                                pinkyBend: Number(e.target.value),
+                                preset: undefined,
+                              });
+                            }
+                          }}
+                          className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="space-y-1.5 pt-1 border-t border-[#365B43]/60">
                 <button
@@ -1116,6 +1937,34 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                   >
                     <RotateCcw size={11} />
                     <span>Reset Joint</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSceneItem(targetChar.id, {
+                        keepFeetPlanted: !(targetChar.keepFeetPlanted ?? true),
+                      })
+                    }
+                    className={`py-1.5 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                      targetChar.keepFeetPlanted !== false ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                    }`}
+                  >
+                    Feet Planted: {targetChar.keepFeetPlanted !== false ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSceneItem(targetChar.id, {
+                        autoBalance: !(targetChar.autoBalance ?? true),
+                      })
+                    }
+                    className={`py-1.5 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                      targetChar.autoBalance !== false ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                    }`}
+                  >
+                    Auto-Balance: {targetChar.autoBalance !== false ? 'On' : 'Off'}
                   </button>
                 </div>
               </div>
@@ -1323,6 +2172,361 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             </button>
           </div>
         )}
+
+        {/* 8. TIMELINE MOTION CLIP */}
+        {resolvedContext?.kind === 'motionClip' && (() => {
+          const item = sceneState.items.find((i) => i.id === resolvedContext.itemId);
+          const step = item?.motionChain?.find((s) => s.id === resolvedContext.stepId);
+          if (!item || !step) return null;
+          const dur = Math.max(1, sceneState.duration);
+          const startNorm = step.startTime ?? 0;
+          const spanNorm = step.durationNorm ?? 0.25;
+          return (
+            <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                {step.label}
+              </div>
+              <SliderNumericPair
+                label="Speed (Time-Stretch)"
+                value={step.speed}
+                min={0.25}
+                max={2.5}
+                step={0.05}
+                unit="x"
+                onChange={(speed) => onUpdateMotionStep(item.id, step.id, { speed })}
+              />
+              <SliderNumericPair
+                label="Clip Start"
+                value={startNorm * dur}
+                min={0}
+                max={dur * (1 - spanNorm)}
+                step={0.05}
+                unit="s"
+                onChange={(sec) =>
+                  onUpdateMotionStep(item.id, step.id, {
+                    startTime: clampNum(sec / dur, 0, 1 - spanNorm),
+                  })
+                }
+              />
+              <SliderNumericPair
+                label="Clip Duration"
+                value={spanNorm * dur}
+                min={0.2}
+                max={dur * (1 - startNorm)}
+                step={0.05}
+                unit="s"
+                onChange={(sec) =>
+                  onUpdateMotionStep(item.id, step.id, {
+                    durationNorm: clampNum(sec / dur, 0.04, 1 - startNorm),
+                  })
+                }
+              />
+              <SliderNumericPair
+                label="Blend In"
+                value={step.blendIn}
+                min={0}
+                max={1}
+                step={0.05}
+                unit="s"
+                onChange={(blendIn) => onUpdateMotionStep(item.id, step.id, { blendIn })}
+              />
+              <SliderNumericPair
+                label="Blend Out"
+                value={step.blendOut}
+                min={0}
+                max={1}
+                step={0.05}
+                unit="s"
+                onChange={(blendOut) => onUpdateMotionStep(item.id, step.id, { blendOut })}
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdateMotionStep(item.id, step.id, { mirror: !step.mirror })}
+                  className={`py-1.5 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                    step.mirror ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                  }`}
+                >
+                  <FlipHorizontal2 size={11} />
+                  <span>Mirror L/R</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateMotionStep(item.id, step.id, { loop: !step.loop })}
+                  className={`py-1.5 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                    step.loop ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                  }`}
+                >
+                  <Repeat size={11} />
+                  <span>Loop: {step.loop ? 'On' : 'Off'}</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateMotionStep(item.id, step.id, { holdPose: !step.holdPose })
+                }
+                className={`w-full py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                  step.holdPose ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                }`}
+              >
+                <Pin size={11} />
+                <span>Hold Pose Across Span: {step.holdPose ? 'On' : 'Off'}</span>
+              </button>
+              <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#365B43]/60">
+                <button
+                  type="button"
+                  onClick={() => onSplitMotionStep(item.id, step.id, playhead)}
+                  className={`py-1.5 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                >
+                  <Scissors size={11} />
+                  <span>Split</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDuplicateMotionStep(item.id, step.id)}
+                  className={`py-1.5 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                >
+                  <Copy size={11} />
+                  <span>Copy</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteMotionStep(item.id, step.id)}
+                  className={`py-1.5 rounded-lg text-[10px] font-extrabold text-[#FDA4AF] inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                >
+                  <Trash2 size={11} />
+                  <span>Delete</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 9. TIMELINE KEYFRAME */}
+        {resolvedContext?.kind === 'keyframe' && (() => {
+          const item = sceneState.items.find((i) => i.id === resolvedContext.itemId);
+          const kf = item?.keyframes.find((k) => k.id === resolvedContext.keyframeId);
+          if (!item || !kf) return null;
+          const dur = Math.max(1, sceneState.duration);
+          const fps = sceneState.fps ?? 30;
+          return (
+            <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                  <KeyRound size={13} className="text-[#F3C454]" />
+                  <span>{formatFrameTimecode(kf.time, dur, fps)}</span>
+                </div>
+                <span className="text-[10px] font-bold uppercase text-slate-600 dark:text-[#9CB0A3]">
+                  {kf.kind ?? 'transform'}
+                </span>
+              </div>
+              <SliderNumericPair
+                label="Time Position"
+                value={kf.time * dur}
+                min={0}
+                max={dur}
+                step={0.02}
+                unit="s"
+                onChange={(sec) =>
+                  onUpdateKeyframe(item.id, kf.id, {
+                    time: clampNum(sec / dur, 0, 1),
+                  })
+                }
+              />
+              <button
+                type="button"
+                onClick={() => onUpdateKeyframe(item.id, kf.id, { holdPose: !kf.holdPose })}
+                className={`w-full py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                  kf.holdPose ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                }`}
+              >
+                <Pin size={11} />
+                <span>Hold Pose Until Next Key: {kf.holdPose ? 'On' : 'Off'}</span>
+              </button>
+              <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#365B43]/60">
+                <button
+                  type="button"
+                  onClick={() => onJumpToTime(kf.time)}
+                  className={`py-1.5 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+                >
+                  Jump
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDuplicateKeyframe(item.id, kf.id)}
+                  className={`py-1.5 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                >
+                  <Copy size={11} />
+                  <span>Copy</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteKeyframe(item.id, kf.id)}
+                  className={`py-1.5 rounded-lg text-[10px] font-extrabold text-[#FDA4AF] inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                >
+                  <Trash2 size={11} />
+                  <span>Delete</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 10. CAMERA & LOOK CUE */}
+        {resolvedContext?.kind === 'cameraLookCue' && (() => {
+          const cue = (sceneState.cameraLookCues ?? []).find(
+            (c) => c.id === resolvedContext.cueId
+          );
+          if (!cue) return null;
+          const dur = Math.max(1, sceneState.duration);
+          return (
+            <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+              <div className="flex items-center gap-1.5">
+                {cue.kind === 'camera' ? (
+                  <Camera size={13} className="text-[#38BDF8]" />
+                ) : (
+                  <Sun size={13} className="text-[#F3C454]" />
+                )}
+                <input
+                  type="text"
+                  value={cue.label}
+                  onChange={(e) => onUpdateCameraLookCue(cue.id, { label: e.target.value })}
+                  className="min-w-0 flex-1 bg-transparent text-xs font-extrabold border-b border-[#365B43]/60 focus:border-[#F3C454] focus:outline-none"
+                />
+              </div>
+              <SliderNumericPair
+                label="Cue Time"
+                value={cue.time * dur}
+                min={0}
+                max={dur}
+                step={0.05}
+                unit="s"
+                onChange={(sec) =>
+                  onUpdateCameraLookCue(cue.id, { time: clampNum(sec / dur, 0, 1) })
+                }
+              />
+              {cue.kind === 'camera' ? (
+                <label className="block space-y-1 text-[10px] font-bold">
+                  <span className="text-slate-600 dark:text-[#9CB0A3]">Cut to Camera</span>
+                  <select
+                    value={cue.cameraId ?? 'studio'}
+                    onChange={(e) => {
+                      const camId = e.target.value;
+                      const camName =
+                        camId === 'studio'
+                          ? 'Studio Orbit'
+                          : sceneState.cameras.find((c) => c.id === camId)?.name ?? 'Camera';
+                      onUpdateCameraLookCue(cue.id, { cameraId: camId, label: camName });
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold"
+                  >
+                    <option value="studio">Studio Orbit</option>
+                    {sceneState.cameras.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <label className="block space-y-1 text-[10px] font-bold">
+                  <span className="text-slate-600 dark:text-[#9CB0A3]">Switch Look Preset</span>
+                  <select
+                    value={cue.lookPresetId ?? sceneState.look.presetId}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      const lp = STORY_LOOK_PRESETS.find((p) => p.id === pid);
+                      onUpdateCameraLookCue(cue.id, {
+                        lookPresetId: pid,
+                        label: lp?.label ?? pid,
+                      });
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold"
+                  >
+                    {STORY_LOOK_PRESETS.map((lp) => (
+                      <option key={lp.id} value={lp.id}>
+                        {lp.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <button
+                type="button"
+                onClick={() => onDeleteCameraLookCue(cue.id)}
+                className={`w-full py-1.5 rounded-lg text-[11px] font-extrabold text-[#FDA4AF] inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+              >
+                <Trash2 size={11} />
+                <span>Delete Cue Marker</span>
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* 11. STORY BEAT MARKER */}
+        {resolvedContext?.kind === 'beat' && (() => {
+          const beat = (sceneState.beats ?? []).find((b) => b.id === resolvedContext.beatId);
+          if (!beat) return null;
+          const dur = Math.max(1, sceneState.duration);
+          return (
+            <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+              <div className="flex items-center gap-1.5">
+                <Flag size={13} className="text-[#2BB673]" />
+                <input
+                  type="text"
+                  value={beat.name}
+                  onChange={(e) => onUpdateBeat(beat.id, { name: e.target.value })}
+                  className="min-w-0 flex-1 bg-transparent text-xs font-extrabold border-b border-[#365B43]/60 focus:border-[#F3C454] focus:outline-none"
+                />
+              </div>
+              <SliderNumericPair
+                label="Beat Time"
+                value={beat.time * dur}
+                min={0}
+                max={dur}
+                step={0.05}
+                unit="s"
+                onChange={(sec) => onUpdateBeat(beat.id, { time: clampNum(sec / dur, 0, 1) })}
+              />
+              <label className="block space-y-1 text-[10px] font-bold">
+                <span className="text-slate-600 dark:text-[#9CB0A3]">Assigned Camera</span>
+                <select
+                  value={beat.cameraId ?? ''}
+                  onChange={(e) =>
+                    onUpdateBeat(beat.id, { cameraId: e.target.value || null })
+                  }
+                  className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold"
+                >
+                  <option value="">Keep Current Camera</option>
+                  <option value="studio">Studio Orbit</option>
+                  {sceneState.cameras.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onJumpToBeat(beat)}
+                  className={`py-1.5 rounded-lg text-[11px] font-extrabold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+                >
+                  Jump to Beat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteBeat(beat.id)}
+                  className={`py-1.5 rounded-lg text-[11px] font-extrabold text-[#FDA4AF] inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                >
+                  <Trash2 size={11} />
+                  <span>Delete</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </aside>
   );

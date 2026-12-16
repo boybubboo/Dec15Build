@@ -7,10 +7,16 @@ import type {
   MotionActorTarget,
   RigBoneRole,
   StoryAttachJoint,
+  StoryFps,
+  StoryHandGesturePresetId,
+  StoryHandPose,
   StoryLookSettings,
+  StoryMotionChainStep,
+  StoryPropPhysicsSettings,
   StoryPuppetJointPose,
   StoryPuppetPartId,
   StorySceneItem,
+  StorySceneKeyframe,
 } from '../../types/maker';
 
 export type StoryAssetPreviewTarget =
@@ -61,6 +67,10 @@ export type StoryModifyContext =
   | { kind: 'motionPreset'; preset: StoryMotionPresetDef }
   | { kind: 'viseme'; visemeId: string; expressionId?: string }
   | { kind: 'puppetPart'; itemId: string; part: StoryPuppetPartId }
+  | { kind: 'motionClip'; itemId: string; stepId: string }
+  | { kind: 'keyframe'; itemId: string; keyframeId: string }
+  | { kind: 'cameraLookCue'; cueId: string }
+  | { kind: 'beat'; beatId: string }
   | null;
 
 export interface StoryMotionPresetDef {
@@ -143,65 +153,268 @@ export interface StoryPuppetPartDef {
 export const STORY_PUPPET_PARTS: StoryPuppetPartDef[] = [
   {
     id: 'head',
-    label: 'Head & Neck',
+    label: 'Head & Skull',
     shortLabel: 'Head',
     role: 'head',
-    limitsDeg: { rx: [-45, 45], ry: [-70, 70], rz: [-35, 35] },
+    limitsDeg: { rx: [-50, 50], ry: [-80, 80], rz: [-40, 40] },
+  },
+  {
+    id: 'neck',
+    label: 'Neck Joint',
+    shortLabel: 'Neck',
+    role: 'neck',
+    limitsDeg: { rx: [-35, 35], ry: [-55, 55], rz: [-25, 25] },
+  },
+  {
+    id: 'chest',
+    label: 'Chest / Upper Torso',
+    shortLabel: 'Chest',
+    role: 'chest',
+    limitsDeg: { rx: [-30, 35], ry: [-45, 45], rz: [-30, 30] },
   },
   {
     id: 'torso',
     label: 'Torso / Spine',
-    shortLabel: 'Torso',
+    shortLabel: 'Spine',
     role: 'spine',
-    limitsDeg: { rx: [-40, 50], ry: [-55, 55], rz: [-35, 35] },
+    limitsDeg: { rx: [-45, 50], ry: [-55, 55], rz: [-35, 35] },
+  },
+  {
+    id: 'hips',
+    label: 'Hips / Pelvis',
+    shortLabel: 'Hips',
+    role: 'hips',
+    limitsDeg: { rx: [-35, 35], ry: [-45, 45], rz: [-25, 25] },
+  },
+  {
+    id: 'leftShoulder',
+    label: 'Left Shoulder',
+    shortLabel: 'L Clav',
+    role: 'leftShoulder',
+    oppositeId: 'rightShoulder',
+    limitsDeg: { rx: [-45, 45], ry: [-45, 45], rz: [-45, 45] },
+  },
+  {
+    id: 'rightShoulder',
+    label: 'Right Shoulder',
+    shortLabel: 'R Clav',
+    role: 'rightShoulder',
+    oppositeId: 'leftShoulder',
+    limitsDeg: { rx: [-45, 45], ry: [-45, 45], rz: [-45, 45] },
   },
   {
     id: 'leftArm',
-    label: 'Left Arm',
+    label: 'Left Upper Arm',
     shortLabel: 'L Arm',
     role: 'leftUpperArm',
     oppositeId: 'rightArm',
-    limitsDeg: { rx: [-130, 130], ry: [-90, 90], rz: [-110, 110] },
+    limitsDeg: { rx: [-140, 140], ry: [-100, 100], rz: [-120, 120] },
   },
   {
     id: 'rightArm',
-    label: 'Right Arm',
+    label: 'Right Upper Arm',
     shortLabel: 'R Arm',
     role: 'rightUpperArm',
     oppositeId: 'leftArm',
-    limitsDeg: { rx: [-130, 130], ry: [-90, 90], rz: [-110, 110] },
+    limitsDeg: { rx: [-140, 140], ry: [-100, 100], rz: [-120, 120] },
+  },
+  {
+    id: 'leftLowerArm',
+    label: 'Left Forearm / Elbow',
+    shortLabel: 'L Forearm',
+    role: 'leftLowerArm',
+    oppositeId: 'rightLowerArm',
+    limitsDeg: { rx: [-15, 145], ry: [-90, 90], rz: [-35, 35] },
+  },
+  {
+    id: 'rightLowerArm',
+    label: 'Right Forearm / Elbow',
+    shortLabel: 'R Forearm',
+    role: 'rightLowerArm',
+    oppositeId: 'leftLowerArm',
+    limitsDeg: { rx: [-15, 145], ry: [-90, 90], rz: [-35, 35] },
   },
   {
     id: 'leftHand',
-    label: 'Left Hand / Wrist',
+    label: 'Left Hand & Wrist',
     shortLabel: 'L Hand',
     role: 'leftHand',
     oppositeId: 'rightHand',
-    limitsDeg: { rx: [-75, 75], ry: [-60, 60], rz: [-65, 65] },
+    limitsDeg: { rx: [-85, 85], ry: [-75, 75], rz: [-70, 70] },
   },
   {
     id: 'rightHand',
-    label: 'Right Hand / Wrist',
+    label: 'Right Hand & Wrist',
     shortLabel: 'R Hand',
     role: 'rightHand',
     oppositeId: 'leftHand',
-    limitsDeg: { rx: [-75, 75], ry: [-60, 60], rz: [-65, 65] },
+    limitsDeg: { rx: [-85, 85], ry: [-75, 75], rz: [-70, 70] },
   },
   {
     id: 'leftLeg',
-    label: 'Left Leg / Foot',
-    shortLabel: 'L Leg',
+    label: 'Left Upper Leg (Thigh)',
+    shortLabel: 'L Thigh',
     role: 'leftUpperLeg',
     oppositeId: 'rightLeg',
-    limitsDeg: { rx: [-105, 85], ry: [-45, 45], rz: [-50, 50] },
+    limitsDeg: { rx: [-120, 90], ry: [-50, 50], rz: [-60, 60] },
   },
   {
     id: 'rightLeg',
-    label: 'Right Leg / Foot',
-    shortLabel: 'R Leg',
+    label: 'Right Upper Leg (Thigh)',
+    shortLabel: 'R Thigh',
     role: 'rightUpperLeg',
     oppositeId: 'leftLeg',
-    limitsDeg: { rx: [-105, 85], ry: [-45, 45], rz: [-50, 50] },
+    limitsDeg: { rx: [-120, 90], ry: [-50, 50], rz: [-60, 60] },
+  },
+  {
+    id: 'leftLowerLeg',
+    label: 'Left Lower Leg (Knee)',
+    shortLabel: 'L Shin',
+    role: 'leftLowerLeg',
+    oppositeId: 'rightLowerLeg',
+    limitsDeg: { rx: [-145, 10], ry: [-30, 30], rz: [-25, 25] },
+  },
+  {
+    id: 'rightLowerLeg',
+    label: 'Right Lower Leg (Knee)',
+    shortLabel: 'R Shin',
+    role: 'rightLowerLeg',
+    oppositeId: 'leftLowerLeg',
+    limitsDeg: { rx: [-145, 10], ry: [-30, 30], rz: [-25, 25] },
+  },
+  {
+    id: 'leftFoot',
+    label: 'Left Foot & Ankle',
+    shortLabel: 'L Foot',
+    role: 'leftFoot',
+    oppositeId: 'rightFoot',
+    limitsDeg: { rx: [-55, 55], ry: [-40, 40], rz: [-45, 45] },
+  },
+  {
+    id: 'rightFoot',
+    label: 'Right Foot & Ankle',
+    shortLabel: 'R Foot',
+    role: 'rightFoot',
+    oppositeId: 'leftFoot',
+    limitsDeg: { rx: [-55, 55], ry: [-40, 40], rz: [-45, 45] },
+  },
+];
+
+export const DEFAULT_HAND_POSE: StoryHandPose = {
+  preset: 'relaxed',
+  fingerBend: 0.2,
+  thumbBend: 0.22,
+  indexBend: 0.2,
+  middleBend: 0.2,
+  ringBend: 0.2,
+  pinkyBend: 0.2,
+  splay: 0,
+};
+
+export interface StoryHandGesturePresetDef {
+  id: StoryHandGesturePresetId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  pose: StoryHandPose;
+}
+
+export const STORY_HAND_GESTURE_PRESETS: StoryHandGesturePresetDef[] = [
+  {
+    id: 'open',
+    label: 'Open Palm',
+    shortLabel: 'Open',
+    description: 'Flat open palm & extended fingers',
+    pose: {
+      preset: 'open',
+      fingerBend: 0,
+      thumbBend: 0,
+      indexBend: 0,
+      middleBend: 0,
+      ringBend: 0,
+      pinkyBend: 0,
+      splay: 0.15,
+    },
+  },
+  {
+    id: 'relaxed',
+    label: 'Relaxed',
+    shortLabel: 'Relaxed',
+    description: 'Natural gentle curvature for idle & walking',
+    pose: {
+      preset: 'relaxed',
+      fingerBend: 0.2,
+      thumbBend: 0.22,
+      indexBend: 0.2,
+      middleBend: 0.2,
+      ringBend: 0.2,
+      pinkyBend: 0.2,
+      splay: 0,
+    },
+  },
+  {
+    id: 'grip',
+    label: 'Grip Prop',
+    shortLabel: 'Grip',
+    description: 'Formed grip around weapon or tool handle',
+    pose: {
+      preset: 'grip',
+      fingerBend: 0.78,
+      thumbBend: 0.78,
+      indexBend: 0.78,
+      middleBend: 0.78,
+      ringBend: 0.78,
+      pinkyBend: 0.78,
+      splay: -0.05,
+    },
+  },
+  {
+    id: 'fist',
+    label: 'Fist',
+    shortLabel: 'Fist',
+    description: 'Tight clenched fist with thumb locked across fingers',
+    pose: {
+      preset: 'fist',
+      fingerBend: 1.0,
+      thumbBend: 1.0,
+      indexBend: 1.0,
+      middleBend: 1.0,
+      ringBend: 1.0,
+      pinkyBend: 1.0,
+      splay: -0.1,
+    },
+  },
+  {
+    id: 'thumbsUp',
+    label: 'Thumbs Up',
+    shortLabel: 'Thumbs Up',
+    description: 'Curled fingers with thumb extended up',
+    pose: {
+      preset: 'thumbsUp',
+      fingerBend: 1.0,
+      thumbBend: 0,
+      indexBend: 1.0,
+      middleBend: 1.0,
+      ringBend: 1.0,
+      pinkyBend: 1.0,
+      splay: 0,
+    },
+  },
+  {
+    id: 'point',
+    label: 'Point',
+    shortLabel: 'Point',
+    description: 'Index extended forward, other fingers curled',
+    pose: {
+      preset: 'point',
+      fingerBend: 0.95,
+      thumbBend: 0.7,
+      indexBend: 0,
+      middleBend: 0.98,
+      ringBend: 0.98,
+      pinkyBend: 0.98,
+      splay: 0,
+    },
   },
 ];
 
@@ -409,6 +622,38 @@ export function lerpVec3(
   ];
 }
 
+export function formatFrameTimecode(
+  timeNorm: number,
+  durationSec: number,
+  fps: StoryFps
+): string {
+  const clamped = clampNum(timeNorm, 0, 1);
+  const totalFrames = Math.max(1, Math.round(durationSec * fps));
+  const frame = Math.min(totalFrames, Math.round(clamped * totalFrames));
+  const sec = clamped * durationSec;
+  return `F${String(frame).padStart(4, '0')} · ${sec.toFixed(2)}s`;
+}
+
+export function resolveMotionChainSpans(
+  chain: StoryMotionChainStep[]
+): { step: StoryMotionChainStep; startTime: number; durationNorm: number }[] {
+  if (chain.length === 0) return [];
+  const defaultLen = Math.max(0.1, Math.min(0.35, 1 / Math.max(2, chain.length)));
+  let cursor = 0;
+  return chain.map((step) => {
+    const startTime =
+      typeof step.startTime === 'number'
+        ? clampNum(step.startTime, 0, 0.96)
+        : clampNum(cursor, 0, 0.96);
+    const durationNorm =
+      typeof step.durationNorm === 'number'
+        ? clampNum(step.durationNorm, 0.04, 1 - startTime)
+        : clampNum(defaultLen, 0.04, 1 - startTime);
+    cursor = Math.min(0.96, startTime + durationNorm);
+    return { step, startTime, durationNorm };
+  });
+}
+
 export function evaluateItemTransformAtTime(
   item: StorySceneItem,
   timeNorm: number
@@ -445,6 +690,13 @@ export function evaluateItemTransformAtTime(
     const k0 = sorted[i];
     const k1 = sorted[i + 1];
     if (timeNorm >= k0.time && timeNorm <= k1.time) {
+      if (k0.holdPose) {
+        return {
+          position: k0.position,
+          rotationDeg: k0.rotationDeg,
+          scale: k0.scale,
+        };
+      }
       const span = Math.max(1e-4, k1.time - k0.time);
       const u = (timeNorm - k0.time) / span;
       return {
@@ -459,6 +711,193 @@ export function evaluateItemTransformAtTime(
     rotationDeg: item.rotationDeg,
     scale: item.scale,
   };
+}
+
+export function evaluateCharacterMotionAndFaceAtTime(
+  item: StorySceneItem,
+  timeNorm: number
+): {
+  slot: StorySceneItem['animSlot'];
+  speed: number;
+  mirror: boolean;
+  holdPose: boolean;
+  activeStep: StoryMotionChainStep | null;
+  expressionId: string;
+  visemeId: string;
+  puppetPose?: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>>;
+  handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
+} {
+  const spans = resolveMotionChainSpans(item.motionChain ?? []);
+  const activeSpan = spans.find(
+    (s) => timeNorm >= s.startTime && timeNorm <= s.startTime + s.durationNorm
+  );
+
+  // Check face / pose keyframes up to current playhead
+  const sortedKfs = [...(item.keyframes ?? [])].sort((a, b) => a.time - b.time);
+  let expressionId = item.expressionId ?? 'neutral';
+  let visemeId = item.visemeId ?? 'rest';
+  let puppetPose = item.puppetPose;
+  let handPoses = item.handPoses;
+
+  const faceKfs = sortedKfs.filter((k) => k.kind === 'face' || k.expressionId || k.visemeId);
+  for (const fk of faceKfs) {
+    if (fk.time <= timeNorm + 1e-4) {
+      if (fk.expressionId) expressionId = fk.expressionId;
+      if (fk.visemeId) visemeId = fk.visemeId;
+    }
+  }
+
+  const handKfs = sortedKfs.filter((k) => k.handPoses);
+  for (const hk of handKfs) {
+    if (hk.time <= timeNorm + 1e-4) {
+      if (hk.handPoses) handPoses = hk.handPoses;
+    }
+  }
+
+  const poseKfs = sortedKfs.filter((k) => k.puppetPose);
+  if (poseKfs.length === 1) {
+    puppetPose = poseKfs[0].puppetPose;
+  } else if (poseKfs.length > 1) {
+    // Interpolate nearest pose keyframes if item has timeline pose keys
+    let k0 = poseKfs[0];
+    let k1 = poseKfs[poseKfs.length - 1];
+    if (timeNorm <= k0.time) {
+      puppetPose = k0.puppetPose;
+    } else if (timeNorm >= k1.time) {
+      puppetPose = k1.puppetPose;
+    } else {
+      for (let i = 0; i < poseKfs.length - 1; i++) {
+        if (timeNorm >= poseKfs[i].time && timeNorm <= poseKfs[i + 1].time) {
+          k0 = poseKfs[i];
+          k1 = poseKfs[i + 1];
+          break;
+        }
+      }
+      if (k0.holdPose) {
+        puppetPose = k0.puppetPose;
+      } else {
+        const span = Math.max(1e-4, k1.time - k0.time);
+        const u = (timeNorm - k0.time) / span;
+        const blended: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>> = {};
+        for (const p of STORY_PUPPET_PARTS) {
+          const a = k0.puppetPose?.[p.id];
+          const b = k1.puppetPose?.[p.id];
+          if (!a && !b) continue;
+          const pa = a ?? EMPTY_PUPPET_JOINT_POSE;
+          const pb = b ?? EMPTY_PUPPET_JOINT_POSE;
+          blended[p.id] = {
+            rxDeg: pa.rxDeg + (pb.rxDeg - pa.rxDeg) * u,
+            ryDeg: pa.ryDeg + (pb.ryDeg - pa.ryDeg) * u,
+            rzDeg: pa.rzDeg + (pb.rzDeg - pa.rzDeg) * u,
+            offsetX: pa.offsetX + (pb.offsetX - pa.offsetX) * u,
+            offsetY: pa.offsetY + (pb.offsetY - pa.offsetY) * u,
+            offsetZ: pa.offsetZ + (pb.offsetZ - pa.offsetZ) * u,
+          };
+        }
+        puppetPose = blended;
+      }
+    }
+  }
+
+  return {
+    slot: activeSpan ? activeSpan.step.slot : item.animSlot,
+    speed: activeSpan ? activeSpan.step.speed : item.animSpeed,
+    mirror: activeSpan ? activeSpan.step.mirror : Boolean(item.animMirror),
+    holdPose: Boolean(activeSpan?.step.holdPose),
+    activeStep: activeSpan?.step ?? null,
+    expressionId,
+    visemeId,
+    puppetPose,
+    handPoses,
+  };
+}
+
+export function bakePropPhysicsKeyframes(
+  item: StorySceneItem,
+  physics: StoryPropPhysicsSettings,
+  startNorm: number,
+  durationSec: number,
+  makeId: () => string
+): StorySceneKeyframe[] {
+  const safeStart = clampNum(startNorm, 0, 0.85);
+  const simDur = Math.min(2.6, Math.max(0.8, durationSec * (1 - safeStart)));
+  const steps = 16;
+  const dt = simDur / steps;
+  const gravity = -9.81 * clampNum(physics.gravityScale, 0.1, 3);
+  const bounce = clampNum(physics.bounciness, 0, 0.92);
+  const friction = clampNum(physics.friction, 0, 1);
+
+  let x = item.position[0];
+  let y = Math.max(0.6, item.position[1] > 0.15 ? item.position[1] : 1.6);
+  let z = item.position[2];
+  let vx = 0.25;
+  let vy = 0;
+  let vz = 0.12;
+
+  const out: StorySceneKeyframe[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const tNorm = clampNum(safeStart + (i * dt) / Math.max(0.5, durationSec), 0, 1);
+    out.push({
+      id: makeId(),
+      time: Number(tNorm.toFixed(3)),
+      kind: 'transform',
+      position: [Number(x.toFixed(2)), Number(y.toFixed(2)), Number(z.toFixed(2))],
+      rotationDeg: [
+        Number((item.rotationDeg[0] + i * 12 * (1 - friction * 0.5)).toFixed(1)),
+        item.rotationDeg[1],
+        Number((item.rotationDeg[2] + i * 8 * (1 - friction * 0.5)).toFixed(1)),
+      ],
+      scale: [...item.scale] as [number, number, number],
+    });
+    vy += gravity * dt;
+    x += vx * dt;
+    y += vy * dt;
+    z += vz * dt;
+    if (y <= 0) {
+      y = 0;
+      vy = Math.abs(vy) > 0.35 ? -vy * bounce : 0;
+      vx *= Math.max(0.15, 1 - friction * 0.65);
+      vz *= Math.max(0.15, 1 - friction * 0.65);
+    }
+  }
+  return out;
+}
+
+export function smoothKeyframesPath(
+  keyframes: StorySceneKeyframe[],
+  strength: number
+): StorySceneKeyframe[] {
+  const s = clampNum(strength, 0, 1);
+  if (keyframes.length < 3 || s <= 0.01) return keyframes;
+  const sorted = [...keyframes].sort((a, b) => a.time - b.time);
+  return sorted.map((kf, i) => {
+    if (i === 0 || i === sorted.length - 1) return kf;
+    const prev = sorted[i - 1];
+    const next = sorted[i + 1];
+    const avgPos: [number, number, number] = [
+      (prev.position[0] + kf.position[0] + next.position[0]) / 3,
+      (prev.position[1] + kf.position[1] + next.position[1]) / 3,
+      (prev.position[2] + kf.position[2] + next.position[2]) / 3,
+    ];
+    const avgRot: [number, number, number] = [
+      (prev.rotationDeg[0] + kf.rotationDeg[0] + next.rotationDeg[0]) / 3,
+      (prev.rotationDeg[1] + kf.rotationDeg[1] + next.rotationDeg[1]) / 3,
+      (prev.rotationDeg[2] + kf.rotationDeg[2] + next.rotationDeg[2]) / 3,
+    ];
+    return {
+      ...kf,
+      position: lerpVec3(kf.position, avgPos, s).map((n) => Number(n.toFixed(2))) as [
+        number,
+        number,
+        number,
+      ],
+      rotationDeg: lerpVec3(kf.rotationDeg, avgRot, s).map((n) => Number(n.toFixed(1))) as [
+        number,
+        number,
+        number,
+      ],
+    };
+  });
 }
 
 export function makeStoryPreviewLevelEntity(

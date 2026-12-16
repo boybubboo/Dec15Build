@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Flag,
   FlipHorizontal2,
   GripVertical,
   Image as ImageIcon,
@@ -36,15 +37,19 @@ import type { MakerStore } from '../../store/useMakerStore';
 import type {
   AudioClipMeta,
   StoryAttachJoint,
+  StoryBeatMarker,
+  StoryHandPose,
   StoryLeftTab,
   StoryLookSettings,
   StoryMotionChainStep,
+  StoryPuppetJointPose,
   StoryPuppetPartId,
   StoryRenderStyle,
   StorySceneItem,
   StorySceneState,
   StoryTransformTool,
 } from '../../types/maker';
+import { StoryMannequinPoser } from './StoryMannequinPoser';
 import { useAudioLibrary } from '../../utils/audio/useAudioLibrary';
 import { analyzeUploadedAudio, saveAudioRecord } from '../../utils/audio/audioVault';
 import { uid } from '../../utils/terrain';
@@ -58,6 +63,7 @@ import {
 } from '../world/DrawnWorldIcons';
 import {
   buildQuickSceneObjectDefaults,
+  formatFrameTimecode,
   STORY_ATTACH_JOINTS,
   STORY_BACKDROPS,
   STORY_EXPRESSION_PRESETS,
@@ -108,15 +114,33 @@ interface StoryLeftPanelProps {
   onChangeSpeechAudioClip: (clipId: string) => void;
   onPreviewSpeech: () => void;
   isSpeakingPreview: boolean;
-  onSelectPuppetPart: (part: StoryPuppetPartId) => void;
+  onSelectPuppetPart: (part: StoryPuppetPartId | null) => void;
   onTogglePuppetMode: () => void;
   onTogglePuppetSymmetry: () => void;
+  onToggleKeepFeetPlanted: () => void;
+  onToggleAutoBalance: () => void;
   onResetPuppetPose: () => void;
+  onUpdatePuppetJoint?: (
+    charId: string,
+    partId: StoryPuppetPartId,
+    pose: Partial<StoryPuppetJointPose>,
+    mirrorOpposite?: boolean
+  ) => void;
+  onResetPuppetJoint?: (charId: string, partId: StoryPuppetPartId) => void;
+  onUpdateHandPose?: (
+    charId: string,
+    side: 'left' | 'right',
+    pose: Partial<StoryHandPose>,
+    mirrorOpposite?: boolean
+  ) => void;
   onApplyLookPreset: (presetId: string) => void;
   onUpdateLook: (patch: Partial<StoryLookSettings>) => void;
   onApplyCameraFraming: (preset: StoryCameraFramingPreset) => void;
   onChangeActiveFov: (fov: number) => void;
   activeViewportFov: number;
+  onAddBeatAtPlayhead: () => void;
+  onJumpToBeat: (beat: StoryBeatMarker) => void;
+  onSelectBeat: (beatId: string) => void;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
@@ -251,12 +275,20 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onSelectPuppetPart,
   onTogglePuppetMode,
   onTogglePuppetSymmetry,
+  onToggleKeepFeetPlanted,
+  onToggleAutoBalance,
   onResetPuppetPose,
+  onUpdatePuppetJoint,
+  onResetPuppetJoint,
+  onUpdateHandPose,
   onApplyLookPreset,
   onUpdateLook,
   onApplyCameraFraming,
   onChangeActiveFov,
   activeViewportFov,
+  onAddBeatAtPlayhead,
+  onJumpToBeat,
+  onSelectBeat,
 }) => {
   const { currentProject, currentLevel, customAssets } = store;
   const { clips: audioClips } = useAudioLibrary();
@@ -919,6 +951,78 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
                 </div>
               </section>
             )}
+
+            {/* Story Beats / Shot Markers */}
+            {sceneFilter === 'all' && (
+              <section className="space-y-1.5 pt-1 border-t border-[#365B43]/60">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#2BB673]">
+                    Story Beats ({(sceneState.beats ?? []).length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onAddBeatAtPlayhead}
+                    className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+                  >
+                    + Add Beat
+                  </button>
+                </div>
+
+                {(sceneState.beats ?? []).length === 0 ? (
+                  <div className="p-2.5 rounded-xl bg-[#D1E2CE]/50 dark:bg-[#0F1C14]/60 border border-dashed border-[#365B43] text-xs text-slate-600 dark:text-[#9CB0A3]">
+                    Add Story Beats to mark key moments and jump between shots.
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {[...(sceneState.beats ?? [])]
+                      .sort((a, b) => a.time - b.time)
+                      .map((beat) => {
+                        const isSel =
+                          modifyContext?.kind === 'beat' && modifyContext.beatId === beat.id;
+                        const camLabel = beat.cameraId
+                          ? beat.cameraId === 'studio'
+                            ? 'Studio'
+                            : sceneState.cameras.find((c) => c.id === beat.cameraId)?.name ?? 'Cam'
+                          : null;
+                        return (
+                          <button
+                            key={beat.id}
+                            type="button"
+                            onClick={() => {
+                              onJumpToBeat(beat);
+                              onSelectBeat(beat.id);
+                            }}
+                            className={`w-full px-2.5 py-1.5 rounded-xl border-2 flex items-center justify-between gap-2 text-left transition-colors ${
+                              isSel
+                                ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                                : 'bg-[#D1E2CE]/70 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#2BB673]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Flag size={12} className="text-[#2BB673] shrink-0" />
+                              <span className="text-xs font-extrabold truncate">{beat.name}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {camLabel && (
+                                <span className="text-[10px] font-bold text-[#38BDF8]">
+                                  {camLabel}
+                                </span>
+                              )}
+                              <span className="text-[10px] font-mono tabular-nums text-slate-600 dark:text-[#9CB0A3]">
+                                {formatFrameTimecode(
+                                  beat.time,
+                                  sceneState.duration,
+                                  sceneState.fps ?? 30
+                                )}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </section>
+            )}
           </div>
         )}
 
@@ -1376,16 +1480,19 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
               )}
             </section>
 
-            {/* Section 3: Puppet Manipulation */}
+            {/* Section 3: Puppet Manipulation / Poser */}
             <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
               <button
                 type="button"
                 onClick={() => setOpenPuppet((v) => !v)}
                 className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
               >
-                <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-                  Puppet Manipulation
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <User size={13} className="text-[#D99B26] dark:text-[#F3C454]" />
+                  <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                    Poser / Mannequin
+                  </span>
+                </div>
                 {openPuppet ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
               </button>
 
@@ -1447,37 +1554,54 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
                     </button>
                   </div>
 
-                  {/* Body Part / Limb Selection Schematic */}
+                  {/* Balance & Grounding Assist Quick Toggles */}
                   <div className="grid grid-cols-2 gap-1.5">
-                    {STORY_PUPPET_PARTS.map((part) => {
-                      const isPartSelected = activePuppetPart === part.id;
-                      const pose = activeCharacter?.puppetPose?.[part.id];
-                      const hasOffset =
-                        pose &&
-                        (Math.abs(pose.rxDeg) > 0.1 ||
-                          Math.abs(pose.ryDeg) > 0.1 ||
-                          Math.abs(pose.rzDeg) > 0.1);
-                      return (
-                        <button
-                          key={part.id}
-                          type="button"
-                          onClick={() => onSelectPuppetPart(part.id)}
-                          className={`py-2 px-2.5 rounded-xl border-2 text-left flex items-center justify-between gap-1 transition-colors ${
-                            isPartSelected
-                              ? 'bg-[#F3C454]/20 border-[#F3C454]'
-                              : 'bg-[#E6F0E4]/75 dark:bg-[#15251B] border-[#365B43]/80 hover:border-[#F3C454]/70'
-                          }`}
-                        >
-                          <span className="text-xs font-extrabold truncate">{part.shortLabel}</span>
-                          {hasOffset && (
-                            <span className="text-[10px] font-mono text-[#D99B26] dark:text-[#F3C454]">
-                              Edited
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
+                    <button
+                      type="button"
+                      onClick={onToggleKeepFeetPlanted}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                        activeCharacter?.keepFeetPlanted !== false
+                          ? EMBOSSED_TAB_GREEN
+                          : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      Keep Feet Planted
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onToggleAutoBalance}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                        activeCharacter?.autoBalance !== false
+                          ? EMBOSSED_TAB_GREEN
+                          : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      Auto-Balance
+                    </button>
                   </div>
+
+                  {/* Interactive Mannequin Poser Component with Axis Sliders & Hand Controls */}
+                  <StoryMannequinPoser
+                    character={activeCharacter}
+                    activePartId={activePuppetPart}
+                    onSelectPart={onSelectPuppetPart}
+                    onUpdatePuppetJoint={(charId, partId, pose, mirror) => {
+                      if (onUpdatePuppetJoint) {
+                        onUpdatePuppetJoint(charId, partId, pose, mirror);
+                      }
+                    }}
+                    onResetPuppetJoint={(charId, partId) => {
+                      if (onResetPuppetJoint) {
+                        onResetPuppetJoint(charId, partId);
+                      }
+                    }}
+                    onResetAllPuppetJoints={onResetPuppetPose}
+                    onUpdateHandPose={(charId, side, pose, mirror) => {
+                      if (onUpdateHandPose) {
+                        onUpdateHandPose(charId, side, pose, mirror);
+                      }
+                    }}
+                  />
                 </div>
               )}
             </section>

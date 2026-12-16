@@ -8,6 +8,7 @@ import {
   Maximize2,
   MousePointer2,
   Move,
+  Play,
   Plus,
   RotateCw,
   Search,
@@ -35,6 +36,8 @@ interface StoryToolbarProps {
   onTogglePanMode: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
+  isPreviewMode: boolean;
+  onTogglePreviewMode: () => void;
 }
 
 const SymbolButton: React.FC<{
@@ -132,6 +135,8 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   onTogglePanMode,
   onZoomIn,
   onZoomOut,
+  isPreviewMode,
+  onTogglePreviewMode,
 }) => {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -295,6 +300,21 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <Hand size={14} strokeWidth={2.3} />
         </SymbolButton>
       </div>
+
+      {/* Right-aligned One-Click Fullscreen Play Show Preview Button */}
+      <button
+        type="button"
+        onClick={onTogglePreviewMode}
+        title="Play Show — Fullscreen stage playback (Esc to return)"
+        className={`shrink-0 h-7 px-3 rounded-lg border-2 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide transition-colors ${
+          isPreviewMode
+            ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+            : 'bg-[#2BB673] text-[#09150E] border-[#171C18] hover:bg-[#34D085]'
+        }`}
+      >
+        <Play size={12} fill="currentColor" />
+        <span>Play Show</span>
+      </button>
 
       {/* Fixed Camera Switcher Menu */}
       {switcherOpen && (

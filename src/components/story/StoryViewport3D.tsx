@@ -46,6 +46,8 @@ import type {
   StoryCameraItem,
   StoryLightItem,
   StoryMaterialFinish,
+  StoryPuppetJointPose,
+  StoryPuppetPartId,
   StoryRenderStyle,
   StorySceneItem,
   StorySceneState,
@@ -53,6 +55,7 @@ import type {
   StoryViewAngle,
 } from '../../types/maker';
 import {
+  evaluateCharacterMotionAndFaceAtTime,
   evaluateItemTransformAtTime,
   makeStoryPreviewLevelEntity,
   STORY_ATTACH_JOINTS,
@@ -87,6 +90,7 @@ interface StoryViewport3DProps {
   transformTool: StoryTransformTool;
   panMode: boolean;
   isPlaying: boolean;
+  isPreviewMode?: boolean;
   playhead: number;
   speakingTargetId: string | null;
   speakingMouth: Partial<MouthShape> | null;
@@ -96,7 +100,16 @@ interface StoryViewport3DProps {
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
   onUpdateLight: (id: string, patch: Partial<StoryLightItem>) => void;
   onUpdateCamera: (id: string, patch: Partial<StoryCameraItem>) => void;
+  selectedPuppetPart?: StoryPuppetPartId | null;
+  onSelectPuppetPart?: (part: StoryPuppetPartId | null) => void;
+  onUpdatePuppetJoint?: (
+    charId: string,
+    partId: StoryPuppetPartId,
+    pose: Partial<StoryPuppetJointPose>,
+    mirrorOpposite?: boolean
+  ) => void;
   onDropAssetAt: (asset: StoryAssetPreviewTarget, position: [number, number, number]) => void;
+  onCollisionTriggered?: (sourceItemId: string, ruleId: string) => void;
 }
 
 const _raycaster = new THREE.Raycaster();
@@ -172,13 +185,16 @@ function buildLightFixtureMesh(lightDef: StoryLightItem): {
   light: THREE.DirectionalLight | THREE.PointLight;
   bulbMat: THREE.MeshBasicMaterial;
   ringMat: THREE.MeshBasicMaterial;
+  fixtureVisuals: THREE.Group;
 } {
   const group = new THREE.Group();
   group.name = `StoryLight_${lightDef.name}`;
+  const fixtureVisuals = new THREE.Group();
+  group.add(fixtureVisuals);
 
   const bulbMat = new THREE.MeshBasicMaterial({ color: lightDef.color });
   const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 12), bulbMat);
-  group.add(bulb);
+  fixtureVisuals.add(bulb);
 
   const ringMat = new THREE.MeshBasicMaterial({
     color: '#F3C454',
@@ -188,7 +204,7 @@ function buildLightFixtureMesh(lightDef: StoryLightItem): {
   });
   const halo = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.27, 24), ringMat);
   halo.rotation.x = Math.PI / 2;
-  group.add(halo);
+  fixtureVisuals.add(halo);
 
   let light: THREE.DirectionalLight | THREE.PointLight;
   if (lightDef.kind === 'directional') {
@@ -206,7 +222,7 @@ function buildLightFixtureMesh(lightDef: StoryLightItem): {
     );
     stem.rotation.x = Math.PI / 2;
     stem.position.z = 0.35;
-    group.add(stem);
+    fixtureVisuals.add(stem);
     light = dirLight;
   } else {
     const ptLight = new THREE.PointLight(lightDef.color, lightDef.intensity * 3.2, 28, 1.4);
@@ -216,7 +232,7 @@ function buildLightFixtureMesh(lightDef: StoryLightItem): {
     light = ptLight;
   }
 
-  return { group, light, bulbMat, ringMat };
+  return { group, light, bulbMat, ringMat, fixtureVisuals };
 }
 
 function applyMaterialLookOverrides(
@@ -329,6 +345,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   transformTool,
   panMode,
   isPlaying,
+  isPreviewMode = false,
   playhead,
   speakingTargetId,
   speakingMouth,
@@ -338,7 +355,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onUpdateSceneItem,
   onUpdateLight,
   onUpdateCamera,
+  selectedPuppetPart,
+  onSelectPuppetPart,
+  onUpdatePuppetJoint,
   onDropAssetAt,
+  onCollisionTriggered,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
 
@@ -351,13 +372,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     transformTool,
     panMode,
     isPlaying,
+    isPreviewMode,
     playhead,
     speakingTargetId,
     speakingMouth,
+    selectedPuppetPart,
+    onSelectPuppetPart,
+    onUpdatePuppetJoint,
     onSelectIds,
     onUpdateSceneItem,
     onUpdateLight,
     onUpdateCamera,
+    onCollisionTriggered,
   });
 
   stateRef.current = {
@@ -369,13 +395,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     transformTool,
     panMode,
     isPlaying,
+    isPreviewMode,
     playhead,
     speakingTargetId,
     speakingMouth,
+    selectedPuppetPart,
+    onSelectPuppetPart,
+    onUpdatePuppetJoint,
     onSelectIds,
     onUpdateSceneItem,
     onUpdateLight,
     onUpdateCamera,
+    onCollisionTriggered,
   };
 
   const stageRef = useRef<{
@@ -409,6 +440,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         lastMatSig: string;
       }
     >;
+    secondaryStates: Map<
+      string,
+      {
+        prevPos: THREE.Vector3;
+        vel: THREE.Vector3;
+        springEuler: THREE.Vector3;
+        initialized: boolean;
+      }
+    >;
+    collisionCooldowns: Map<string, number>;
     lightGroups: Map<
       string,
       {
@@ -416,11 +457,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         light: THREE.DirectionalLight | THREE.PointLight;
         bulbMat: THREE.MeshBasicMaterial;
         ringMat: THREE.MeshBasicMaterial;
+        fixtureVisuals: THREE.Group;
         kind: 'directional' | 'point';
       }
     >;
     cameraGroups: Map<string, THREE.Group>;
     selectionBox: THREE.BoxHelper;
+    jointIndicator: THREE.Group;
+    boneProxy: THREE.Object3D;
     camGoalPos: THREE.Vector3 | null;
     camGoalTarget: THREE.Vector3 | null;
     camGoalDist: number | null;
@@ -661,6 +705,67 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     selectionBox.visible = false;
     scene.add(selectionBox);
 
+    const jointIndicator = new THREE.Group();
+    jointIndicator.name = 'StoryPuppetJointIndicator';
+
+    // Outer gold ring matching mannequin selected state
+    const jointRingMat = new THREE.MeshBasicMaterial({
+      color: '#F3C454',
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      depthTest: false,
+    });
+    const jointRingMesh = new THREE.Mesh(new THREE.RingGeometry(0.07, 0.095, 32), jointRingMat);
+    jointRingMesh.renderOrder = 999;
+    jointIndicator.add(jointRingMesh);
+
+    // Solid glowing center dot matching mannequin hotspot center
+    const jointCoreMat = new THREE.MeshBasicMaterial({
+      color: '#F3C454',
+      depthTest: false,
+    });
+    const jointCoreMesh = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 16), jointCoreMat);
+    jointCoreMesh.renderOrder = 999;
+    jointIndicator.add(jointCoreMesh);
+
+    // Secondary accent wire sphere (emerald / green accent)
+    const jointSphereMat = new THREE.MeshBasicMaterial({
+      color: '#2BB673',
+      wireframe: true,
+      transparent: true,
+      opacity: 0.8,
+      depthTest: false,
+    });
+    const jointSphereMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.058, 12, 10),
+      jointSphereMat
+    );
+    jointSphereMesh.renderOrder = 999;
+    jointIndicator.add(jointSphereMesh);
+
+    // Outer glow halo torus
+    const jointTorusMat = new THREE.MeshBasicMaterial({
+      color: '#FFF5C8',
+      transparent: true,
+      opacity: 0.65,
+      depthTest: false,
+    });
+    const jointTorusMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(0.11, 0.009, 8, 24),
+      jointTorusMat
+    );
+    jointTorusMesh.renderOrder = 999;
+    jointIndicator.add(jointTorusMesh);
+
+    jointIndicator.visible = false;
+    scene.add(jointIndicator);
+
+    const boneProxy = new THREE.Object3D();
+    boneProxy.name = 'StoryPuppetBoneProxy';
+    boneProxy.userData.isBoneProxy = true;
+    scene.add(boneProxy);
+
     let transformControls!: TransformControls;
     let controls!: OrbitControls;
 
@@ -670,6 +775,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       camera,
       controls,
       transformControls,
+      jointIndicator,
+      boneProxy,
       gizmoDragging: false,
       lastGizmoDragEndMs: 0,
       hemiLight,
@@ -695,6 +802,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           lastMatSig: string;
         }
       >(),
+      secondaryStates: new Map<
+        string,
+        {
+          prevPos: THREE.Vector3;
+          vel: THREE.Vector3;
+          springEuler: THREE.Vector3;
+          initialized: boolean;
+        }
+      >(),
+      collisionCooldowns: new Map<string, number>(),
       lightGroups: new Map<
         string,
         {
@@ -702,6 +819,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           light: THREE.DirectionalLight | THREE.PointLight;
           bulbMat: THREE.MeshBasicMaterial;
           ringMat: THREE.MeshBasicMaterial;
+          fixtureVisuals: THREE.Group;
           kind: 'directional' | 'point';
         }
       >(),
@@ -769,6 +887,35 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       const camId = obj.userData.storyCameraId as string | undefined;
       const round2 = (n: number) => Math.round(n * 100) / 100;
       const round1 = (n: number) => Math.round(n * 10) / 10;
+
+      if (obj.userData.isBoneProxy && cur.selectedPuppetPart) {
+        const primaryId = cur.selectedIds[0];
+        if (!primaryId) return;
+        const sceneItem = cur.sceneState.items.find((i) => i.id === primaryId);
+        if (!sceneItem || sceneItem.locked) return;
+        const partDef = STORY_PUPPET_PARTS.find((p) => p.id === cur.selectedPuppetPart);
+        if (!partDef) return;
+
+        if (refs.transformControls.mode === 'rotate') {
+          const rotEuler = new THREE.Euler().setFromQuaternion(obj.quaternion, 'XYZ');
+          const rxDeg = round1(THREE.MathUtils.radToDeg(rotEuler.x));
+          const ryDeg = round1(THREE.MathUtils.radToDeg(rotEuler.y));
+          const rzDeg = round1(THREE.MathUtils.radToDeg(rotEuler.z));
+          if (cur.onUpdatePuppetJoint) {
+            cur.onUpdatePuppetJoint(primaryId, partDef.id, { rxDeg, ryDeg, rzDeg });
+          }
+        } else if (refs.transformControls.mode === 'translate') {
+          const entry = refs.itemGroups.get(primaryId);
+          const restPos = entry?.restBonePositions.get(partDef.role) ?? new THREE.Vector3(0, 0, 0);
+          const offsetX = round2(obj.position.x - restPos.x);
+          const offsetY = round2(obj.position.y - restPos.y);
+          const offsetZ = round2(obj.position.z - restPos.z);
+          if (cur.onUpdatePuppetJoint) {
+            cur.onUpdatePuppetJoint(primaryId, partDef.id, { offsetX, offsetY, offsetZ });
+          }
+        }
+        return;
+      }
 
       if (itemId) {
         const sceneItem = cur.sceneState.items.find((i) => i.id === itemId);
@@ -879,6 +1026,28 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
       } else {
         cur.onSelectIds([pickedId]);
+        if (cur.onSelectPuppetPart && hits.length > 0) {
+          const charEntry = refs.itemGroups.get(pickedId);
+          if (charEntry && charEntry.kind === 'character') {
+            const hitPoint = hits[0].point;
+            let closestPart: StoryPuppetPartId | null = null;
+            let closestDistSq = 0.35 * 0.35;
+            for (const part of STORY_PUPPET_PARTS) {
+              const bNode = resolveCharacterBoneNode(charEntry, part.role);
+              if (bNode) {
+                bNode.getWorldPosition(_jointWorldPos);
+                const distSq = _jointWorldPos.distanceToSquared(hitPoint);
+                if (distSq < closestDistSq) {
+                  closestDistSq = distSq;
+                  closestPart = part.id;
+                }
+              }
+            }
+            if (closestPart) {
+              cur.onSelectPuppetPart(closestPart);
+            }
+          }
+        }
       }
     };
 
@@ -1031,6 +1200,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           const lEntry = refs.lightGroups.get(lDef.id);
           if (!lEntry) continue;
           lEntry.group.visible = lDef.visible;
+          lEntry.fixtureVisuals.visible = !cur.isPreviewMode;
           if (!refs.gizmoDragging || cur.selectedIds[0] !== lDef.id) {
             lEntry.group.position.set(lDef.position[0], lDef.position[1], lDef.position[2]);
           }
@@ -1047,8 +1217,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
 
         // Grid visibility
-        refs.gridHelper.visible = cur.sceneState.showGrid;
-        refs.originMarker.visible = cur.sceneState.showGrid;
+        refs.gridHelper.visible = cur.sceneState.showGrid && !cur.isPreviewMode;
+        refs.originMarker.visible = cur.sceneState.showGrid && !cur.isPreviewMode;
         refs.groundMesh.visible = !cur.sceneState.worldImported;
 
         // Pass 1: Update Characters & Unparented Props
@@ -1071,7 +1241,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           if (!item.parentItemId) {
             if (!refs.gizmoDragging || cur.selectedIds[0] !== item.id) {
               const evalTr = evaluateItemTransformAtTime(item, cur.playhead);
-              entry.group.position.set(evalTr.position[0], evalTr.position[1], evalTr.position[2]);
+              const plantedY =
+                item.kind === 'character' && item.keepFeetPlanted !== false
+                  ? Math.max(0, evalTr.position[1])
+                  : evalTr.position[1];
+              entry.group.position.set(evalTr.position[0], plantedY, evalTr.position[2]);
               entry.group.rotation.set(
                 THREE.MathUtils.degToRad(evalTr.rotationDeg[0]),
                 THREE.MathUtils.degToRad(evalTr.rotationDeg[1]),
@@ -1084,11 +1258,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           if (entry.runtime) {
             const inst = entry.runtime.instance;
             const rig = inst.proceduralRig;
+            const evalMotion = evaluateCharacterMotionAndFaceAtTime(item, cur.playhead);
 
             // Facial expression + Viseme / Speech drive
             if (rig) {
               const expPreset = STORY_EXPRESSION_PRESETS.find(
-                (e) => e.id === (item.expressionId ?? 'neutral')
+                (e) => e.id === evalMotion.expressionId
               );
               const moodDef = MOOD_PRESETS.find(
                 (m) => m.id === (expPreset?.moodId ?? 'neutral')
@@ -1101,10 +1276,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               if (cur.speakingTargetId === item.id && cur.speakingMouth) {
                 mouthShape = { ...NEUTRAL_MOUTH, ...cur.speakingMouth };
                 isSpeaking = true;
-              } else if (item.visemeId && item.visemeId !== 'rest') {
-                const vDef = STORY_VISEME_CHART.find((v) => v.id === item.visemeId);
+              } else if (evalMotion.visemeId && evalMotion.visemeId !== 'rest') {
+                const vDef = STORY_VISEME_CHART.find((v) => v.id === evalMotion.visemeId);
                 const base = vDef ? getPhoneme(vDef.phonemeId).shape : NEUTRAL_MOUTH;
-                const customOverride = cur.sceneState.customVisemeOverrides?.[item.visemeId] ?? {};
+                const customOverride = cur.sceneState.customVisemeOverrides?.[evalMotion.visemeId] ?? {};
                 mouthShape = { ...NEUTRAL_MOUTH, ...base, ...customOverride };
                 isSpeaking = true;
               } else if (cur.sceneState.customVisemeOverrides?.rest) {
@@ -1127,8 +1302,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               rig.setVoiceOverride(frame);
             }
 
-            // Check if character has manual Puppet Pose edits
-            const puppetEntries = Object.entries(item.puppetPose ?? {});
+            // Check if character has manual or keyframed Puppet Pose edits
+            const activePuppetPose = evalMotion.puppetPose;
+            const puppetEntries = Object.entries(activePuppetPose ?? {});
             const hasPuppetEdits = puppetEntries.some(([, pose]) => {
               if (!pose) return false;
               return (
@@ -1144,27 +1320,39 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             if (hasPuppetEdits) {
               const bones: Record<string, BonePoseAngles> = {};
               for (const partDef of STORY_PUPPET_PARTS) {
-                const jPose = item.puppetPose?.[partDef.id];
+                const jPose = activePuppetPose?.[partDef.id];
                 if (!jPose) continue;
                 if (
                   Math.abs(jPose.rxDeg) > 0.01 ||
                   Math.abs(jPose.ryDeg) > 0.01 ||
                   Math.abs(jPose.rzDeg) > 0.01
                 ) {
-                  bones[partDef.role] = [jPose.rxDeg, jPose.ryDeg, jPose.rzDeg];
+                  let rx = jPose.rxDeg;
+                  let ry = jPose.ryDeg;
+                  let rz = jPose.rzDeg;
+                  // Auto-balance stabilizes extreme torso/spine tilt slightly
+                  if (item.autoBalance !== false && partDef.id === 'torso') {
+                    rx *= 0.82;
+                    rz *= 0.72;
+                  }
+                  bones[partDef.role] = [rx, ry, rz];
                 }
               }
-              const hipsOffsetY = item.puppetPose?.torso?.offsetY ?? 0;
+              const hipsOffsetY =
+                item.keepFeetPlanted !== false
+                  ? Math.max(-0.08, activePuppetPose?.torso?.offsetY ?? 0)
+                  : activePuppetPose?.torso?.offsetY ?? 0;
               inst.setTestOverride({
                 kind: 'poseSnapshot',
                 bones,
                 hipsOffsetY,
               });
-              inst.update(0, item.animSpeed);
+              inst.proceduralRig?.setHandTestOverride(evalMotion.handPoses ?? item.handPoses ?? null);
+              inst.update(0, evalMotion.speed);
 
               // Apply local joint positional offsets after rig update
               for (const partDef of STORY_PUPPET_PARTS) {
-                const jPose = item.puppetPose?.[partDef.id];
+                const jPose = activePuppetPose?.[partDef.id];
                 if (!jPose) continue;
                 const boneNode = resolveCharacterBoneNode(entry, partDef.role);
                 if (!boneNode) continue;
@@ -1188,17 +1376,28 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 });
               }
 
-              if (inst.currentSlot !== item.animSlot) {
-                inst.setAction(item.animSlot, 0.18);
+              if (inst.currentSlot !== evalMotion.slot) {
+                inst.setAction(evalMotion.slot, evalMotion.activeStep?.blendIn ?? 0.18);
               }
-              if (cur.isPlaying) {
+              if (evalMotion.holdPose) {
+                const preset = inst.proceduralRig?.getDefaultPresetForSlot(evalMotion.slot);
+                if (preset) {
+                  inst.setTestOverride({
+                    kind: 'presetPreview',
+                    preset,
+                    timeNorm: 1,
+                    playing: false,
+                  });
+                }
+                inst.update(0, evalMotion.speed);
+              } else if (cur.isPlaying) {
                 inst.setTestOverride(null);
                 const withinClip =
                   cur.playhead >= item.clipStart &&
                   cur.playhead <= item.clipStart + item.clipDuration;
-                inst.update(withinClip ? dt * item.animSpeed : 0, item.animSpeed);
+                inst.update(withinClip ? dt * evalMotion.speed : 0, evalMotion.speed);
               } else {
-                const preset = inst.proceduralRig?.getDefaultPresetForSlot(item.animSlot);
+                const preset = inst.proceduralRig?.getDefaultPresetForSlot(evalMotion.slot);
                 if (preset) {
                   inst.setTestOverride({
                     kind: 'presetPreview',
@@ -1207,7 +1406,54 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     playing: false,
                   });
                 }
-                inst.update(0, item.animSpeed);
+                inst.update(0, evalMotion.speed);
+              }
+            }
+
+            // Secondary Follow-Through spring on character head & upper arms
+            if (item.secondaryMotion?.enabled) {
+              let secSt = refs.secondaryStates.get(item.id);
+              if (!secSt) {
+                secSt = {
+                  prevPos: entry.group.position.clone(),
+                  vel: new THREE.Vector3(),
+                  springEuler: new THREE.Vector3(),
+                  initialized: true,
+                };
+                refs.secondaryStates.set(item.id, secSt);
+              } else {
+                const instVx = (entry.group.position.x - secSt.prevPos.x) / Math.max(0.008, dt);
+                const instVy = (entry.group.position.y - secSt.prevPos.y) / Math.max(0.008, dt);
+                const instVz = (entry.group.position.z - secSt.prevPos.z) / Math.max(0.008, dt);
+                secSt.prevPos.copy(entry.group.position);
+
+                const sec = item.secondaryMotion;
+                const dragScale = 0.05 + sec.drag * 0.22;
+                const targetX = THREE.MathUtils.clamp(-instVz * dragScale + instVy * dragScale * 0.5, -0.32, 0.32);
+                const targetZ = THREE.MathUtils.clamp(instVx * dragScale, -0.32, 0.32);
+                const stiffness = 24 + sec.bounciness * 55;
+                const dampCoeff = 3 + sec.damping * 14;
+
+                secSt.vel.x += ((targetX - secSt.springEuler.x) * stiffness - secSt.vel.x * dampCoeff) * dt;
+                secSt.vel.z += ((targetZ - secSt.springEuler.z) * stiffness - secSt.vel.z * dampCoeff) * dt;
+                secSt.springEuler.x = THREE.MathUtils.clamp(secSt.springEuler.x + secSt.vel.x * dt, -0.32, 0.32);
+                secSt.springEuler.z = THREE.MathUtils.clamp(secSt.springEuler.z + secSt.vel.z * dt, -0.32, 0.32);
+
+                const headNode = resolveCharacterBoneNode(entry, 'head');
+                const lArm = resolveCharacterBoneNode(entry, 'leftUpperArm');
+                const rArm = resolveCharacterBoneNode(entry, 'rightUpperArm');
+                if (headNode) {
+                  headNode.rotation.x += secSt.springEuler.x * 0.65;
+                  headNode.rotation.z += secSt.springEuler.z * 0.65;
+                }
+                if (lArm) {
+                  lArm.rotation.x += secSt.springEuler.x * 0.9;
+                  lArm.rotation.z += secSt.springEuler.z * 0.55;
+                }
+                if (rArm) {
+                  rArm.rotation.x += secSt.springEuler.x * 0.9;
+                  rArm.rotation.z += secSt.springEuler.z * 0.55;
+                }
               }
             }
           }
@@ -1239,9 +1485,60 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               THREE.MathUtils.degToRad(item.rotationDeg[1]),
               THREE.MathUtils.degToRad(item.rotationDeg[2])
             );
+            if (item.secondaryMotion?.enabled) {
+              let secSt = refs.secondaryStates.get(item.id);
+              if (!secSt) {
+                secSt = {
+                  prevPos: entry.group.position.clone(),
+                  vel: new THREE.Vector3(),
+                  springEuler: new THREE.Vector3(),
+                  initialized: true,
+                };
+                refs.secondaryStates.set(item.id, secSt);
+              } else {
+                const vx = (entry.group.position.x - secSt.prevPos.x) / Math.max(0.008, dt);
+                const vz = (entry.group.position.z - secSt.prevPos.z) / Math.max(0.008, dt);
+                secSt.prevPos.copy(entry.group.position);
+                const sec = item.secondaryMotion;
+                const dScale = 0.08 + sec.drag * 0.25;
+                const tx = THREE.MathUtils.clamp(-vz * dScale, -0.4, 0.4);
+                const tz = THREE.MathUtils.clamp(vx * dScale, -0.4, 0.4);
+                const stiff = 22 + sec.bounciness * 55;
+                const damp = 3 + sec.damping * 14;
+                secSt.vel.x += ((tx - secSt.springEuler.x) * stiff - secSt.vel.x * damp) * dt;
+                secSt.vel.z += ((tz - secSt.springEuler.z) * stiff - secSt.vel.z * damp) * dt;
+                secSt.springEuler.x = THREE.MathUtils.clamp(secSt.springEuler.x + secSt.vel.x * dt, -0.4, 0.4);
+                secSt.springEuler.z = THREE.MathUtils.clamp(secSt.springEuler.z + secSt.vel.z * dt, -0.4, 0.4);
+                _localEuler.x += secSt.springEuler.x;
+                _localEuler.z += secSt.springEuler.z;
+              }
+            }
             _localQuat.setFromEuler(_localEuler);
             entry.group.quaternion.copy(_jointWorldQuat).multiply(_localQuat);
             entry.group.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+          }
+        }
+
+        // Pass 3: Lightweight Collision Trigger Evaluation
+        if (cur.isPlaying || refs.gizmoDragging) {
+          for (const item of cur.sceneState.items) {
+            const rules = item.collisionRules;
+            if (!rules || rules.length === 0) continue;
+            const srcEntry = refs.itemGroups.get(item.id);
+            if (!srcEntry || !srcEntry.group.visible) continue;
+
+            for (const rule of rules) {
+              const tgtEntry = refs.itemGroups.get(rule.targetItemId);
+              if (!tgtEntry || !tgtEntry.group.visible) continue;
+              const dist = srcEntry.group.position.distanceTo(tgtEntry.group.position);
+              if (dist < 0.95) {
+                const lastFired = refs.collisionCooldowns.get(rule.id) ?? 0;
+                if (now - lastFired > 900) {
+                  refs.collisionCooldowns.set(rule.id, now);
+                  cur.onCollisionTriggered?.(item.id, rule.id);
+                }
+              }
+            }
           }
         }
 
@@ -1261,7 +1558,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             }
           }
           if (camGrp) {
-            camGrp.visible = cur.sceneState.activeCameraId !== camItem.id;
+            camGrp.visible = !cur.isPreviewMode && cur.sceneState.activeCameraId !== camItem.id;
             if (!refs.gizmoDragging || cur.selectedIds[0] !== camItem.id) {
               camGrp.position.set(camItem.position[0], camItem.position[1], camItem.position[2]);
             }
@@ -1272,7 +1569,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           }
         }
 
-        // Selection highlight & TransformControls (detaches automatically if locked!)
+        // Selection highlight & TransformControls (detaches automatically if locked or preview mode!)
         const primaryId = cur.selectedIds[0];
         const primaryObj =
           (primaryId ? refs.itemGroups.get(primaryId)?.group : undefined) ??
@@ -1287,7 +1584,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               cur.sceneState.cameras.find((c) => c.id === primaryId)?.locked)
         );
 
-        if (primaryObj && primaryObj.visible) {
+        if (!cur.isPreviewMode && primaryObj && primaryObj.visible) {
           refs.selectionBox.setFromObject(primaryObj);
           refs.selectionBox.visible = true;
         } else {
@@ -1295,6 +1592,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
 
         if (
+          cur.isPreviewMode ||
           cur.transformTool === 'select' ||
           !primaryObj ||
           !primaryObj.visible ||
@@ -1303,22 +1601,69 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           if (refs.transformControls.object) {
             refs.transformControls.detach();
           }
-        } else {
-          const isLightOrCam =
-            Boolean(primaryId && refs.lightGroups.has(primaryId)) ||
-            Boolean(primaryId && refs.cameraGroups.has(primaryId));
-          const desiredMode = isLightOrCam
-            ? 'translate'
-            : cur.transformTool === 'move'
-            ? 'translate'
-            : cur.transformTool === 'rotate'
-            ? 'rotate'
-            : 'scale';
-          if (refs.transformControls.mode !== desiredMode) {
-            refs.transformControls.setMode(desiredMode);
+        }
+
+        // Puppet Joint Highlight & Bone Proxy Gizmo Attachment
+        let activeBoneNode: THREE.Object3D | null = null;
+        if (primaryId && cur.selectedPuppetPart) {
+          const charEntry = refs.itemGroups.get(primaryId);
+          if (charEntry && charEntry.kind === 'character') {
+            const partDef = STORY_PUPPET_PARTS.find((p) => p.id === cur.selectedPuppetPart);
+            if (partDef) {
+              activeBoneNode = resolveCharacterBoneNode(charEntry, partDef.role);
+            }
           }
-          if (refs.transformControls.object !== primaryObj) {
-            refs.transformControls.attach(primaryObj);
+        }
+
+        if (activeBoneNode) {
+          activeBoneNode.getWorldPosition(_jointWorldPos);
+          refs.jointIndicator.position.copy(_jointWorldPos);
+          refs.jointIndicator.visible = true;
+          refs.boneProxy.position.copy(_jointWorldPos);
+          refs.boneProxy.quaternion.copy(activeBoneNode.quaternion);
+
+          if (!cur.isPreviewMode && cur.transformTool !== 'select' && !isLocked) {
+            const desiredMode = cur.transformTool === 'move' ? 'translate' : 'rotate';
+            if (refs.transformControls.mode !== desiredMode) {
+              refs.transformControls.setMode(desiredMode);
+            }
+            if (refs.transformControls.object !== refs.boneProxy) {
+              refs.transformControls.attach(refs.boneProxy);
+            }
+          } else {
+            if (refs.transformControls.object) {
+              refs.transformControls.detach();
+            }
+          }
+        } else {
+          refs.jointIndicator.visible = false;
+          if (
+            cur.isPreviewMode ||
+            cur.transformTool === 'select' ||
+            !primaryObj ||
+            !primaryObj.visible ||
+            isLocked
+          ) {
+            if (refs.transformControls.object) {
+              refs.transformControls.detach();
+            }
+          } else {
+            const isLightOrCam =
+              Boolean(primaryId && refs.lightGroups.has(primaryId)) ||
+              Boolean(primaryId && refs.cameraGroups.has(primaryId));
+            const desiredMode = isLightOrCam
+              ? 'translate'
+              : cur.transformTool === 'move'
+              ? 'translate'
+              : cur.transformTool === 'rotate'
+              ? 'rotate'
+              : 'scale';
+            if (refs.transformControls.mode !== desiredMode) {
+              refs.transformControls.setMode(desiredMode);
+            }
+            if (refs.transformControls.object !== primaryObj) {
+              refs.transformControls.attach(primaryObj);
+            }
           }
         }
 

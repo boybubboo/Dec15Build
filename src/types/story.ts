@@ -7,6 +7,8 @@ export type StoryViewAngle = 'F' | 'B' | 'T' | 'L' | 'R';
 
 export type StoryLeftTab = 'scene' | 'assets' | 'animate' | 'look';
 
+export type StoryFps = 24 | 30 | 60;
+
 export type StoryAttachJoint =
   | 'root'
   | 'head'
@@ -18,13 +20,37 @@ export type StoryAttachJoint =
 
 export type StoryPuppetPartId =
   | 'head'
+  | 'neck'
+  | 'chest'
   | 'torso'
+  | 'hips'
+  | 'leftShoulder'
+  | 'rightShoulder'
   | 'leftArm'
   | 'rightArm'
+  | 'leftLowerArm'
+  | 'rightLowerArm'
   | 'leftHand'
   | 'rightHand'
   | 'leftLeg'
-  | 'rightLeg';
+  | 'rightLeg'
+  | 'leftLowerLeg'
+  | 'rightLowerLeg'
+  | 'leftFoot'
+  | 'rightFoot';
+
+export type StoryHandGesturePresetId = 'open' | 'relaxed' | 'grip' | 'fist' | 'thumbsUp' | 'point';
+
+export interface StoryHandPose {
+  preset?: StoryHandGesturePresetId;
+  fingerBend: number; // 0..1 (global curl)
+  thumbBend: number;  // 0..1
+  indexBend: number;  // 0..1
+  middleBend: number; // 0..1
+  ringBend: number;   // 0..1
+  pinkyBend: number;  // 0..1
+  splay?: number;     // -0.5..0.5
+}
 
 export interface StoryPuppetJointPose {
   rxDeg: number;
@@ -45,6 +71,11 @@ export interface StoryMotionChainStep {
   blendOut: number;
   mirror: boolean;
   loop: boolean;
+  /** Normalized timeline start (0..1) and span (0.04..1) */
+  startTime?: number;
+  durationNorm?: number;
+  /** Freezes final frame pose across the clip span */
+  holdPose?: boolean;
 }
 
 export type StoryMaterialFinish =
@@ -97,9 +128,56 @@ export interface StoryLookSettings {
 export interface StorySceneKeyframe {
   id: string;
   time: number; // normalized 0..1 of scene duration
+  kind?: 'transform' | 'pose' | 'face';
+  holdPose?: boolean;
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: [number, number, number];
+  puppetPose?: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>>;
+  handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
+  expressionId?: string;
+  visemeId?: string;
+}
+
+export interface StoryCameraLookCue {
+  id: string;
+  time: number; // 0..1 normalized
+  kind: 'camera' | 'look';
+  label: string;
+  cameraId?: string;
+  lookPresetId?: string;
+}
+
+export interface StoryBeatMarker {
+  id: string;
+  time: number; // 0..1 normalized
+  name: string;
+  cameraId?: string | null;
+  color?: string;
+}
+
+export interface StorySecondaryMotionSettings {
+  enabled: boolean;
+  bounciness: number; // 0..1
+  damping: number; // 0.05..1
+  drag: number; // 0..1
+}
+
+export interface StoryPropPhysicsSettings {
+  mode: 'static' | 'dynamic';
+  gravityScale: number; // 0.1..3
+  bounciness: number; // 0..0.95
+  friction: number; // 0..1
+}
+
+export interface StoryCollisionTriggerRule {
+  id: string;
+  sourceItemId: string;
+  targetItemId: string;
+  actionKind: 'motion' | 'expression' | 'sound';
+  motionSlot?: CustomClipSlot;
+  expressionId?: string;
+  audioClipId?: string;
 }
 
 export type StorySceneItemKind = 'character' | 'object' | 'audio';
@@ -124,6 +202,8 @@ export interface StorySceneItem {
   attachJoint?: StoryAttachJoint;
   /** For audio clips from the Sound library */
   audioClipId?: string;
+  clipTrimStart?: number; // 0..0.9
+  clipTrimEnd?: number; // 0.1..1
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: [number, number, number];
@@ -144,7 +224,14 @@ export interface StorySceneItem {
   puppetMode?: 'FK' | 'IK';
   puppetSymmetry?: boolean;
   puppetClamp?: boolean;
+  keepFeetPlanted?: boolean;
+  autoBalance?: boolean;
   puppetPose?: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>>;
+  handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
+  /** Lightweight Cascadeur-style physics & triggers */
+  secondaryMotion?: StorySecondaryMotionSettings;
+  propPhysics?: StoryPropPhysicsSettings;
+  collisionRules?: StoryCollisionTriggerRule[];
   clipStart: number; // normalized 0..1
   clipDuration: number; // normalized 0.05..1
   loop: boolean;
@@ -160,7 +247,13 @@ export interface StorySceneState {
   worldImported: boolean;
   showGrid: boolean;
   duration: number; // seconds
+  fps?: StoryFps;
   loop: boolean;
+  autoKey?: boolean;
+  timelineZoom?: number;
+  smoothPathStrength?: number;
+  cameraLookCues?: StoryCameraLookCue[];
+  beats?: StoryBeatMarker[];
   look: StoryLookSettings;
   visemeStrength?: number;
   customVisemeOverrides?: Record<string, Partial<MouthShape>>;
@@ -253,6 +346,14 @@ export function createDefaultStoryScene(): StorySceneState {
         puppetMode: 'FK',
         puppetSymmetry: false,
         puppetClamp: true,
+        keepFeetPlanted: true,
+        autoBalance: true,
+        secondaryMotion: {
+          enabled: false,
+          bounciness: 0.45,
+          damping: 0.55,
+          drag: 0.35,
+        },
         clipStart: 0,
         clipDuration: 1,
         loop: true,
@@ -261,6 +362,7 @@ export function createDefaultStoryScene(): StorySceneState {
           {
             id: 'kf_hero_start',
             time: 0,
+            kind: 'transform',
             position: [0, 0, 0],
             rotationDeg: [0, 0, 0],
             scale: [1, 1, 1],
@@ -271,7 +373,21 @@ export function createDefaultStoryScene(): StorySceneState {
     worldImported: false,
     showGrid: true,
     duration: 8,
+    fps: 30,
     loop: true,
+    autoKey: false,
+    timelineZoom: 1,
+    smoothPathStrength: 0.35,
+    cameraLookCues: [],
+    beats: [
+      {
+        id: 'beat_intro',
+        time: 0,
+        name: 'Opening',
+        cameraId: 'studio',
+        color: '#2BB673',
+      },
+    ],
     look: createDefaultStoryLook(),
     visemeStrength: 1.0,
     customVisemeOverrides: {},

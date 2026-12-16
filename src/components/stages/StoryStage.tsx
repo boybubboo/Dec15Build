@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pause, Play, X } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
 import {
   getPhoneme,
@@ -9,7 +10,10 @@ import {
   createDefaultStoryLook,
   createDefaultStoryScene,
   type StoryAttachJoint,
+  type StoryBeatMarker,
   type StoryCameraItem,
+  type StoryCameraLookCue,
+  type StoryFps,
   type StoryLeftTab,
   type StoryLightItem,
   type StoryLookSettings,
@@ -17,6 +21,7 @@ import {
   type StoryPuppetJointPose,
   type StoryPuppetPartId,
   type StorySceneItem,
+  type StorySceneKeyframe,
   type StorySceneState,
   type StoryTransformTool,
 } from '../../types/maker';
@@ -24,15 +29,22 @@ import { AudioEngine } from '../../utils/audio/audio';
 import { uid } from '../../utils/terrain';
 import { StoryLeftPanel } from '../story/StoryLeftPanel';
 import { StoryRightPanel } from '../story/StoryRightPanel';
-import { StoryTimeline } from '../story/StoryTimeline';
+import {
+  StoryTimeline,
+  type TimelineSelectionTarget,
+} from '../story/StoryTimeline';
 import { StoryToolbar } from '../story/StoryToolbar';
 import {
   StoryViewport3D,
   type StoryViewportActions,
 } from '../story/StoryViewport3D';
 import {
+  bakePropPhysicsKeyframes,
   clampNum,
   EMPTY_PUPPET_JOINT_POSE,
+  formatFrameTimecode,
+  resolveMotionChainSpans,
+  smoothKeyframesPath,
   STORY_BACKDROPS,
   STORY_LOOK_PRESETS,
   STORY_PUPPET_PARTS,
@@ -45,49 +57,42 @@ import {
 
 const SPEECH_VISEME_CYCLE = ['ai', 'e', 'o', 'mbp', 'lth', 'u', 'cdg', 'fv'];
 
+function normalizeStorySceneState(raw: StorySceneState | undefined): StorySceneState {
+  const base = createDefaultStoryScene();
+  if (!raw) return base;
+  return {
+    ...base,
+    ...raw,
+    lights: raw.lights && raw.lights.length > 0 ? raw.lights : createDefaultStoryLights(),
+    look: { ...createDefaultStoryLook(), ...(raw.look ?? {}) },
+    cameras: raw.cameras ?? base.cameras,
+    items: raw.items ?? base.items,
+    fps: raw.fps ?? 30,
+    autoKey: Boolean(raw.autoKey),
+    timelineZoom: raw.timelineZoom ?? 1,
+    smoothPathStrength: raw.smoothPathStrength ?? 0.35,
+    cameraLookCues: raw.cameraLookCues ?? [],
+    beats: raw.beats ?? base.beats ?? [],
+    customVisemeOverrides: raw.customVisemeOverrides ?? {},
+  };
+}
+
 export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const { currentProject, currentLevel, customAssets } = store;
 
-  // Hydrate Story scene cleanly with safe defaults for lights/look
-  const sceneState: StorySceneState = useMemo(() => {
-    const raw = currentProject?.storyScene;
-    const base = createDefaultStoryScene();
-    if (!raw) return base;
-    return {
-      ...base,
-      ...raw,
-      lights: raw.lights && raw.lights.length > 0 ? raw.lights : createDefaultStoryLights(),
-      look: { ...createDefaultStoryLook(), ...(raw.look ?? {}) },
-      cameras: raw.cameras ?? base.cameras,
-      items: raw.items ?? base.items,
-      customVisemeOverrides: raw.customVisemeOverrides ?? {},
-    };
-  }, [currentProject?.storyScene]);
+  const sceneState: StorySceneState = useMemo(
+    () => normalizeStorySceneState(currentProject?.storyScene),
+    [currentProject?.storyScene]
+  );
 
   const updateStoryScene = useCallback(
     (updater: (prev: StorySceneState) => StorySceneState, recordUndo = false) => {
       store.updateProject(
         'Story Scene Edit',
-        (p) => {
-          const base = createDefaultStoryScene();
-          const raw = p.storyScene;
-          const prevNorm: StorySceneState = raw
-            ? {
-                ...base,
-                ...raw,
-                lights:
-                  raw.lights && raw.lights.length > 0 ? raw.lights : createDefaultStoryLights(),
-                look: { ...createDefaultStoryLook(), ...(raw.look ?? {}) },
-                cameras: raw.cameras ?? base.cameras,
-                items: raw.items ?? base.items,
-                customVisemeOverrides: raw.customVisemeOverrides ?? {},
-              }
-            : base;
-          return {
-            ...p,
-            storyScene: updater(prevNorm),
-          };
-        },
+        (p) => ({
+          ...p,
+          storyScene: updater(normalizeStorySceneState(p.storyScene)),
+        }),
         recordUndo
       );
     },
@@ -110,6 +115,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [playhead, setPlayhead] = useState(0);
   const [activeViewportFov, setActiveViewportFov] = useState(45);
 
+  // Live Puppet Record state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordCountdown, setRecordCountdown] = useState<number | null>(null);
+  const [useCountdown, setUseCountdown] = useState(true);
+
+  // One-click Fullscreen Preview ("Play Show")
+  const [isPreviewMode, setIsPreviewMode] = useState(false);
+
   // Motion chain & speech preview live playback state
   const [isPlayingChain, setIsPlayingChain] = useState(false);
   const [isSpeakingPreview, setIsSpeakingPreview] = useState(false);
@@ -122,8 +135,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const triggeredAudioThisLoopRef = useRef<Set<string>>(new Set());
   const speechAudioRef = useRef<AudioBufferSourceNode | null>(null);
   const speechTimerRef = useRef<number | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
+  const playheadRef = useRef(0);
+  playheadRef.current = playhead;
 
-  // Active character target (selected character, or parent of selected prop, or first character in scene)
   const activeCharacter = useMemo(() => {
     const primaryId = selectedIds[0];
     if (primaryId) {
@@ -142,7 +157,6 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     return sceneState.items.find((i) => i.kind === 'character') ?? null;
   }, [selectedIds, sceneState.items]);
 
-  // Keep selectedIds pruned when switching projects or deleting items
   useEffect(() => {
     const validIds = new Set([
       ...sceneState.items.map((i) => i.id),
@@ -155,7 +169,6 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     });
   }, [currentProject?.id, sceneState.items, sceneState.lights, sceneState.cameras]);
 
-  // Sync active viewport FOV readout when switching cameras
   useEffect(() => {
     if (sceneState.activeCameraId === 'studio') {
       setActiveViewportFov(45);
@@ -164,6 +177,19 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       if (cam) setActiveViewportFov(cam.fov);
     }
   }, [sceneState.activeCameraId, sceneState.cameras]);
+
+  // Esc exits Play Show fullscreen preview cleanly
+  useEffect(() => {
+    if (!isPreviewMode) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setIsPreviewMode(false);
+        setIsPlaying(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isPreviewMode]);
 
   const stopSpeechPreview = useCallback(() => {
     if (speechTimerRef.current !== null) {
@@ -190,7 +216,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setSpeakingMouth(null);
   }, []);
 
-  useEffect(() => () => stopSpeechPreview(), [stopSpeechPreview]);
+  useEffect(
+    () => () => {
+      stopSpeechPreview();
+      if (countdownTimerRef.current !== null) {
+        window.clearInterval(countdownTimerRef.current);
+      }
+    },
+    [stopSpeechPreview]
+  );
 
   const stopAllSceneAudio = useCallback(() => {
     for (const node of activeAudioNodesRef.current) {
@@ -204,7 +238,38 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     triggeredAudioThisLoopRef.current.clear();
   }, []);
 
-  // Timeline playback loop + multi-track audio triggers
+  const handleApplyLookPreset = useCallback(
+    (presetId: string) => {
+      const preset = STORY_LOOK_PRESETS.find((p) => p.id === presetId);
+      if (!preset) return;
+      const rad = ((preset.patch.sunAngleDeg ?? 42) * Math.PI) / 180;
+      const keyPos: [number, number, number] = [
+        Number((Math.cos(rad) * 8).toFixed(2)),
+        8.5,
+        Number((Math.sin(rad) * 8).toFixed(2)),
+      ];
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          look: { ...prev.look, ...preset.patch, presetId: preset.id },
+          lights: prev.lights.map((l) =>
+            l.id === 'light_key_sun'
+              ? {
+                  ...l,
+                  color: preset.keyColor,
+                  intensity: preset.keyIntensity,
+                  position: keyPos,
+                }
+              : l
+          ),
+        }),
+        true
+      );
+    },
+    [updateStoryScene]
+  );
+
+  // Timeline playback loop + multi-track audio triggers + Camera/Look Cues
   useEffect(() => {
     if (!isPlaying) {
       stopAllSceneAudio();
@@ -214,7 +279,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     let active = true;
     let rafId = 0;
     let lastTs = performance.now();
-    let curNorm = playhead;
+    let curNorm = playheadRef.current;
 
     const triggerAudioItem = async (item: StorySceneItem) => {
       if (!item.audioClipId || !item.visible) return;
@@ -231,7 +296,17 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       src.buffer = res.buffer;
       src.connect(gain);
       gain.connect(ctx.destination);
-      src.start(0);
+
+      const trimStart = clampNum(item.clipTrimStart ?? 0, 0, 0.85);
+      const offsetSec = trimStart * res.buffer.duration;
+      const playDurSec = Math.max(0.05, item.clipDuration * sceneState.duration);
+      src.loop = Boolean(item.loop);
+      if (src.loop) {
+        src.start(0, offsetSec);
+      } else {
+        const remaining = Math.max(0.05, res.buffer.duration - offsetSec);
+        src.start(0, offsetSec, Math.min(playDurSec, remaining));
+      }
       activeAudioNodesRef.current.push(src);
     };
 
@@ -244,7 +319,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       let nextNorm = curNorm + dt / dur;
 
       if (nextNorm >= 1) {
-        if (sceneState.loop) {
+        if (sceneState.loop && !isRecording) {
           nextNorm = nextNorm % 1;
           triggeredAudioThisLoopRef.current.clear();
         } else {
@@ -252,10 +327,12 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           curNorm = 1;
           setPlayhead(1);
           setIsPlaying(false);
+          if (isRecording) setIsRecording(false);
           return;
         }
       }
 
+      // Trigger Audio Clips
       for (const item of sceneState.items) {
         if (item.kind !== 'audio' || !item.visible || !item.audioClipId) continue;
         const already = triggeredAudioThisLoopRef.current.has(item.id);
@@ -265,6 +342,19 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         if (!already && crossedStart) {
           triggeredAudioThisLoopRef.current.add(item.id);
           void triggerAudioItem(item);
+        }
+      }
+
+      // Evaluate Camera & Look Cues crossed on this frame
+      for (const cue of sceneState.cameraLookCues ?? []) {
+        const crossed =
+          (prevNorm < cue.time && nextNorm >= cue.time) ||
+          (nextNorm < prevNorm && cue.time <= nextNorm);
+        if (!crossed) continue;
+        if (cue.kind === 'camera' && cue.cameraId) {
+          updateStoryScene((prev) => ({ ...prev, activeCameraId: cue.cameraId! }));
+        } else if (cue.kind === 'look' && cue.lookPresetId) {
+          handleApplyLookPreset(cue.lookPresetId);
         }
       }
 
@@ -279,7 +369,17 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       cancelAnimationFrame(rafId);
       stopAllSceneAudio();
     };
-  }, [isPlaying, sceneState.duration, sceneState.loop, sceneState.items, stopAllSceneAudio]);
+  }, [
+    isPlaying,
+    isRecording,
+    sceneState.duration,
+    sceneState.loop,
+    sceneState.items,
+    sceneState.cameraLookCues,
+    stopAllSceneAudio,
+    updateStoryScene,
+    handleApplyLookPreset,
+  ]);
 
   const handleViewportSelectIds = useCallback(
     (ids: string[]) => {
@@ -311,32 +411,71 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     []
   );
 
+  // Upserts a keyframe at current playhead (used by Auto-Key & Live Puppet Record)
+  const upsertKeyframeAtCurrentTime = useCallback(
+    (
+      item: StorySceneItem,
+      kind: 'transform' | 'pose' | 'face',
+      tRaw: number,
+      minDelta = 0.015
+    ): StorySceneKeyframe[] => {
+      const t = clampNum(Math.round(tRaw * 1000) / 1000, 0, 1);
+      const nearIdx = item.keyframes.findIndex(
+        (kf) => Math.abs(kf.time - t) < minDelta && (kf.kind ?? 'transform') === kind
+      );
+      const nextKf: StorySceneKeyframe = {
+        id: nearIdx >= 0 ? item.keyframes[nearIdx].id : `kf_${uid()}`,
+        time: t,
+        kind,
+        position: [...item.position] as [number, number, number],
+        rotationDeg: [...item.rotationDeg] as [number, number, number],
+        scale: [...item.scale] as [number, number, number],
+        puppetPose: item.puppetPose ? { ...item.puppetPose } : undefined,
+        expressionId: item.expressionId,
+        visemeId: item.visemeId,
+      };
+      return nearIdx >= 0
+        ? item.keyframes.map((kf, idx) => (idx === nearIdx ? nextKf : kf))
+        : [...item.keyframes, nextKf].sort((a, b) => a.time - b.time);
+    },
+    []
+  );
+
   const handleUpdateSceneItem = useCallback(
     (id: string, patch: Partial<StorySceneItem>) => {
+      const tNow = playheadRef.current;
       updateStoryScene((prev) => ({
         ...prev,
         items: prev.items.map((item) => {
           if (item.id !== id) return item;
           const updated = { ...item, ...patch };
-          if (
-            (patch.position || patch.rotationDeg || patch.scale) &&
-            updated.keyframes.length <= 1
-          ) {
-            updated.keyframes = [
-              {
-                id: updated.keyframes[0]?.id ?? `kf_${uid()}`,
-                time: updated.keyframes[0]?.time ?? 0,
-                position: updated.position,
-                rotationDeg: updated.rotationDeg,
-                scale: updated.scale,
-              },
-            ];
+          const isTransformEdit = Boolean(patch.position || patch.rotationDeg || patch.scale);
+          if (isTransformEdit) {
+            if (prev.autoKey || isRecording) {
+              updated.keyframes = upsertKeyframeAtCurrentTime(
+                updated,
+                'transform',
+                tNow,
+                isRecording ? 0.018 : 0.025
+              );
+            } else if (updated.keyframes.length <= 1) {
+              updated.keyframes = [
+                {
+                  id: updated.keyframes[0]?.id ?? `kf_${uid()}`,
+                  time: updated.keyframes[0]?.time ?? 0,
+                  kind: 'transform',
+                  position: updated.position,
+                  rotationDeg: updated.rotationDeg,
+                  scale: updated.scale,
+                },
+              ];
+            }
           }
           return updated;
         }),
       }));
     },
-    [updateStoryScene]
+    [isRecording, updateStoryScene, upsertKeyframeAtCurrentTime]
   );
 
   const handleUpdateLight = useCallback(
@@ -569,6 +708,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           puppetMode: 'FK',
           puppetSymmetry: false,
           puppetClamp: true,
+          keepFeetPlanted: true,
+          autoBalance: true,
+          secondaryMotion: {
+            enabled: false,
+            bounciness: 0.45,
+            damping: 0.55,
+            drag: 0.35,
+          },
           clipStart: 0,
           clipDuration: 1,
           loop: true,
@@ -577,6 +724,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             {
               id: `kf_${uid()}`,
               time: 0,
+              kind: 'transform',
               position: spawnPos,
               rotationDeg: [0, 0, 0],
               scale: [1, 1, 1],
@@ -603,6 +751,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             0.08,
             1
           ),
+          clipTrimStart: 0,
           loop: false,
           volume: 0.85,
           keyframes: [],
@@ -618,6 +767,12 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           styleTint: asset.styleTint,
           roughness: 0.65,
           textureStyle: 'default',
+          propPhysics: {
+            mode: 'static',
+            gravityScale: 1.0,
+            bounciness: 0.42,
+            friction: 0.55,
+          },
           position: spawnPos,
           rotationDeg: [0, 0, 0],
           scale: [1, 1, 1],
@@ -633,6 +788,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             {
               id: `kf_${uid()}`,
               time: 0,
+              kind: 'transform',
               position: spawnPos,
               rotationDeg: [0, 0, 0],
               scale: [1, 1, 1],
@@ -654,6 +810,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [handleApplyBackdrop, playhead, sceneState.duration, sceneState.items, updateStoryScene]
   );
 
+  // Keyframe CRUD
   const handleAddKeyframeForSelected = useCallback(() => {
     const targetIds = selectedIds.filter((id) =>
       sceneState.items.some((i) => i.id === id && i.kind !== 'audio')
@@ -665,24 +822,20 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ...prev,
         items: prev.items.map((item) => {
           if (!targetIds.includes(item.id) || item.kind === 'audio') return item;
-          const nearIdx = item.keyframes.findIndex((kf) => Math.abs(kf.time - t) < 0.02);
-          const nextKf = {
-            id: nearIdx >= 0 ? item.keyframes[nearIdx].id : `kf_${uid()}`,
-            time: t,
-            position: [...item.position] as [number, number, number],
-            rotationDeg: [...item.rotationDeg] as [number, number, number],
-            scale: [...item.scale] as [number, number, number],
+          return {
+            ...item,
+            keyframes: upsertKeyframeAtCurrentTime(
+              item,
+              item.puppetPose ? 'pose' : 'transform',
+              t,
+              0.02
+            ),
           };
-          const nextList =
-            nearIdx >= 0
-              ? item.keyframes.map((kf, idx) => (idx === nearIdx ? nextKf : kf))
-              : [...item.keyframes, nextKf].sort((a, b) => a.time - b.time);
-          return { ...item, keyframes: nextList };
         }),
       }),
       true
     );
-  }, [playhead, sceneState.items, selectedIds, updateStoryScene]);
+  }, [playhead, sceneState.items, selectedIds, updateStoryScene, upsertKeyframeAtCurrentTime]);
 
   const handleMoveKeyframe = useCallback(
     (itemId: string, kfId: string, nextTime: number) => {
@@ -704,13 +857,18 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [updateStoryScene]
   );
 
-  const handleDeleteKeyframe = useCallback(
-    (itemId: string, kfId: string) => {
+  const handleUpdateKeyframe = useCallback(
+    (itemId: string, kfId: string, patch: Partial<StorySceneKeyframe>) => {
       updateStoryScene((prev) => ({
         ...prev,
         items: prev.items.map((item) =>
           item.id === itemId
-            ? { ...item, keyframes: item.keyframes.filter((kf) => kf.id !== kfId) }
+            ? {
+                ...item,
+                keyframes: item.keyframes
+                  .map((kf) => (kf.id === kfId ? { ...kf, ...patch } : kf))
+                  .sort((a, b) => a.time - b.time),
+              }
             : item
         ),
       }));
@@ -718,7 +876,79 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [updateStoryScene]
   );
 
-  // Motion Preset & Chain Actions
+  const handleToggleHoldKeyframe = useCallback(
+    (itemId: string, kfId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === itemId
+              ? {
+                  ...item,
+                  keyframes: item.keyframes.map((kf) =>
+                    kf.id === kfId ? { ...kf, holdPose: !kf.holdPose } : kf
+                  ),
+                }
+              : item
+          ),
+        }),
+        true
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleDuplicateKeyframe = useCallback(
+    (itemId: string, kfId: string) => {
+      const newKfId = `kf_${uid()}`;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const orig = item.keyframes.find((k) => k.id === kfId);
+            if (!orig) return item;
+            const copy: StorySceneKeyframe = {
+              ...orig,
+              id: newKfId,
+              time: clampNum(orig.time + 0.06, 0, 1),
+            };
+            return {
+              ...item,
+              keyframes: [...item.keyframes, copy].sort((a, b) => a.time - b.time),
+            };
+          }),
+        }),
+        true
+      );
+      setModifyContext({ kind: 'keyframe', itemId, keyframeId: newKfId });
+    },
+    [updateStoryScene]
+  );
+
+  const handleDeleteKeyframe = useCallback(
+    (itemId: string, kfId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === itemId
+              ? { ...item, keyframes: item.keyframes.filter((kf) => kf.id !== kfId) }
+              : item
+          ),
+        }),
+        true
+      );
+      setModifyContext((prev) =>
+        prev?.kind === 'keyframe' && prev.keyframeId === kfId
+          ? { kind: 'sceneItem', itemId }
+          : prev
+      );
+    },
+    [updateStoryScene]
+  );
+
+  // Motion Preset & Chain Timeline Clips
   const handleApplyMotionToCharacter = useCallback(
     (preset: StoryMotionPresetDef, speed: number, mirror: boolean) => {
       if (!activeCharacter) return;
@@ -736,8 +966,16 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     (step: StoryMotionChainStep) => {
       if (!activeCharacter) return;
       const existing = activeCharacter.motionChain ?? [];
+      const spans = resolveMotionChainSpans(existing);
+      const lastEnd =
+        spans.length > 0
+          ? spans[spans.length - 1].startTime + spans[spans.length - 1].durationNorm
+          : 0;
+      const startTime = clampNum(lastEnd, 0, 0.92);
+      const durationNorm = clampNum(step.durationNorm ?? 0.25, 0.05, 1 - startTime);
+      const withSpan: StoryMotionChainStep = { ...step, startTime, durationNorm };
       handleUpdateSceneItem(activeCharacter.id, {
-        motionChain: [...existing, step],
+        motionChain: [...existing, withSpan],
         animSlot: existing.length === 0 ? step.slot : activeCharacter.animSlot,
         animSpeed: existing.length === 0 ? step.speed : activeCharacter.animSpeed,
         puppetPose: undefined,
@@ -770,7 +1008,463 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [activeCharacter, handleUpdateSceneItem]
   );
 
-  // Active Motion Chain sequenced playback loop
+  const handleUpdateMotionStep = useCallback(
+    (itemId: string, stepId: string, patch: Partial<StoryMotionChainStep>) => {
+      updateStoryScene((prev) => ({
+        ...prev,
+        items: prev.items.map((item) => {
+          if (item.id !== itemId) return item;
+          return {
+            ...item,
+            motionChain: (item.motionChain ?? []).map((st) =>
+              st.id === stepId ? { ...st, ...patch } : st
+            ),
+          };
+        }),
+      }));
+    },
+    [updateStoryScene]
+  );
+
+  const handleSplitMotionStep = useCallback(
+    (itemId: string, stepId: string, splitTimeNorm: number) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const spans = resolveMotionChainSpans(item.motionChain ?? []);
+            const nextChain: StoryMotionChainStep[] = [];
+            for (const sp of spans) {
+              if (sp.step.id !== stepId) {
+                nextChain.push({
+                  ...sp.step,
+                  startTime: sp.startTime,
+                  durationNorm: sp.durationNorm,
+                });
+                continue;
+              }
+              const s = sp.startTime;
+              const d = sp.durationNorm;
+              const cut =
+                splitTimeNorm > s + 0.03 && splitTimeNorm < s + d - 0.03
+                  ? splitTimeNorm
+                  : s + d * 0.5;
+              const d1 = Math.max(0.03, cut - s);
+              const d2 = Math.max(0.03, s + d - cut);
+              nextChain.push({
+                ...sp.step,
+                startTime: s,
+                durationNorm: d1,
+              });
+              nextChain.push({
+                ...sp.step,
+                id: `chain_${uid()}`,
+                label: `${sp.step.label} (2)`,
+                startTime: cut,
+                durationNorm: d2,
+              });
+            }
+            return { ...item, motionChain: nextChain };
+          }),
+        }),
+        true
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleDuplicateMotionStep = useCallback(
+    (itemId: string, stepId: string) => {
+      const newStepId = `chain_${uid()}`;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const spans = resolveMotionChainSpans(item.motionChain ?? []);
+            const target = spans.find((sp) => sp.step.id === stepId);
+            if (!target) return item;
+            const startTime = clampNum(target.startTime + target.durationNorm, 0, 0.94);
+            const copy: StoryMotionChainStep = {
+              ...target.step,
+              id: newStepId,
+              startTime,
+              durationNorm: clampNum(target.durationNorm, 0.04, 1 - startTime),
+            };
+            return {
+              ...item,
+              motionChain: [...(item.motionChain ?? []), copy],
+            };
+          }),
+        }),
+        true
+      );
+      setModifyContext({ kind: 'motionClip', itemId, stepId: newStepId });
+    },
+    [updateStoryScene]
+  );
+
+  const handleDeleteMotionStep = useCallback(
+    (itemId: string, stepId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === itemId
+              ? {
+                  ...item,
+                  motionChain: (item.motionChain ?? []).filter((st) => st.id !== stepId),
+                }
+              : item
+          ),
+        }),
+        true
+      );
+      setModifyContext((prev) =>
+        prev?.kind === 'motionClip' && prev.stepId === stepId
+          ? { kind: 'sceneItem', itemId }
+          : prev
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleDuplicateAudioClip = useCallback(
+    (itemId: string) => {
+      const copyId = `story_${uid()}`;
+      updateStoryScene(
+        (prev) => {
+          const orig = prev.items.find((i) => i.id === itemId);
+          if (!orig) return prev;
+          const nextStart = clampNum(orig.clipStart + orig.clipDuration, 0, 0.94);
+          const copy: StorySceneItem = {
+            ...orig,
+            id: copyId,
+            name: `${orig.name} Copy`,
+            clipStart: nextStart,
+            clipDuration: clampNum(orig.clipDuration, 0.04, 1 - nextStart),
+          };
+          return { ...prev, items: [...prev.items, copy] };
+        },
+        true
+      );
+      setSelectedIds([copyId]);
+      setModifyContext({ kind: 'sceneItem', itemId: copyId });
+    },
+    [updateStoryScene]
+  );
+
+  // Camera & Look Cues + Story Beats
+  const handleAddCameraLookCue = useCallback(
+    (kind: 'camera' | 'look') => {
+      const cueId = `cue_${uid()}`;
+      const cam =
+        sceneState.activeCameraId === 'studio'
+          ? sceneState.cameras[0]
+          : sceneState.cameras.find((c) => c.id === sceneState.activeCameraId);
+      const lp =
+        STORY_LOOK_PRESETS.find((p) => p.id === sceneState.look.presetId) ??
+        STORY_LOOK_PRESETS[0];
+      const cue: StoryCameraLookCue = {
+        id: cueId,
+        time: clampNum(playhead, 0, 1),
+        kind,
+        label: kind === 'camera' ? cam?.name ?? 'Studio Orbit' : lp.label,
+        cameraId: kind === 'camera' ? cam?.id ?? 'studio' : undefined,
+        lookPresetId: kind === 'look' ? lp.id : undefined,
+      };
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          cameraLookCues: [...(prev.cameraLookCues ?? []), cue].sort(
+            (a, b) => a.time - b.time
+          ),
+        }),
+        true
+      );
+      setModifyContext({ kind: 'cameraLookCue', cueId });
+    },
+    [playhead, sceneState.activeCameraId, sceneState.cameras, sceneState.look.presetId, updateStoryScene]
+  );
+
+  const handleMoveCameraLookCue = useCallback(
+    (cueId: string, nextTime: number) => {
+      updateStoryScene((prev) => ({
+        ...prev,
+        cameraLookCues: (prev.cameraLookCues ?? [])
+          .map((c) => (c.id === cueId ? { ...c, time: clampNum(nextTime, 0, 1) } : c))
+          .sort((a, b) => a.time - b.time),
+      }));
+    },
+    [updateStoryScene]
+  );
+
+  const handleUpdateCameraLookCue = useCallback(
+    (cueId: string, patch: Partial<StoryCameraLookCue>) => {
+      updateStoryScene((prev) => ({
+        ...prev,
+        cameraLookCues: (prev.cameraLookCues ?? [])
+          .map((c) => (c.id === cueId ? { ...c, ...patch } : c))
+          .sort((a, b) => a.time - b.time),
+      }));
+    },
+    [updateStoryScene]
+  );
+
+  const handleDeleteCameraLookCue = useCallback(
+    (cueId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          cameraLookCues: (prev.cameraLookCues ?? []).filter((c) => c.id !== cueId),
+        }),
+        true
+      );
+      setModifyContext((prev) =>
+        prev?.kind === 'cameraLookCue' && prev.cueId === cueId ? null : prev
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleAddBeatAtPlayhead = useCallback(() => {
+    const beatId = `beat_${uid()}`;
+    const idx = (sceneState.beats ?? []).length + 1;
+    const beat: StoryBeatMarker = {
+      id: beatId,
+      time: clampNum(playhead, 0, 1),
+      name: `Beat ${idx}`,
+      cameraId: sceneState.activeCameraId,
+      color: '#2BB673',
+    };
+    updateStoryScene(
+      (prev) => ({
+        ...prev,
+        beats: [...(prev.beats ?? []), beat].sort((a, b) => a.time - b.time),
+      }),
+      true
+    );
+    setModifyContext({ kind: 'beat', beatId });
+  }, [playhead, sceneState.activeCameraId, sceneState.beats, updateStoryScene]);
+
+  const handleJumpToBeat = useCallback(
+    (beat: StoryBeatMarker) => {
+      setIsPlaying(false);
+      setPlayhead(clampNum(beat.time, 0, 1));
+      if (beat.cameraId) {
+        updateStoryScene((prev) => ({ ...prev, activeCameraId: beat.cameraId! }));
+      }
+    },
+    [updateStoryScene]
+  );
+
+  const handleMoveBeat = useCallback(
+    (beatId: string, nextTime: number) => {
+      updateStoryScene((prev) => ({
+        ...prev,
+        beats: (prev.beats ?? [])
+          .map((b) => (b.id === beatId ? { ...b, time: clampNum(nextTime, 0, 1) } : b))
+          .sort((a, b) => a.time - b.time),
+      }));
+    },
+    [updateStoryScene]
+  );
+
+  const handleUpdateBeat = useCallback(
+    (beatId: string, patch: Partial<StoryBeatMarker>) => {
+      updateStoryScene((prev) => ({
+        ...prev,
+        beats: (prev.beats ?? [])
+          .map((b) => (b.id === beatId ? { ...b, ...patch } : b))
+          .sort((a, b) => a.time - b.time),
+      }));
+    },
+    [updateStoryScene]
+  );
+
+  const handleDeleteBeat = useCallback(
+    (beatId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          beats: (prev.beats ?? []).filter((b) => b.id !== beatId),
+        }),
+        true
+      );
+      setModifyContext((prev) =>
+        prev?.kind === 'beat' && prev.beatId === beatId ? null : prev
+      );
+    },
+    [updateStoryScene]
+  );
+
+  // Live Puppet Record Mode + Path Smoothing + Physics Bake + Collision Triggers
+  const handleToggleRecord = useCallback(() => {
+    if (recordCountdown !== null) {
+      if (countdownTimerRef.current !== null) {
+        window.clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+      setRecordCountdown(null);
+      return;
+    }
+    if (isRecording) {
+      setIsRecording(false);
+      setIsPlaying(false);
+      return;
+    }
+
+    if (!useCountdown) {
+      if (playheadRef.current >= 0.98) setPlayhead(0);
+      setIsRecording(true);
+      setIsPlaying(true);
+      return;
+    }
+
+    let count = 3;
+    setRecordCountdown(count);
+    countdownTimerRef.current = window.setInterval(() => {
+      count -= 1;
+      if (count <= 0) {
+        if (countdownTimerRef.current !== null) {
+          window.clearInterval(countdownTimerRef.current);
+          countdownTimerRef.current = null;
+        }
+        setRecordCountdown(null);
+        if (playheadRef.current >= 0.98) setPlayhead(0);
+        setIsRecording(true);
+        setIsPlaying(true);
+      } else {
+        setRecordCountdown(count);
+      }
+    }, 650);
+  }, [isRecording, recordCountdown, useCountdown]);
+
+  const handleSmoothItemPath = useCallback(
+    (itemId: string, strength: number) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          smoothPathStrength: strength,
+          items: prev.items.map((item) =>
+            item.id === itemId
+              ? { ...item, keyframes: smoothKeyframesPath(item.keyframes, strength) }
+              : item
+          ),
+        }),
+        true
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleBakePropPhysics = useCallback(
+    (itemId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const phys = item.propPhysics ?? {
+              mode: 'dynamic',
+              gravityScale: 1.0,
+              bounciness: 0.42,
+              friction: 0.55,
+            };
+            const baked = bakePropPhysicsKeyframes(
+              item,
+              phys,
+              playheadRef.current,
+              prev.duration,
+              () => `kf_${uid()}`
+            );
+            const preservedBefore = item.keyframes.filter(
+              (k) => k.time < playheadRef.current - 0.01
+            );
+            return {
+              ...item,
+              keyframes: [...preservedBefore, ...baked].sort((a, b) => a.time - b.time),
+            };
+          }),
+        }),
+        true
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleCollisionTriggered = useCallback(
+    (sourceItemId: string, ruleId: string) => {
+      const srcItem = sceneState.items.find((i) => i.id === sourceItemId);
+      const rule = srcItem?.collisionRules?.find((r) => r.id === ruleId);
+      if (!rule) return;
+
+      if (rule.actionKind === 'motion' && rule.motionSlot) {
+        const targetChar =
+          srcItem?.kind === 'character'
+            ? srcItem
+            : sceneState.items.find((i) => i.id === rule.targetItemId && i.kind === 'character') ??
+              activeCharacter;
+        if (targetChar) {
+          handleUpdateSceneItem(targetChar.id, { animSlot: rule.motionSlot });
+        }
+      } else if (rule.actionKind === 'expression' && rule.expressionId) {
+        const targetChar =
+          srcItem?.kind === 'character'
+            ? srcItem
+            : sceneState.items.find((i) => i.id === rule.targetItemId && i.kind === 'character') ??
+              activeCharacter;
+        if (targetChar) {
+          handleUpdateSceneItem(targetChar.id, { expressionId: rule.expressionId });
+        }
+      } else if (rule.actionKind === 'sound' && rule.audioClipId) {
+        void (async () => {
+          const res = await AudioEngine.getClipBuffer(rule.audioClipId!);
+          if (!res.buffer) return;
+          const ctx = AudioEngine.getContext();
+          if (!ctx) return;
+          if (ctx.state === 'suspended') await ctx.resume();
+          const src = ctx.createBufferSource();
+          src.buffer = res.buffer;
+          src.connect(ctx.destination);
+          src.start(0);
+        })();
+      }
+    },
+    [activeCharacter, handleUpdateSceneItem, sceneState.items]
+  );
+
+  const handleSelectTimelineTarget = useCallback(
+    (target: TimelineSelectionTarget) => {
+      if (!target) return;
+      if (target.kind === 'motionClip') {
+        setSelectedIds([target.itemId]);
+        setModifyContext({
+          kind: 'motionClip',
+          itemId: target.itemId,
+          stepId: target.stepId,
+        });
+      } else if (target.kind === 'keyframe') {
+        setSelectedIds([target.itemId]);
+        setModifyContext({
+          kind: 'keyframe',
+          itemId: target.itemId,
+          keyframeId: target.keyframeId,
+        });
+      } else if (target.kind === 'audioClip') {
+        setSelectedIds([target.itemId]);
+        setModifyContext({ kind: 'sceneItem', itemId: target.itemId });
+      } else if (target.kind === 'cameraLookCue') {
+        setModifyContext({ kind: 'cameraLookCue', cueId: target.cueId });
+      } else if (target.kind === 'beat') {
+        setModifyContext({ kind: 'beat', beatId: target.beatId });
+      }
+    },
+    []
+  );
+
+  // Active Motion Chain sequenced playback loop (from ANIMATE panel quick preview)
   useEffect(() => {
     if (!isPlayingChain || !activeCharacter) return;
     const chain = activeCharacter.motionChain ?? [];
@@ -817,7 +1511,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     handleUpdateSceneItem,
   ]);
 
-  // Speech / Audio Preview driver (animates mouth visemes while speaking!)
+  // Speech / Audio Preview driver
   const handlePreviewSpeech = useCallback(async () => {
     if (isSpeakingPreview) {
       stopSpeechPreview();
@@ -885,7 +1579,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     startLipCycle(Math.max(1200, text.length * 65));
   }, [activeCharacter, isSpeakingPreview, sceneState.customVisemeOverrides, stopSpeechPreview]);
 
-  // Puppet Joint Edits
+  // Puppet Joint Edits (respects Auto-Key & Live Record!)
   const handleUpdatePuppetJoint = useCallback(
     (
       itemId: string,
@@ -893,6 +1587,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       patch: Partial<StoryPuppetJointPose>,
       mirrorToOpposite = false
     ) => {
+      const tNow = playheadRef.current;
       updateStoryScene((prev) => ({
         ...prev,
         items: prev.items.map((item) => {
@@ -913,11 +1608,20 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               offsetZ: nextJoint.offsetZ,
             };
           }
-          return { ...item, puppetPose: nextPose };
+          const updated: StorySceneItem = { ...item, puppetPose: nextPose };
+          if (prev.autoKey || isRecording) {
+            updated.keyframes = upsertKeyframeAtCurrentTime(
+              updated,
+              'pose',
+              tNow,
+              isRecording ? 0.018 : 0.025
+            );
+          }
+          return updated;
         }),
       }));
     },
-    [updateStoryScene]
+    [isRecording, updateStoryScene, upsertKeyframeAtCurrentTime]
   );
 
   const handleResetPuppetJoint = useCallback(
@@ -931,38 +1635,6 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           return { ...item, puppetPose: nextPose };
         }),
       }));
-    },
-    [updateStoryScene]
-  );
-
-  // LOOK Preset & Controls
-  const handleApplyLookPreset = useCallback(
-    (presetId: string) => {
-      const preset = STORY_LOOK_PRESETS.find((p) => p.id === presetId);
-      if (!preset) return;
-      const rad = ((preset.patch.sunAngleDeg ?? 42) * Math.PI) / 180;
-      const keyPos: [number, number, number] = [
-        Number((Math.cos(rad) * 8).toFixed(2)),
-        8.5,
-        Number((Math.sin(rad) * 8).toFixed(2)),
-      ];
-      updateStoryScene(
-        (prev) => ({
-          ...prev,
-          look: { ...prev.look, ...preset.patch, presetId: preset.id },
-          lights: prev.lights.map((l) =>
-            l.id === 'light_key_sun'
-              ? {
-                  ...l,
-                  color: preset.keyColor,
-                  intensity: preset.keyIntensity,
-                  position: keyPos,
-                }
-              : l
-          ),
-        }),
-        true
-      );
     },
     [updateStoryScene]
   );
@@ -1012,146 +1684,227 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [handleUpdateCamera, sceneState.activeCameraId]
   );
 
+  const handleTogglePreviewMode = useCallback(() => {
+    setIsPreviewMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsRecording(false);
+        setPlayhead(0);
+        setIsPlaying(true);
+      } else {
+        setIsPlaying(false);
+      }
+      return next;
+    });
+  }, []);
+
   return (
-    <div className="h-full min-h-0 flex flex-col bg-[#B7D0B2] dark:bg-[#0A160E] overflow-hidden">
-      {/* Top 1/3-Height Symbol-Only Tool Strip */}
-      <StoryToolbar
-        transformTool={transformTool}
-        onSelectTransformTool={setTransformTool}
-        onSnapViewAngle={(angle) => viewportActionsRef.current?.snapViewAngle(angle)}
-        onFocusSelected={() => viewportActionsRef.current?.focusSelected()}
-        hasSelection={selectedIds.length > 0}
-        onAddCamera={handleAddCamera}
-        cameras={sceneState.cameras}
-        activeCameraId={sceneState.activeCameraId}
-        onSelectCamera={(camId) =>
-          updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
-        }
-        worldImported={sceneState.worldImported}
-        onToggleWorldImport={() =>
-          updateStoryScene(
-            (prev) => ({ ...prev, worldImported: !prev.worldImported }),
-            true
-          )
-        }
-        showGrid={sceneState.showGrid}
-        onToggleGrid={() =>
-          updateStoryScene((prev) => ({ ...prev, showGrid: !prev.showGrid }))
-        }
-        panMode={panMode}
-        onTogglePanMode={() => setPanMode((p) => !p)}
-        onZoomIn={() => viewportActionsRef.current?.zoomBy(0.8)}
-        onZoomOut={() => viewportActionsRef.current?.zoomBy(1.25)}
-      />
+    <div
+      className={
+        isPreviewMode
+          ? 'fixed inset-0 z-50 flex flex-col bg-[#0A160E] overflow-hidden'
+          : 'h-full min-h-0 flex flex-col bg-[#B7D0B2] dark:bg-[#0A160E] overflow-hidden'
+      }
+    >
+      {/* Top Symbol Tool Strip + Play Show Button */}
+      {!isPreviewMode && (
+        <StoryToolbar
+          transformTool={transformTool}
+          onSelectTransformTool={setTransformTool}
+          onSnapViewAngle={(angle) => viewportActionsRef.current?.snapViewAngle(angle)}
+          onFocusSelected={() => viewportActionsRef.current?.focusSelected()}
+          hasSelection={selectedIds.length > 0}
+          onAddCamera={handleAddCamera}
+          cameras={sceneState.cameras}
+          activeCameraId={sceneState.activeCameraId}
+          onSelectCamera={(camId) =>
+            updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
+          }
+          worldImported={sceneState.worldImported}
+          onToggleWorldImport={() =>
+            updateStoryScene(
+              (prev) => ({ ...prev, worldImported: !prev.worldImported }),
+              true
+            )
+          }
+          showGrid={sceneState.showGrid}
+          onToggleGrid={() =>
+            updateStoryScene((prev) => ({ ...prev, showGrid: !prev.showGrid }))
+          }
+          panMode={panMode}
+          onTogglePanMode={() => setPanMode((p) => !p)}
+          onZoomIn={() => viewportActionsRef.current?.zoomBy(0.8)}
+          onZoomOut={() => viewportActionsRef.current?.zoomBy(1.25)}
+          isPreviewMode={isPreviewMode}
+          onTogglePreviewMode={handleTogglePreviewMode}
+        />
+      )}
 
       {/* Core Left Dock · Center 3D Viewport · Right MODIFY Dock + Bottom Timeline */}
-      <div className="flex-1 min-h-0 p-2 sm:p-2.5 flex flex-col gap-2 overflow-hidden">
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 sm:gap-2.5 overflow-hidden">
-          <StoryLeftPanel
-            store={store}
-            activeTab={leftTab}
-            onChangeTab={setLeftTab}
-            sceneState={sceneState}
-            selectedIds={selectedIds}
-            modifyContext={modifyContext}
-            activeCharacter={activeCharacter}
-            transformTool={transformTool}
-            onSelectTransformTool={setTransformTool}
-            onSelectAndFocus={handleSelectAndFocus}
-            onToggleVisibility={handleToggleVisibility}
-            onToggleLock={handleToggleLock}
-            onDeleteSceneEntity={handleDeleteSceneEntity}
-            onAttachPropToParent={handleAttachPropToParent}
-            onAddLight={handleAddLight}
-            onAddCamera={handleAddCamera}
-            onSwitchToCamera={(camId) =>
-              updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
-            }
-            onSelectAsset={(asset) =>
-              setModifyContext({ kind: 'asset', asset })
-            }
-            onAddAssetToScene={(asset, pos) => handleAddAssetToScene(asset, pos)}
-            onStartDragAsset={(asset) => {
-              draggingAssetRef.current = asset;
-            }}
-            onSelectMotionPreset={(preset) =>
-              setModifyContext({ kind: 'motionPreset', preset })
-            }
-            onReorderMotionChain={handleReorderMotionChain}
-            onRemoveMotionChainStep={handleRemoveMotionChainStep}
-            onToggleMotionChainLoop={() => {
-              if (!activeCharacter) return;
-              handleUpdateSceneItem(activeCharacter.id, {
-                motionChainLoop: !activeCharacter.motionChainLoop,
-              });
-            }}
-            isPlayingChain={isPlayingChain}
-            onTogglePlayMotionChain={() => setIsPlayingChain((p) => !p)}
-            onSelectExpression={(expressionId) => {
-              if (activeCharacter) {
-                handleUpdateSceneItem(activeCharacter.id, { expressionId });
+      <div
+        className={
+          isPreviewMode
+            ? 'flex-1 min-h-0 flex flex-col relative overflow-hidden'
+            : 'flex-1 min-h-0 p-2 sm:p-2.5 flex flex-col gap-2 overflow-hidden'
+        }
+      >
+        <div
+          className={
+            isPreviewMode
+              ? 'flex-1 min-h-0 flex overflow-hidden'
+              : 'flex-1 min-h-0 flex flex-col lg:flex-row gap-2 sm:gap-2.5 overflow-hidden'
+          }
+        >
+          {!isPreviewMode && (
+            <StoryLeftPanel
+              store={store}
+              activeTab={leftTab}
+              onChangeTab={setLeftTab}
+              sceneState={sceneState}
+              selectedIds={selectedIds}
+              modifyContext={modifyContext}
+              activeCharacter={activeCharacter}
+              transformTool={transformTool}
+              onSelectTransformTool={setTransformTool}
+              onSelectAndFocus={handleSelectAndFocus}
+              onToggleVisibility={handleToggleVisibility}
+              onToggleLock={handleToggleLock}
+              onDeleteSceneEntity={handleDeleteSceneEntity}
+              onAttachPropToParent={handleAttachPropToParent}
+              onAddLight={handleAddLight}
+              onAddCamera={handleAddCamera}
+              onSwitchToCamera={(camId) =>
+                updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
               }
-              if (modifyContext?.kind === 'viseme') {
-                setModifyContext({ ...modifyContext, expressionId });
-              } else if (activeCharacter) {
-                setSelectedIds([activeCharacter.id]);
-                setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
+              onSelectAsset={(asset) => setModifyContext({ kind: 'asset', asset })}
+              onAddAssetToScene={(asset, pos) => handleAddAssetToScene(asset, pos)}
+              onStartDragAsset={(asset) => {
+                draggingAssetRef.current = asset;
+              }}
+              onSelectMotionPreset={(preset) =>
+                setModifyContext({ kind: 'motionPreset', preset })
               }
-            }}
-            onSelectViseme={(visemeId) => {
-              if (activeCharacter) {
-                handleUpdateSceneItem(activeCharacter.id, { visemeId });
-              }
-              setModifyContext({
-                kind: 'viseme',
-                visemeId,
-                expressionId: activeCharacter?.expressionId,
-              });
-            }}
-            onChangeDialogueText={(dialogueText) => {
-              if (activeCharacter) {
-                handleUpdateSceneItem(activeCharacter.id, { dialogueText });
-              }
-            }}
-            onChangeSpeechAudioClip={(speechAudioClipId) => {
-              if (activeCharacter) {
+              onReorderMotionChain={handleReorderMotionChain}
+              onRemoveMotionChainStep={handleRemoveMotionChainStep}
+              onToggleMotionChainLoop={() => {
+                if (!activeCharacter) return;
                 handleUpdateSceneItem(activeCharacter.id, {
-                  speechAudioClipId: speechAudioClipId || undefined,
+                  motionChainLoop: !activeCharacter.motionChainLoop,
                 });
-              }
-            }}
-            onPreviewSpeech={() => {
-              void handlePreviewSpeech();
-            }}
-            isSpeakingPreview={isSpeakingPreview}
-            onSelectPuppetPart={(part) => {
-              const targetId = activeCharacter?.id ?? selectedIds[0];
-              if (!targetId) return;
-              setSelectedIds([targetId]);
-              setModifyContext({ kind: 'puppetPart', itemId: targetId, part });
-            }}
-            onTogglePuppetMode={() => {
-              if (!activeCharacter) return;
-              handleUpdateSceneItem(activeCharacter.id, {
-                puppetMode: activeCharacter.puppetMode === 'IK' ? 'FK' : 'IK',
-              });
-            }}
-            onTogglePuppetSymmetry={() => {
-              if (!activeCharacter) return;
-              handleUpdateSceneItem(activeCharacter.id, {
-                puppetSymmetry: !activeCharacter.puppetSymmetry,
-              });
-            }}
-            onResetPuppetPose={() => {
-              if (!activeCharacter) return;
-              handleUpdateSceneItem(activeCharacter.id, { puppetPose: undefined });
-            }}
-            onApplyLookPreset={handleApplyLookPreset}
-            onUpdateLook={handleUpdateLook}
-            onApplyCameraFraming={handleApplyCameraFraming}
-            onChangeActiveFov={handleChangeActiveFov}
-            activeViewportFov={activeViewportFov}
-          />
+              }}
+              isPlayingChain={isPlayingChain}
+              onTogglePlayMotionChain={() => setIsPlayingChain((p) => !p)}
+              onSelectExpression={(expressionId) => {
+                if (activeCharacter) {
+                  updateStoryScene((prev) => ({
+                    ...prev,
+                    items: prev.items.map((it) => {
+                      if (it.id !== activeCharacter.id) return it;
+                      const next = { ...it, expressionId };
+                      if (prev.autoKey || isRecording) {
+                        next.keyframes = upsertKeyframeAtCurrentTime(
+                          next,
+                          'face',
+                          playheadRef.current,
+                          0.02
+                        );
+                      }
+                      return next;
+                    }),
+                  }));
+                }
+                if (modifyContext?.kind === 'viseme') {
+                  setModifyContext({ ...modifyContext, expressionId });
+                } else if (activeCharacter) {
+                  setSelectedIds([activeCharacter.id]);
+                  setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
+                }
+              }}
+              onSelectViseme={(visemeId) => {
+                if (activeCharacter) {
+                  updateStoryScene((prev) => ({
+                    ...prev,
+                    items: prev.items.map((it) => {
+                      if (it.id !== activeCharacter.id) return it;
+                      const next = { ...it, visemeId };
+                      if (prev.autoKey || isRecording) {
+                        next.keyframes = upsertKeyframeAtCurrentTime(
+                          next,
+                          'face',
+                          playheadRef.current,
+                          0.02
+                        );
+                      }
+                      return next;
+                    }),
+                  }));
+                }
+                setModifyContext({
+                  kind: 'viseme',
+                  visemeId,
+                  expressionId: activeCharacter?.expressionId,
+                });
+              }}
+              onChangeDialogueText={(dialogueText) => {
+                if (activeCharacter) {
+                  handleUpdateSceneItem(activeCharacter.id, { dialogueText });
+                }
+              }}
+              onChangeSpeechAudioClip={(speechAudioClipId) => {
+                if (activeCharacter) {
+                  handleUpdateSceneItem(activeCharacter.id, {
+                    speechAudioClipId: speechAudioClipId || undefined,
+                  });
+                }
+              }}
+              onPreviewSpeech={() => {
+                void handlePreviewSpeech();
+              }}
+              isSpeakingPreview={isSpeakingPreview}
+              onSelectPuppetPart={(part) => {
+                const targetId = activeCharacter?.id ?? selectedIds[0];
+                if (!targetId || !part) return;
+                setSelectedIds([targetId]);
+                setModifyContext({ kind: 'puppetPart', itemId: targetId, part });
+              }}
+              onTogglePuppetMode={() => {
+                if (!activeCharacter) return;
+                handleUpdateSceneItem(activeCharacter.id, {
+                  puppetMode: activeCharacter.puppetMode === 'IK' ? 'FK' : 'IK',
+                });
+              }}
+              onTogglePuppetSymmetry={() => {
+                if (!activeCharacter) return;
+                handleUpdateSceneItem(activeCharacter.id, {
+                  puppetSymmetry: !activeCharacter.puppetSymmetry,
+                });
+              }}
+              onToggleKeepFeetPlanted={() => {
+                if (!activeCharacter) return;
+                handleUpdateSceneItem(activeCharacter.id, {
+                  keepFeetPlanted: !(activeCharacter.keepFeetPlanted ?? true),
+                });
+              }}
+              onToggleAutoBalance={() => {
+                if (!activeCharacter) return;
+                handleUpdateSceneItem(activeCharacter.id, {
+                  autoBalance: !(activeCharacter.autoBalance ?? true),
+                });
+              }}
+              onResetPuppetPose={() => {
+                if (!activeCharacter) return;
+                handleUpdateSceneItem(activeCharacter.id, { puppetPose: undefined });
+              }}
+              onApplyLookPreset={handleApplyLookPreset}
+              onUpdateLook={handleUpdateLook}
+              onApplyCameraFraming={handleApplyCameraFraming}
+              onChangeActiveFov={handleChangeActiveFov}
+              activeViewportFov={activeViewportFov}
+              onAddBeatAtPlayhead={handleAddBeatAtPlayhead}
+              onJumpToBeat={handleJumpToBeat}
+              onSelectBeat={(beatId) => setModifyContext({ kind: 'beat', beatId })}
+            />
+          )}
 
           <StoryViewport3D
             project={currentProject}
@@ -1162,6 +1915,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             transformTool={transformTool}
             panMode={panMode}
             isPlaying={isPlaying || isPlayingChain}
+            isPreviewMode={isPreviewMode}
             playhead={playhead}
             speakingTargetId={speakingTargetId}
             speakingMouth={speakingMouth}
@@ -1172,89 +1926,189 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onUpdateLight={handleUpdateLight}
             onUpdateCamera={handleUpdateCamera}
             onDropAssetAt={(asset, pos) => handleAddAssetToScene(asset, pos)}
+            onCollisionTriggered={handleCollisionTriggered}
           />
 
-          <StoryRightPanel
-            store={store}
-            sceneState={sceneState}
-            selectedIds={selectedIds}
-            modifyContext={modifyContext}
-            activeCharacter={activeCharacter}
-            onAddAssetToScene={(asset) => handleAddAssetToScene(asset)}
-            onApplyBackdrop={handleApplyBackdrop}
-            onUpdateSceneItem={handleUpdateSceneItem}
-            onUpdateLight={handleUpdateLight}
-            onUpdateCamera={handleUpdateCamera}
-            onSwitchToCamera={(camId) =>
-              updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
-            }
-            onMatchCameraToCurrentView={handleMatchCameraToCurrentView}
-            onApplyMotionToCharacter={handleApplyMotionToCharacter}
-            onAddMotionToChain={handleAddMotionToChain}
-            onSelectPuppetPart={(part) => {
-              const targetId = activeCharacter?.id ?? selectedIds[0];
-              if (!targetId) return;
-              setModifyContext({ kind: 'puppetPart', itemId: targetId, part });
-            }}
-            onUpdatePuppetJoint={handleUpdatePuppetJoint}
-            onResetPuppetJoint={handleResetPuppetJoint}
-            onUpdateVisemeOverride={(visemeId, patch) => {
-              updateStoryScene((prev) => ({
-                ...prev,
-                customVisemeOverrides: {
-                  ...(prev.customVisemeOverrides ?? {}),
-                  [visemeId]: {
-                    ...(prev.customVisemeOverrides?.[visemeId] ?? {}),
-                    ...patch,
+          {!isPreviewMode && (
+            <StoryRightPanel
+              store={store}
+              sceneState={sceneState}
+              selectedIds={selectedIds}
+              modifyContext={modifyContext}
+              activeCharacter={activeCharacter}
+              playhead={playhead}
+              onAddAssetToScene={(asset) => handleAddAssetToScene(asset)}
+              onApplyBackdrop={handleApplyBackdrop}
+              onUpdateSceneItem={handleUpdateSceneItem}
+              onUpdateLight={handleUpdateLight}
+              onUpdateCamera={handleUpdateCamera}
+              onSwitchToCamera={(camId) =>
+                updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
+              }
+              onMatchCameraToCurrentView={handleMatchCameraToCurrentView}
+              onApplyMotionToCharacter={handleApplyMotionToCharacter}
+              onAddMotionToChain={handleAddMotionToChain}
+              onSelectPuppetPart={(part) => {
+                const targetId = activeCharacter?.id ?? selectedIds[0];
+                if (!targetId) return;
+                setModifyContext({ kind: 'puppetPart', itemId: targetId, part });
+              }}
+              onUpdatePuppetJoint={handleUpdatePuppetJoint}
+              onResetPuppetJoint={handleResetPuppetJoint}
+              onUpdateVisemeOverride={(visemeId, patch) => {
+                updateStoryScene((prev) => ({
+                  ...prev,
+                  customVisemeOverrides: {
+                    ...(prev.customVisemeOverrides ?? {}),
+                    [visemeId]: {
+                      ...(prev.customVisemeOverrides?.[visemeId] ?? {}),
+                      ...patch,
+                    },
                   },
-                },
-              }));
-            }}
-            onResetVisemeOverride={(visemeId) => {
-              updateStoryScene((prev) => {
-                const next = { ...(prev.customVisemeOverrides ?? {}) };
-                delete next[visemeId];
-                return { ...prev, customVisemeOverrides: next };
-              });
-            }}
-            onChangeVisemeStrength={(visemeStrength) =>
-              updateStoryScene((prev) => ({ ...prev, visemeStrength }))
-            }
-            onSaveVisemeOverride={() => {
-              updateStoryScene((prev) => ({ ...prev }), true);
-            }}
-          />
+                }));
+              }}
+              onResetVisemeOverride={(visemeId) => {
+                updateStoryScene((prev) => {
+                  const next = { ...(prev.customVisemeOverrides ?? {}) };
+                  delete next[visemeId];
+                  return { ...prev, customVisemeOverrides: next };
+                });
+              }}
+              onChangeVisemeStrength={(visemeStrength) =>
+                updateStoryScene((prev) => ({ ...prev, visemeStrength }))
+              }
+              onSaveVisemeOverride={() => {
+                updateStoryScene((prev) => ({ ...prev }), true);
+              }}
+              onBakePropPhysics={handleBakePropPhysics}
+              onSmoothItemPath={handleSmoothItemPath}
+              onUpdateMotionStep={handleUpdateMotionStep}
+              onSplitMotionStep={handleSplitMotionStep}
+              onDuplicateMotionStep={handleDuplicateMotionStep}
+              onDeleteMotionStep={handleDeleteMotionStep}
+              onUpdateKeyframe={handleUpdateKeyframe}
+              onJumpToTime={(t) => {
+                setIsPlaying(false);
+                setPlayhead(t);
+              }}
+              onDuplicateKeyframe={handleDuplicateKeyframe}
+              onDeleteKeyframe={handleDeleteKeyframe}
+              onUpdateCameraLookCue={handleUpdateCameraLookCue}
+              onDeleteCameraLookCue={handleDeleteCameraLookCue}
+              onUpdateBeat={handleUpdateBeat}
+              onJumpToBeat={handleJumpToBeat}
+              onDeleteBeat={handleDeleteBeat}
+            />
+          )}
         </div>
 
-        {/* Full-Width Drag-Resizable Bottom Timeline */}
-        <StoryTimeline
-          sceneState={sceneState}
-          selectedIds={selectedIds}
-          isPlaying={isPlaying}
-          playhead={playhead}
-          onTogglePlay={() => {
-            if (!isPlaying && playhead >= 0.99) setPlayhead(0);
-            setIsPlaying((p) => !p);
-          }}
-          onStop={() => {
-            setIsPlaying(false);
-            setPlayhead(0);
-          }}
-          onScrub={(t) => {
-            setIsPlaying(false);
-            setPlayhead(t);
-          }}
-          onToggleLoop={() =>
-            updateStoryScene((prev) => ({ ...prev, loop: !prev.loop }))
-          }
-          onChangeDuration={(dur) =>
-            updateStoryScene((prev) => ({ ...prev, duration: dur }))
-          }
-          onAddKeyframeForSelected={handleAddKeyframeForSelected}
-          onMoveKeyframe={handleMoveKeyframe}
-          onDeleteKeyframe={handleDeleteKeyframe}
-          onUpdateSceneItem={handleUpdateSceneItem}
-        />
+        {/* Full-Width Drag-Resizable Bottom 3-Track Timeline */}
+        {!isPreviewMode && (
+          <StoryTimeline
+            sceneState={sceneState}
+            selectedIds={selectedIds}
+            activeCharacter={activeCharacter}
+            modifyContext={modifyContext}
+            isPlaying={isPlaying}
+            playhead={playhead}
+            isRecording={isRecording}
+            recordCountdown={recordCountdown}
+            useCountdown={useCountdown}
+            onToggleUseCountdown={() => setUseCountdown((u) => !u)}
+            onToggleRecord={handleToggleRecord}
+            canUndo={store.canUndo}
+            canRedo={store.canRedo}
+            onUndo={store.undo}
+            onRedo={store.redo}
+            onTogglePlay={() => {
+              if (!isPlaying && playhead >= 0.99) setPlayhead(0);
+              setIsPlaying((p) => !p);
+            }}
+            onStop={() => {
+              setIsPlaying(false);
+              setIsRecording(false);
+              setPlayhead(0);
+            }}
+            onScrub={(t) => {
+              setIsPlaying(false);
+              setPlayhead(t);
+            }}
+            onToggleLoop={() =>
+              updateStoryScene((prev) => ({ ...prev, loop: !prev.loop }))
+            }
+            onChangeFps={(fps: StoryFps) =>
+              updateStoryScene((prev) => ({ ...prev, fps }))
+            }
+            onToggleAutoKey={() =>
+              updateStoryScene((prev) => ({ ...prev, autoKey: !prev.autoKey }))
+            }
+            onChangeDuration={(dur) =>
+              updateStoryScene((prev) => ({ ...prev, duration: dur }))
+            }
+            onChangeZoom={(timelineZoom) =>
+              updateStoryScene((prev) => ({ ...prev, timelineZoom }))
+            }
+            onSelectTimelineTarget={handleSelectTimelineTarget}
+            onAddKeyframeForSelected={handleAddKeyframeForSelected}
+            onMoveKeyframe={handleMoveKeyframe}
+            onToggleHoldKeyframe={handleToggleHoldKeyframe}
+            onDuplicateKeyframe={handleDuplicateKeyframe}
+            onDeleteKeyframe={handleDeleteKeyframe}
+            onUpdateMotionStep={handleUpdateMotionStep}
+            onSplitMotionStep={handleSplitMotionStep}
+            onDuplicateMotionStep={handleDuplicateMotionStep}
+            onDeleteMotionStep={handleDeleteMotionStep}
+            onUpdateSceneItem={handleUpdateSceneItem}
+            onDeleteSceneItem={(id) => handleDeleteSceneEntity(id, 'sceneItem')}
+            onDuplicateAudioClip={handleDuplicateAudioClip}
+            onAddCameraLookCue={handleAddCameraLookCue}
+            onMoveCameraLookCue={handleMoveCameraLookCue}
+            onDeleteCameraLookCue={handleDeleteCameraLookCue}
+            onAddBeatAtPlayhead={handleAddBeatAtPlayhead}
+            onJumpToBeat={handleJumpToBeat}
+            onMoveBeat={handleMoveBeat}
+            onSmoothRecordedPath={() => {
+              const target =
+                selectedIds
+                  .map((id) => sceneState.items.find((i) => i.id === id))
+                  .find((i) => i && i.kind !== 'audio') ?? activeCharacter;
+              if (target) {
+                handleSmoothItemPath(target.id, sceneState.smoothPathStrength ?? 0.35);
+              }
+            }}
+          />
+        )}
+
+        {/* Floating Fullscreen Play Show Controls */}
+        {isPreviewMode && (
+          <div className="pointer-events-none fixed inset-x-0 top-3 z-[60] px-4 flex items-center justify-between">
+            <div className="pointer-events-auto px-3 py-1.5 rounded-xl bg-[#0B1710]/85 border-2 border-[#365B43] backdrop-blur-sm flex items-center gap-2 text-xs font-mono font-bold text-[#F3C454] shadow-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isPlaying && playhead >= 0.99) setPlayhead(0);
+                  setIsPlaying((p) => !p);
+                }}
+                className="p-1 rounded-lg bg-[#2BB673] text-[#09150E] hover:bg-[#34D085]"
+                title={isPlaying ? 'Pause' : 'Play'}
+              >
+                {isPlaying ? <Pause size={12} /> : <Play size={12} fill="currentColor" />}
+              </button>
+              <span>
+                {formatFrameTimecode(playhead, sceneState.duration, sceneState.fps ?? 30)}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleTogglePreviewMode}
+              className="pointer-events-auto px-3.5 py-1.5 rounded-xl bg-[#F3C454] text-[#171C18] border-2 border-[#171C18] text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 shadow-xl hover:bg-[#F7D37A]"
+            >
+              <X size={13} strokeWidth={2.8} />
+              <span>Edit (Esc)</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
