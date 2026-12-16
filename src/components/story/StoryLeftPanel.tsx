@@ -1,19 +1,33 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Box,
   Camera,
-  Check,
-  Clapperboard,
+  ChevronDown,
+  ChevronRight,
   Eye,
   EyeOff,
-  Globe,
-  Layers,
+  FlipHorizontal2,
+  GripVertical,
+  Image as ImageIcon,
+  Lightbulb,
+  Link2,
+  Lock,
+  Mic,
+  Mountain,
+  Move,
   Music,
+  Play,
   Plus,
+  RotateCcw,
+  RotateCw,
   Search,
-  Sparkles,
+  Square,
   Sun,
   Trash2,
+  Unlock,
+  Upload,
   User,
   Video,
 } from 'lucide-react';
@@ -21,11 +35,19 @@ import { listStudioActors } from '../../three/animation/universalMotionAdapter';
 import type { MakerStore } from '../../store/useMakerStore';
 import type {
   AudioClipMeta,
-  CustomClipSlot,
+  StoryAttachJoint,
   StoryLeftTab,
+  StoryLookSettings,
+  StoryMotionChainStep,
+  StoryPuppetPartId,
+  StoryRenderStyle,
+  StorySceneItem,
   StorySceneState,
+  StoryTransformTool,
 } from '../../types/maker';
 import { useAudioLibrary } from '../../utils/audio/useAudioLibrary';
+import { analyzeUploadedAudio, saveAudioRecord } from '../../utils/audio/audioVault';
+import { uid } from '../../utils/terrain';
 import {
   EMBOSSED_PANEL_CLASS,
   EMBOSSED_TAB_BASE,
@@ -36,7 +58,17 @@ import {
 } from '../world/DrawnWorldIcons';
 import {
   buildQuickSceneObjectDefaults,
+  STORY_ATTACH_JOINTS,
+  STORY_BACKDROPS,
+  STORY_EXPRESSION_PRESETS,
+  STORY_LOOK_PRESETS,
+  STORY_MOTION_PRESETS,
+  STORY_PUPPET_PARTS,
+  STORY_VISEME_CHART,
   type StoryAssetPreviewTarget,
+  type StoryCameraFramingPreset,
+  type StoryModifyContext,
+  type StoryMotionPresetDef,
 } from './storyHelpers';
 
 interface StoryLeftPanelProps {
@@ -44,19 +76,47 @@ interface StoryLeftPanelProps {
   activeTab: StoryLeftTab;
   onChangeTab: (tab: StoryLeftTab) => void;
   sceneState: StorySceneState;
-  selectedIds: string[]; // scene item ids OR camera ids (e.g. 'cam_main')
-  onSelectIds: (ids: string[]) => void;
-  onToggleItemVisibility: (id: string) => void;
-  onDeleteItem: (id: string) => void;
+  selectedIds: string[];
+  modifyContext: StoryModifyContext;
+  activeCharacter: StorySceneItem | null;
+  transformTool: StoryTransformTool;
+  onSelectTransformTool: (tool: StoryTransformTool) => void;
+  onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light') => void;
+  onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onDeleteSceneEntity: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onAttachPropToParent: (
+    propId: string,
+    parentItemId: string | null,
+    attachJoint?: StoryAttachJoint
+  ) => void;
+  onAddLight: () => void;
+  onAddCamera: () => void;
   onSwitchToCamera: (camId: string) => void;
-  selectedAssetPreview: StoryAssetPreviewTarget | null;
-  onSelectAssetPreview: (asset: StoryAssetPreviewTarget) => void;
-  onAddAssetToScene: (asset: StoryAssetPreviewTarget) => void;
-  onApplySlotToSelected: (slot: CustomClipSlot) => void;
-  studioLightIntensity: number;
-  onChangeStudioLightIntensity: (val: number) => void;
-  studioAmbientWarmth: number;
-  onChangeStudioAmbientWarmth: (val: number) => void;
+  onSelectAsset: (asset: StoryAssetPreviewTarget) => void;
+  onAddAssetToScene: (asset: StoryAssetPreviewTarget, position?: [number, number, number]) => void;
+  onStartDragAsset: (asset: StoryAssetPreviewTarget) => void;
+  onSelectMotionPreset: (preset: StoryMotionPresetDef) => void;
+  onReorderMotionChain: (fromIdx: number, toIdx: number) => void;
+  onRemoveMotionChainStep: (stepId: string) => void;
+  onToggleMotionChainLoop: () => void;
+  isPlayingChain: boolean;
+  onTogglePlayMotionChain: () => void;
+  onSelectExpression: (expressionId: string) => void;
+  onSelectViseme: (visemeId: string) => void;
+  onChangeDialogueText: (text: string) => void;
+  onChangeSpeechAudioClip: (clipId: string) => void;
+  onPreviewSpeech: () => void;
+  isSpeakingPreview: boolean;
+  onSelectPuppetPart: (part: StoryPuppetPartId) => void;
+  onTogglePuppetMode: () => void;
+  onTogglePuppetSymmetry: () => void;
+  onResetPuppetPose: () => void;
+  onApplyLookPreset: (presetId: string) => void;
+  onUpdateLook: (patch: Partial<StoryLookSettings>) => void;
+  onApplyCameraFraming: (preset: StoryCameraFramingPreset) => void;
+  onChangeActiveFov: (fov: number) => void;
+  activeViewportFov: number;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
@@ -66,16 +126,94 @@ const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
   { id: 'look', label: 'LOOK' },
 ];
 
-const QUICK_SLOTS: { slot: CustomClipSlot; label: string }[] = [
-  { slot: 'idle', label: 'Idle' },
-  { slot: 'walk', label: 'Walk' },
-  { slot: 'run', label: 'Run' },
-  { slot: 'jump', label: 'Jump' },
-  { slot: 'wave', label: 'Wave' },
-  { slot: 'talk', label: 'Talk' },
-  { slot: 'attack', label: 'Action' },
-  { slot: 'dance', label: 'Dance' },
-];
+type SceneFilterKind = 'all' | 'character' | 'prop' | 'light' | 'camera';
+type AssetCategoryTab = 'all' | 'character' | 'prop' | 'backdrop' | 'audio' | 'import';
+type MotionCategoryFilter = 'All' | 'Idles' | 'Walks' | 'Runs' | 'Reactions' | 'Gestures';
+
+const CompactSliderRow: React.FC<{
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+  onChange: (v: number) => void;
+}> = ({ label, value, min, max, step, unit = '', onChange }) => (
+  <div className="space-y-1">
+    <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+      <span className="text-slate-700 dark:text-[#DCE8DC] truncate">{label}</span>
+      <div className="flex items-center gap-0.5 shrink-0">
+        <input
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          value={Number(value.toFixed(2))}
+          onChange={(e) => {
+            const parsed = Number(e.target.value);
+            if (Number.isFinite(parsed)) onChange(Math.min(max, Math.max(min, parsed)));
+          }}
+          className="w-14 px-1.5 py-0.5 rounded bg-[#E6F0E4] dark:bg-[#0B1710] border border-[#365B43] text-right font-mono tabular-nums text-[11px] text-[#8B5E00] dark:text-[#F3C454] focus:outline-none focus:border-[#F3C454]"
+        />
+        {unit && <span className="text-[10px] text-slate-500 dark:text-[#9CB0A3]">{unit}</span>}
+      </div>
+    </div>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="w-full accent-[#F3C454]"
+    />
+  </div>
+);
+
+const VisemeMouthGlyph: React.FC<{
+  width: number;
+  height: number;
+  roundness: number;
+}> = ({ width, height, roundness }) => {
+  const rx = 14 * width;
+  const ry = Math.max(1.2, 9 * height);
+  const cornerR = ry * roundness;
+  return (
+    <svg width="36" height="22" viewBox="0 0 36 22" fill="none" aria-hidden="true">
+      <rect
+        x="1"
+        y="1"
+        width="34"
+        height="20"
+        rx="6"
+        fill="#0B1710"
+        stroke="#365B43"
+        strokeWidth="1.2"
+      />
+      <rect
+        x={18 - rx}
+        y={11 - ry}
+        width={rx * 2}
+        height={ry * 2}
+        rx={Math.max(1.2, cornerR)}
+        fill="#8E2936"
+        stroke="#F3C454"
+        strokeWidth="1.2"
+      />
+      {height > 0.25 && (
+        <line
+          x1={18 - rx * 0.65}
+          y1={11 - ry * 0.55}
+          x2={18 + rx * 0.65}
+          y2={11 - ry * 0.55}
+          stroke="#F4EFE4"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
+};
 
 export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   store,
@@ -83,30 +221,85 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onChangeTab,
   sceneState,
   selectedIds,
-  onSelectIds,
-  onToggleItemVisibility,
-  onDeleteItem,
+  modifyContext,
+  activeCharacter,
+  transformTool,
+  onSelectTransformTool,
+  onSelectAndFocus,
+  onToggleVisibility,
+  onToggleLock,
+  onDeleteSceneEntity,
+  onAttachPropToParent,
+  onAddLight,
+  onAddCamera,
   onSwitchToCamera,
-  selectedAssetPreview,
-  onSelectAssetPreview,
+  onSelectAsset,
   onAddAssetToScene,
-  onApplySlotToSelected,
-  studioLightIntensity,
-  onChangeStudioLightIntensity,
-  studioAmbientWarmth,
-  onChangeStudioAmbientWarmth,
+  onStartDragAsset,
+  onSelectMotionPreset,
+  onReorderMotionChain,
+  onRemoveMotionChainStep,
+  onToggleMotionChainLoop,
+  isPlayingChain,
+  onTogglePlayMotionChain,
+  onSelectExpression,
+  onSelectViseme,
+  onChangeDialogueText,
+  onChangeSpeechAudioClip,
+  onPreviewSpeech,
+  isSpeakingPreview,
+  onSelectPuppetPart,
+  onTogglePuppetMode,
+  onTogglePuppetSymmetry,
+  onResetPuppetPose,
+  onApplyLookPreset,
+  onUpdateLook,
+  onApplyCameraFraming,
+  onChangeActiveFov,
+  activeViewportFov,
 }) => {
   const { currentProject, currentLevel, customAssets } = store;
   const { clips: audioClips } = useAudioLibrary();
-  const [assetFilter, setAssetFilter] = useState<'all' | 'character' | 'object' | 'audio'>('all');
+
+  // SCENE tab local state
+  const [sceneFilter, setSceneFilter] = useState<SceneFilterKind>('all');
+  const [sceneSearch, setSceneSearch] = useState('');
+  const [dragPropId, setDragPropId] = useState<string | null>(null);
+  const [dropCharId, setDropCharId] = useState<string | null>(null);
+
+  // ASSETS tab local state
+  const [assetTab, setAssetTab] = useState<AssetCategoryTab>('all');
   const [assetQuery, setAssetQuery] = useState('');
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const speechAudioInputRef = useRef<HTMLInputElement | null>(null);
+
+  // ANIMATE tab local state
+  const [openPoseMotion, setOpenPoseMotion] = useState(true);
+  const [openFaceSpeech, setOpenFaceSpeech] = useState(true);
+  const [openPuppet, setOpenPuppet] = useState(true);
+  const [motionCat, setMotionCat] = useState<MotionCategoryFilter>('All');
+  const [dragChainIdx, setDragChainIdx] = useState<number | null>(null);
 
   const studioActors = useMemo(
     () => listStudioActors(currentProject, currentLevel, customAssets),
     [currentProject, currentLevel, customAssets]
   );
 
-  const objectAssets = useMemo<StoryAssetPreviewTarget[]>(() => {
+  const characterAssets = useMemo<StoryAssetPreviewTarget[]>(
+    () =>
+      studioActors.map((actor) => ({
+        kind: 'character',
+        id: `char_${actor.id}`,
+        name: actor.label,
+        subtitle: actor.subtitle,
+        actorTarget: actor.target,
+        imported: actor.target.kind === 'customAsset',
+      })),
+    [studioActors]
+  );
+
+  const propAssets = useMemo<StoryAssetPreviewTarget[]>(() => {
     const customObjs: StoryAssetPreviewTarget[] = customAssets
       .filter((a) => a.category !== 'character')
       .map((a) => ({
@@ -116,6 +309,13 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
         subtitle: `Custom ${a.category}`,
         customAssetId: a.id,
         assetMeta: a,
+        thumbnail: a.thumbnailDataUrl,
+        imported:
+          !a.objectRecipe &&
+          !a.characterRecipe &&
+          !a.treeRecipe &&
+          !a.buildingBlock &&
+          a.byteSize > 0,
       }));
     const builtinObjs: StoryAssetPreviewTarget[] = buildQuickSceneObjectDefaults().map((o) => ({
       kind: 'object',
@@ -128,16 +328,18 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
     return [...customObjs, ...builtinObjs];
   }, [customAssets]);
 
-  const characterAssets = useMemo<StoryAssetPreviewTarget[]>(
+  const backdropAssets = useMemo<StoryAssetPreviewTarget[]>(
     () =>
-      studioActors.map((actor) => ({
-        kind: 'character',
-        id: `char_${actor.id}`,
-        name: actor.label,
-        subtitle: actor.subtitle,
-        actorTarget: actor.target,
+      STORY_BACKDROPS.map((b) => ({
+        kind: 'backdrop',
+        id: `backdrop_${b.id}`,
+        name: b.name,
+        subtitle: b.subtitle,
+        backdropId: b.id,
+        swatchTop: b.swatchTop,
+        swatchBottom: b.swatchBottom,
       })),
-    [studioActors]
+    []
   );
 
   const audioAssets = useMemo<StoryAssetPreviewTarget[]>(
@@ -148,121 +350,273 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
         name: clip.name,
         subtitle: `${clip.kind === 'music' ? 'Music' : 'SFX'} · ${clip.durationSec.toFixed(1)}s`,
         audioClip: clip,
+        imported: clip.source === 'uploaded',
       })),
     [audioClips]
   );
 
+  const importAssets = useMemo<StoryAssetPreviewTarget[]>(() => {
+    const isImported = (x: StoryAssetPreviewTarget) => 'imported' in x && Boolean(x.imported);
+    return [
+      ...characterAssets.filter(isImported),
+      ...propAssets.filter(isImported),
+      ...audioAssets.filter(isImported),
+    ];
+  }, [characterAssets, propAssets, audioAssets]);
+
   const filteredAssets = useMemo(() => {
     const pool =
-      assetFilter === 'character'
+      assetTab === 'character'
         ? characterAssets
-        : assetFilter === 'object'
-        ? objectAssets
-        : assetFilter === 'audio'
+        : assetTab === 'prop'
+        ? propAssets
+        : assetTab === 'backdrop'
+        ? backdropAssets
+        : assetTab === 'audio'
         ? audioAssets
-        : [...characterAssets, ...objectAssets, ...audioAssets];
+        : assetTab === 'import'
+        ? importAssets
+        : [...characterAssets, ...propAssets, ...backdropAssets, ...audioAssets];
     const q = assetQuery.trim().toLowerCase();
     if (!q) return pool;
     return pool.filter(
       (a) => a.name.toLowerCase().includes(q) || a.subtitle.toLowerCase().includes(q)
     );
-  }, [assetFilter, assetQuery, characterAssets, objectAssets, audioAssets]);
+  }, [assetTab, assetQuery, characterAssets, propAssets, backdropAssets, audioAssets, importAssets]);
 
-  const handleSceneRowClick = (id: string, e: React.MouseEvent) => {
-    if (e.ctrlKey || e.metaKey || e.shiftKey) {
-      if (selectedIds.includes(id)) {
-        onSelectIds(selectedIds.filter((x) => x !== id));
-      } else {
-        onSelectIds([...selectedIds, id]);
+  const handleImportFiles = async (files: FileList | null, tieToSpeech = false) => {
+    if (!files || files.length === 0) return;
+    setImportStatus('Importing...');
+    try {
+      for (const file of Array.from(files)) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+          const isCharHint = /char|hero|human|avatar|rig|person|npc/i.test(lower);
+          const meta = await store.uploadCustomGlb(file, isCharHint ? 'character' : 'prop');
+          setImportStatus(`Imported ${meta.name}`);
+        } else if (/\.(mp3|wav|ogg|m4a|webm)$/i.test(lower) || file.type.startsWith('audio/')) {
+          const buf = await file.arrayBuffer();
+          const info = await analyzeUploadedAudio(buf, file.type || 'audio/mpeg');
+          const clipId = `audio_${uid()}`;
+          const meta: AudioClipMeta = {
+            id: clipId,
+            name: file.name.replace(/\.[^.]+$/, ''),
+            kind: 'sfx',
+            category: 'custom',
+            source: 'uploaded',
+            mimeType: file.type || 'audio/mpeg',
+            byteSize: buf.byteLength,
+            durationSec: info.durationSec || 1.5,
+            loop: false,
+            waveformPeaks: info.peaks,
+            createdAt: new Date().toISOString(),
+          };
+          await saveAudioRecord(meta, buf, true);
+          if (tieToSpeech) {
+            onChangeSpeechAudioClip(clipId);
+          }
+          setImportStatus(`Imported ${meta.name}`);
+        } else {
+          setImportStatus('Unsupported file. Use .glb, .gltf, .mp3, .wav, or .ogg.');
+        }
       }
-      return;
-    }
-    onSelectIds([id]);
-  };
-
-  const toggleMultiCheckbox = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (selectedIds.includes(id)) {
-      onSelectIds(selectedIds.filter((x) => x !== id));
-    } else {
-      onSelectIds([...selectedIds, id]);
+    } catch (err) {
+      setImportStatus(err instanceof Error ? err.message : 'Import failed');
     }
   };
 
-  const characters = sceneState.items.filter((i) => i.kind === 'character');
-  const objects = sceneState.items.filter((i) => i.kind === 'object');
-  const audios = sceneState.items.filter((i) => i.kind === 'audio');
+  // Filtered SCENE hierarchy items
+  const sceneQ = sceneSearch.trim().toLowerCase();
+  const characters = useMemo(
+    () =>
+      sceneState.items.filter(
+        (i) =>
+          i.kind === 'character' &&
+          (!sceneQ || i.name.toLowerCase().includes(sceneQ))
+      ),
+    [sceneState.items, sceneQ]
+  );
 
-  const renderSceneRow = (
+  const props = useMemo(
+    () =>
+      sceneState.items.filter(
+        (i) =>
+          i.kind === 'object' &&
+          (!sceneQ || i.name.toLowerCase().includes(sceneQ))
+      ),
+    [sceneState.items, sceneQ]
+  );
+
+  const unattachedProps = useMemo(
+    () => props.filter((p) => !p.parentItemId),
+    [props]
+  );
+
+  const lights = useMemo(
+    () =>
+      (sceneState.lights ?? []).filter(
+        (l) => !sceneQ || l.name.toLowerCase().includes(sceneQ)
+      ),
+    [sceneState.lights, sceneQ]
+  );
+
+  const cameras = useMemo(
+    () =>
+      sceneState.cameras.filter(
+        (c) => !sceneQ || c.name.toLowerCase().includes(sceneQ)
+      ),
+    [sceneState.cameras, sceneQ]
+  );
+
+  const filteredMotionPresets = useMemo(
+    () =>
+      motionCat === 'All'
+        ? STORY_MOTION_PRESETS
+        : STORY_MOTION_PRESETS.filter((p) => p.category === motionCat),
+    [motionCat]
+  );
+
+  const activeChain: StoryMotionChainStep[] = activeCharacter?.motionChain ?? [];
+  const activeExpressionId = activeCharacter?.expressionId ?? 'neutral';
+  const activeVisemeId =
+    modifyContext?.kind === 'viseme'
+      ? modifyContext.visemeId
+      : activeCharacter?.visemeId ?? 'rest';
+  const activePuppetPart: StoryPuppetPartId | null =
+    modifyContext?.kind === 'puppetPart' ? modifyContext.part : null;
+
+  const renderItemRow = (
     id: string,
+    kind: 'sceneItem' | 'light' | 'camera',
     label: string,
     sub: string,
     icon: React.ReactNode,
     visible: boolean,
-    canDelete = true
+    locked: boolean,
+    opts?: {
+      indented?: boolean;
+      canDelete?: boolean;
+      isCharacterDropTarget?: boolean;
+      propItem?: StorySceneItem;
+      camIsLive?: boolean;
+      onCamView?: () => void;
+    }
   ) => {
     const isSelected = selectedIds.includes(id);
+    const isDropOver = opts?.isCharacterDropTarget && dropCharId === id;
+
     return (
       <div
         key={id}
-        onClick={(e) => handleSceneRowClick(id, e)}
+        draggable={Boolean(opts?.propItem)}
+        onDragStart={(e) => {
+          if (!opts?.propItem) return;
+          setDragPropId(opts.propItem.id);
+          e.dataTransfer.setData('text/plain', opts.propItem.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
+        onDragEnd={() => {
+          setDragPropId(null);
+          setDropCharId(null);
+        }}
+        onDragOver={(e) => {
+          if (!opts?.isCharacterDropTarget || !dragPropId) return;
+          e.preventDefault();
+          setDropCharId(id);
+        }}
+        onDragLeave={() => {
+          if (dropCharId === id) setDropCharId(null);
+        }}
+        onDrop={(e) => {
+          if (!opts?.isCharacterDropTarget || !dragPropId) return;
+          e.preventDefault();
+          onAttachPropToParent(dragPropId, id, 'rightHand');
+          setDragPropId(null);
+          setDropCharId(null);
+        }}
+        onClick={() => onSelectAndFocus(id, kind)}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') onSelectIds([id]);
+          if (e.key === 'Enter' || e.key === ' ') onSelectAndFocus(id, kind);
         }}
-        className={`group px-2 py-1.5 rounded-xl border-2 flex items-center gap-2 cursor-pointer transition-colors ${
-          isSelected
+        className={`group px-2.5 py-2 rounded-xl border-2 flex items-center gap-2 cursor-pointer transition-colors ${
+          opts?.indented ? 'ml-5' : ''
+        } ${
+          isDropOver
+            ? 'bg-[#2BB673]/25 border-[#2BB673]'
+            : isSelected
             ? 'bg-[#F3C454]/20 border-[#F3C454] text-slate-900 dark:text-[#FFF5C8]'
             : 'bg-[#D1E2CE]/70 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/60'
         }`}
       >
-        <button
-          type="button"
-          onClick={(e) => toggleMultiCheckbox(id, e)}
-          title="Toggle multi-select (stack timeline tracks)"
-          aria-label={`Multi-select ${label}`}
-          className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
-            isSelected
-              ? 'bg-[#F3C454] border-[#171C18] text-[#171C18]'
-              : 'bg-[#0B1710]/50 border-[#365B43] text-transparent hover:border-[#F3C454]'
-          }`}
-        >
-          <Check size={10} strokeWidth={3} />
-        </button>
-
         <span className="shrink-0 text-[#D99B26] dark:text-[#F3C454]">{icon}</span>
-
         <div className="min-w-0 flex-1">
           <div className="text-xs font-extrabold truncate leading-tight">{label}</div>
-          <div className="text-[10px] font-semibold text-slate-600 dark:text-[#9CB0A3] truncate leading-tight">
+          <div className="text-[11px] font-medium text-slate-600 dark:text-[#9CB0A3] truncate leading-tight">
             {sub}
           </div>
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleItemVisibility(id);
-            }}
-            title={visible ? 'Hide in scene' : 'Show in scene'}
-            className="p-1 rounded-md text-slate-500 dark:text-[#9CB0A3] hover:text-[#F3C454]"
-          >
-            {visible ? <Eye size={12} /> : <EyeOff size={12} className="opacity-50" />}
-          </button>
-          {canDelete && (
+          {opts?.onCamView && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onDeleteItem(id);
+                opts.onCamView?.();
               }}
-              title="Remove from scene"
+              className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase border mr-0.5 ${
+                opts.camIsLive
+                  ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+                  : 'bg-[#15251B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+              }`}
+            >
+              {opts.camIsLive ? 'Live' : 'View'}
+            </button>
+          )}
+          {kind !== 'camera' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleVisibility(id, kind);
+              }}
+              title={visible ? 'Hide' : 'Show'}
+              aria-label={visible ? `Hide ${label}` : `Show ${label}`}
+              className="p-1 rounded-md text-slate-500 dark:text-[#9CB0A3] hover:text-[#F3C454]"
+            >
+              {visible ? <Eye size={13} /> : <EyeOff size={13} className="opacity-45" />}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleLock(id, kind);
+            }}
+            title={locked ? 'Unlock' : 'Lock transform'}
+            aria-label={locked ? `Unlock ${label}` : `Lock ${label}`}
+            className={`p-1 rounded-md transition-colors ${
+              locked
+                ? 'text-[#F3C454]'
+                : 'text-slate-500 dark:text-[#9CB0A3] hover:text-[#F3C454]'
+            }`}
+          >
+            {locked ? <Lock size={13} /> : <Unlock size={13} className="opacity-65" />}
+          </button>
+          {opts?.canDelete !== false && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteSceneEntity(id, kind);
+              }}
+              title={`Delete ${label}`}
+              aria-label={`Delete ${label}`}
               className="p-1 rounded-md text-slate-500 dark:text-[#9CB0A3] hover:text-[#F2545B]"
             >
-              <Trash2 size={12} />
+              <Trash2 size={13} />
             </button>
           )}
         </div>
@@ -272,11 +626,11 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
 
   return (
     <aside
-      aria-label="Story Left Studio Panel"
-      className={`w-full lg:w-72 xl:w-80 shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden ${EMBOSSED_PANEL_CLASS}`}
+      aria-label="Story Left Studio Dock"
+      className={`w-full lg:w-[310px] xl:w-[336px] shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden ${EMBOSSED_PANEL_CLASS}`}
     >
-      {/* 4 Left Panel Tabs: SCENE, ASSETS, ANIMATE, LOOK */}
-      <div className="shrink-0 p-2 bg-[#D3E3D0] dark:bg-[#0F1C14] border-b-2 border-[#365B43] grid grid-cols-4 gap-1">
+      {/* 4 Top-Level Tabs: SCENE, ASSETS, ANIMATE, LOOK */}
+      <div className="shrink-0 p-2 bg-[#D3E3D0] dark:bg-[#0F1C14] border-b-2 border-[#365B43] grid grid-cols-4 gap-1.5">
         {LEFT_TABS.map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -284,7 +638,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onChangeTab(tab.id)}
-              className={`py-1.5 px-1 rounded-xl text-[10px] sm:text-[11px] font-black tracking-wide uppercase text-center transition-all ${EMBOSSED_TAB_BASE} ${
+              className={`py-2 px-1 rounded-xl text-[11px] font-black tracking-wide uppercase text-center whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
                 active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
               }`}
             >
@@ -294,384 +648,996 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
         })}
       </div>
 
-      {/* Tab Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto maker-scroll p-2.5 space-y-3">
+      {/* Tab Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto maker-scroll p-3 space-y-4">
+        {/* ================= 1. SCENE PANEL ================= */}
         {activeTab === 'scene' && (
-          <>
-            <div className="flex items-center justify-between px-0.5">
-              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-                Scene Hierarchy
-              </span>
-              <span className="text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3]">
-                {selectedIds.length} selected
-              </span>
-            </div>
-
-            {/* World Root */}
-            <div className="space-y-1">
-              <div className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#8FA597] px-1">
-                World Layer
-              </div>
-              <div className="px-2.5 py-2 rounded-xl bg-[#D1E2CE]/70 dark:bg-[#0F1C14] border-2 border-[#365B43] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Globe
-                    size={14}
-                    className={
-                      sceneState.worldImported ? 'text-[#2BB673] shrink-0' : 'text-slate-500 shrink-0'
-                    }
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-extrabold truncate">
-                      {currentLevel?.name ?? 'Blank Canvas'}
-                    </div>
-                    <div className="text-[10px] text-slate-600 dark:text-[#9CB0A3]">
-                      {sceneState.worldImported ? 'World visible in viewfinder' : 'Click Globe above to load'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Cameras */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#8FA597] px-1">
-                Cameras ({sceneState.cameras.length + 1})
+          <div className="space-y-3.5">
+            {/* Search & Filter */}
+            <div className="space-y-2">
+              <div className="relative">
+                <Search
+                  size={14}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-[#9CB0A3]"
+                />
+                <input
+                  type="text"
+                  value={sceneSearch}
+                  onChange={(e) => setSceneSearch(e.target.value)}
+                  placeholder="Filter scene items..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] text-xs font-semibold focus:outline-none focus:border-[#F3C454]"
+                />
               </div>
 
-              <button
-                type="button"
-                onClick={() => onSwitchToCamera('studio')}
-                className={`w-full px-2.5 py-1.5 rounded-xl border-2 flex items-center justify-between gap-2 text-left transition-colors ${
-                  sceneState.activeCameraId === 'studio'
-                    ? 'bg-[#2BB673]/20 border-[#2BB673]'
-                    : 'bg-[#D1E2CE]/50 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/60'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Video size={13} className="text-[#2BB673] shrink-0" />
-                  <span className="text-xs font-extrabold truncate">Studio Orbit</span>
-                </div>
-                {sceneState.activeCameraId === 'studio' && (
-                  <span className="text-[9px] font-black uppercase text-[#2BB673]">Active</span>
-                )}
-              </button>
-
-              {sceneState.cameras.map((cam) => {
-                const isSelected = selectedIds.includes(cam.id);
-                const isActiveView = sceneState.activeCameraId === cam.id;
-                return (
-                  <div
-                    key={cam.id}
-                    onClick={(e) => handleSceneRowClick(cam.id, e)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') onSelectIds([cam.id]);
-                    }}
-                    className={`px-2 py-1.5 rounded-xl border-2 flex items-center gap-2 cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-[#F3C454]/20 border-[#F3C454]'
-                        : 'bg-[#D1E2CE]/70 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/60'
+              <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'character', label: 'Characters' },
+                    { id: 'prop', label: 'Props' },
+                    { id: 'light', label: 'Lights' },
+                    { id: 'camera', label: 'Cameras' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setSceneFilter(f.id)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-extrabold whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                      sceneFilter === f.id ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
                     }`}
                   >
-                    <Camera size={13} className="text-[#F3C454] shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-extrabold truncate">{cam.name}</div>
-                      <div className="text-[10px] text-slate-600 dark:text-[#9CB0A3]">
-                        FOV {cam.fov}°
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSwitchToCamera(cam.id);
-                      }}
-                      title="Look through this camera"
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
-                        isActiveView
-                          ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
-                          : 'bg-[#15251B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
-                      }`}
-                    >
-                      {isActiveView ? 'Live' : 'View'}
-                    </button>
-                    {sceneState.cameras.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteItem(cam.id);
-                        }}
-                        title="Delete camera"
-                        className="p-1 rounded-md text-slate-500 dark:text-[#9CB0A3] hover:text-[#F2545B]"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+                    {f.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* Characters */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#8FA597]">
-                  Characters ({characters.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeTab('assets');
-                    setAssetFilter('character');
-                  }}
-                  className="text-[10px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
-                >
-                  + Add
-                </button>
-              </div>
-              {characters.length === 0 ? (
-                <div className="px-2.5 py-2 rounded-xl bg-[#D1E2CE]/40 dark:bg-[#0F1C14]/60 border border-dashed border-[#365B43] text-[11px] text-slate-600 dark:text-[#9CB0A3]">
-                  Add a character from ASSETS to animate it here.
+            {/* Characters + Attached Children */}
+            {(sceneFilter === 'all' || sceneFilter === 'character') && (
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                    Characters ({characters.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeTab('assets');
+                      setAssetTab('character');
+                    }}
+                    className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+                  >
+                    + Add
+                  </button>
                 </div>
-              ) : (
-                characters.map((item) =>
-                  renderSceneRow(
-                    item.id,
-                    item.name,
-                    `Motion: ${item.animSlot}`,
-                    <User size={13} />,
-                    item.visible
-                  )
-                )
-              )}
-            </div>
 
-            {/* Objects & Audio */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#8FA597]">
-                  Objects &amp; Audio ({objects.length + audios.length})
-                </span>
+                {characters.length === 0 ? (
+                  <div className="p-2.5 rounded-xl bg-[#D1E2CE]/50 dark:bg-[#0F1C14]/60 border border-dashed border-[#365B43] text-xs text-slate-600 dark:text-[#9CB0A3]">
+                    No characters in scene. Add one from ASSETS.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {characters.map((char) => {
+                      const children = props.filter((p) => p.parentItemId === char.id);
+                      return (
+                        <div key={char.id} className="space-y-1">
+                          {renderItemRow(
+                            char.id,
+                            'sceneItem',
+                            char.name,
+                            `Motion: ${char.animSlot} · ${children.length} attached`,
+                            <User size={14} />,
+                            char.visible,
+                            Boolean(char.locked),
+                            { isCharacterDropTarget: true }
+                          )}
+                          {children.map((child) => {
+                            const jointLabel =
+                              STORY_ATTACH_JOINTS.find((j) => j.id === (child.attachJoint ?? 'root'))
+                                ?.label ?? 'Root';
+                            return renderItemRow(
+                              child.id,
+                              'sceneItem',
+                              child.name,
+                              `Attached to ${jointLabel}`,
+                              <Link2 size={13} />,
+                              child.visible,
+                              Boolean(child.locked),
+                              { indented: true, propItem: child }
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Props */}
+            {(sceneFilter === 'all' || sceneFilter === 'prop') && (
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                    Props ({sceneFilter === 'prop' ? props.length : unattachedProps.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeTab('assets');
+                      setAssetTab('prop');
+                    }}
+                    className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+                  >
+                    + Add
+                  </button>
+                </div>
+
+                {(sceneFilter === 'prop' ? props : unattachedProps).length === 0 ? (
+                  <div className="p-2.5 rounded-xl bg-[#D1E2CE]/50 dark:bg-[#0F1C14]/60 border border-dashed border-[#365B43] text-xs text-slate-600 dark:text-[#9CB0A3]">
+                    Drag props onto a character row above to attach, or add props from ASSETS.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {(sceneFilter === 'prop' ? props : unattachedProps).map((prop) => {
+                      const parentChar = prop.parentItemId
+                        ? sceneState.items.find((c) => c.id === prop.parentItemId)
+                        : null;
+                      return (
+                        <div key={prop.id} className="space-y-1">
+                          {renderItemRow(
+                            prop.id,
+                            'sceneItem',
+                            prop.name,
+                            parentChar ? `Attached: ${parentChar.name}` : prop.subtitle ?? 'Scene Prop',
+                            <Box size={14} />,
+                            prop.visible,
+                            Boolean(prop.locked),
+                            { propItem: prop }
+                          )}
+                          {sceneState.items.some((i) => i.kind === 'character') && (
+                            <div className="pl-2 pr-1 flex items-center gap-1.5 text-[11px]">
+                              <span className="text-slate-600 dark:text-[#9CB0A3] font-semibold shrink-0">
+                                Attach To:
+                              </span>
+                              <select
+                                aria-label={`Attach ${prop.name} to parent`}
+                                value={prop.parentItemId ?? ''}
+                                onChange={(e) => {
+                                  const nextParent = e.target.value || null;
+                                  onAttachPropToParent(
+                                    prop.id,
+                                    nextParent,
+                                    nextParent ? prop.attachJoint ?? 'rightHand' : 'root'
+                                  );
+                                }}
+                                className="flex-1 min-w-0 px-1.5 py-0.5 rounded-lg bg-[#D1E2CE] dark:bg-[#0B1710] border border-[#365B43] text-[11px] font-bold focus:outline-none focus:border-[#F3C454]"
+                              >
+                                <option value="">World Ground (None)</option>
+                                {sceneState.items
+                                  .filter((i) => i.kind === 'character')
+                                  .map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.name}
+                                    </option>
+                                  ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Lights */}
+            {(sceneFilter === 'all' || sceneFilter === 'light') && (
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                    Lights ({lights.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onAddLight}
+                    className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+                  >
+                    + Add Light
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {lights.map((l) =>
+                    renderItemRow(
+                      l.id,
+                      'light',
+                      l.name,
+                      `${l.kind === 'directional' ? 'Directional' : 'Point'} · ${l.intensity.toFixed(1)}`,
+                      <Lightbulb size={14} />,
+                      l.visible,
+                      Boolean(l.locked),
+                      { canDelete: lights.length > 1 }
+                    )
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* Cameras */}
+            {(sceneFilter === 'all' || sceneFilter === 'camera') && (
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                    Cameras ({cameras.length + 1})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onAddCamera}
+                    className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+                  >
+                    + Add Camera
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => {
-                    onChangeTab('assets');
-                    setAssetFilter('object');
-                  }}
-                  className="text-[10px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+                  onClick={() => onSwitchToCamera('studio')}
+                  className={`w-full px-2.5 py-2 rounded-xl border-2 flex items-center justify-between gap-2 text-left transition-colors ${
+                    sceneState.activeCameraId === 'studio'
+                      ? 'bg-[#2BB673]/20 border-[#2BB673]'
+                      : 'bg-[#D1E2CE]/60 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/60'
+                  }`}
                 >
-                  + Add
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Video size={14} className="text-[#2BB673] shrink-0" />
+                    <span className="text-xs font-extrabold truncate">Studio Orbit</span>
+                  </div>
+                  {sceneState.activeCameraId === 'studio' && (
+                    <span className="text-[10px] font-black uppercase text-[#2BB673]">Active</span>
+                  )}
                 </button>
-              </div>
-              {objects.map((item) =>
-                renderSceneRow(
-                  item.id,
-                  item.name,
-                  item.subtitle ?? 'Scene object',
-                  <Box size={13} />,
-                  item.visible
-                )
-              )}
-              {audios.map((item) =>
-                renderSceneRow(
-                  item.id,
-                  item.name,
-                  `Audio track · ${Math.round(item.volume * 100)}%`,
-                  <Music size={13} />,
-                  item.visible
-                )
-              )}
-            </div>
 
-            <div className="px-2 py-1.5 rounded-xl bg-[#0B1710]/30 border border-[#365B43]/60 text-[10px] text-slate-600 dark:text-[#9CB0A3]">
-              Tip: Hold Ctrl/Shift or tick checkboxes to select multiple items and stack their timelines below.
-            </div>
-          </>
+                <div className="space-y-1.5">
+                  {cameras.map((cam) =>
+                    renderItemRow(
+                      cam.id,
+                      'camera',
+                      cam.name,
+                      `FOV ${cam.fov}°${cam.dofEnabled ? ' · DOF' : ''}`,
+                      <Camera size={14} />,
+                      true,
+                      Boolean(cam.locked),
+                      {
+                        canDelete: cameras.length > 1,
+                        camIsLive: sceneState.activeCameraId === cam.id,
+                        onCamView: () => onSwitchToCamera(cam.id),
+                      }
+                    )
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
         )}
 
+        {/* ================= 2. ASSETS PANEL ================= */}
         {activeTab === 'assets' && (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <div className="relative">
               <Search
-                size={13}
+                size={14}
                 className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-[#9CB0A3]"
               />
               <input
                 type="text"
                 value={assetQuery}
                 onChange={(e) => setAssetQuery(e.target.value)}
-                placeholder="Search characters, props, audio..."
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] text-xs font-semibold focus:outline-none focus:border-[#F3C454]"
+                placeholder="Search characters, props, backdrops..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] text-xs font-semibold focus:outline-none focus:border-[#F3C454]"
               />
             </div>
 
-            <div className="grid grid-cols-4 gap-1">
+            <div className="flex flex-wrap gap-1">
               {(
                 [
                   { id: 'all', label: 'All' },
-                  { id: 'character', label: 'Chars' },
-                  { id: 'object', label: 'Props' },
+                  { id: 'character', label: 'Characters' },
+                  { id: 'prop', label: 'Props' },
+                  { id: 'backdrop', label: 'Backdrops' },
                   { id: 'audio', label: 'Audio' },
+                  { id: 'import', label: 'Imports' },
                 ] as const
-              ).map((f) => (
+              ).map((tab) => (
                 <button
-                  key={f.id}
+                  key={tab.id}
                   type="button"
-                  onClick={() => setAssetFilter(f.id)}
-                  className={`py-1 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-                    assetFilter === f.id ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+                  onClick={() => setAssetTab(tab.id)}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-extrabold whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                    assetTab === tab.id ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
                   }`}
                 >
-                  {f.label}
+                  {tab.label}
                 </button>
               ))}
             </div>
 
-            <div className="space-y-1.5">
-              {filteredAssets.map((asset) => {
-                const isPreviewing = selectedAssetPreview?.id === asset.id;
-                const Icon =
-                  asset.kind === 'character'
-                    ? User
-                    : asset.kind === 'audio'
-                    ? Music
-                    : Box;
-                return (
-                  <div
-                    key={asset.id}
-                    onClick={() => onSelectAssetPreview(asset)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') onSelectAssetPreview(asset);
-                    }}
-                    className={`px-2.5 py-2 rounded-xl border-2 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                      isPreviewing
-                        ? 'bg-[#F3C454]/20 border-[#F3C454]'
-                        : 'bg-[#D1E2CE]/70 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/60'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <span className="w-7 h-7 rounded-lg bg-[#15251B] border border-[#365B43] flex items-center justify-center text-[#F3C454] shrink-0">
-                        <Icon size={13} />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-xs font-extrabold truncate">{asset.name}</div>
-                        <div className="text-[10px] text-slate-600 dark:text-[#9CB0A3] truncate">
+            {assetTab === 'import' && (
+              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-dashed border-[#365B43] space-y-2 text-center">
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  multiple
+                  accept=".glb,.gltf,.mp3,.wav,.ogg,.m4a"
+                  className="hidden"
+                  onChange={(e) => void handleImportFiles(e.target.files)}
+                />
+                <button
+                  type="button"
+                  onClick={() => importInputRef.current?.click()}
+                  className={`w-full py-2 px-3 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+                >
+                  <Upload size={14} />
+                  <span>Upload .GLB / Rigged Model / Audio</span>
+                </button>
+                {importStatus && (
+                  <div className="text-[11px] font-semibold text-emerald-900 dark:text-[#F3C454]">
+                    {importStatus}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {filteredAssets.length === 0 ? (
+              <div className="p-4 rounded-xl bg-[#D1E2CE]/50 dark:bg-[#0F1C14]/60 border border-dashed border-[#365B43] text-center text-xs text-slate-600 dark:text-[#9CB0A3]">
+                {assetTab === 'import'
+                  ? 'No uploaded imports yet. Use the upload button above.'
+                  : 'No matching assets found.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                {filteredAssets.map((asset) => {
+                  const isSelected =
+                    modifyContext?.kind === 'asset' && modifyContext.asset.id === asset.id;
+                  return (
+                    <div
+                      key={asset.id}
+                      draggable
+                      onDragStart={(e) => {
+                        onStartDragAsset(asset);
+                        e.dataTransfer.setData('application/x-story-asset-id', asset.id);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onClick={() => onSelectAsset(asset)}
+                      onDoubleClick={() => onAddAssetToScene(asset)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') onSelectAsset(asset);
+                      }}
+                      title={`${asset.name} — Click to preview, drag onto viewport or + to add`}
+                      className={`group rounded-xl border-2 overflow-hidden flex flex-col cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                          : 'bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/70'
+                      }`}
+                    >
+                      {/* Clean Square Thumbnail */}
+                      <div className="relative aspect-square w-full bg-[#0A1F13] flex items-center justify-center overflow-hidden">
+                        {asset.kind === 'backdrop' ? (
+                          <div
+                            className="w-full h-full flex items-center justify-center"
+                            style={{
+                              background: `linear-gradient(180deg, ${asset.swatchTop}, ${asset.swatchBottom})`,
+                            }}
+                          >
+                            <Mountain size={26} className="text-[#F4EFE4]/85" />
+                          </div>
+                        ) : 'thumbnail' in asset && asset.thumbnail ? (
+                          <img
+                            src={asset.thumbnail}
+                            alt={asset.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : asset.kind === 'character' ? (
+                          <div className="w-12 h-12 rounded-2xl bg-[#152D1E] border border-[#365B43] flex items-center justify-center text-[#F3C454]">
+                            <User size={24} />
+                          </div>
+                        ) : asset.kind === 'audio' ? (
+                          <div className="w-12 h-12 rounded-2xl bg-[#152D1E] border border-[#365B43] flex items-center justify-center text-[#2BB673]">
+                            <Music size={24} />
+                          </div>
+                        ) : (
+                          <div
+                            className="w-12 h-12 rounded-2xl bg-[#152D1E] border border-[#365B43] flex items-center justify-center"
+                            style={{ color: asset.styleTint ?? '#F3C454' }}
+                          >
+                            <Box size={24} />
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectAsset(asset);
+                            onAddAssetToScene(asset);
+                          }}
+                          title={`Add ${asset.name}`}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-[#2BB673] border border-[#171C18] text-white flex items-center justify-center shadow"
+                        >
+                          <Plus size={13} strokeWidth={3} />
+                        </button>
+                      </div>
+
+                      <div className="p-2 space-y-0.5">
+                        <div className="text-xs font-extrabold truncate leading-tight">
+                          {asset.name}
+                        </div>
+                        <div className="text-[10px] font-medium text-slate-600 dark:text-[#9CB0A3] truncate leading-tight">
                           {asset.subtitle}
                         </div>
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= 3. ANIMATE PANEL ================= */}
+        {activeTab === 'animate' && (
+          <div className="space-y-3">
+            {/* Section 1: Pose / Motion */}
+            <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenPoseMotion((v) => !v)}
+                className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
+              >
+                <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                  Pose / Motion
+                </span>
+                {openPoseMotion ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              </button>
+
+              {openPoseMotion && (
+                <div className="p-2.5 space-y-3">
+                  <div className="flex flex-wrap gap-1">
+                    {(['All', 'Idles', 'Walks', 'Runs', 'Reactions', 'Gestures'] as const).map(
+                      (cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setMotionCat(cat)}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                            motionCat === cat ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {filteredMotionPresets.map((preset) => {
+                      const active =
+                        modifyContext?.kind === 'motionPreset' &&
+                        modifyContext.preset.id === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => onSelectMotionPreset(preset)}
+                          className={`p-2 rounded-xl border-2 text-left transition-colors ${
+                            active
+                              ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                              : 'bg-[#E6F0E4]/70 dark:bg-[#15251B] border-[#365B43]/80 hover:border-[#F3C454]/70'
+                          }`}
+                        >
+                          <div className="text-xs font-extrabold truncate">{preset.label}</div>
+                          <div className="text-[10px] text-slate-600 dark:text-[#9CB0A3] truncate">
+                            {preset.category}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Motion Chaining Queue */}
+                  <div className="pt-2 border-t border-[#365B43]/60 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-[#DCE8DC]">
+                        Motion Chain ({activeChain.length})
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={onToggleMotionChainLoop}
+                          className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
+                            activeCharacter?.motionChainLoop !== false
+                              ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+                              : 'bg-[#15251B] text-[#DCE8DC] border-[#365B43]'
+                          }`}
+                        >
+                          Loop
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeChain.length === 0}
+                          onClick={onTogglePlayMotionChain}
+                          className={`px-2 py-0.5 rounded text-[10px] font-black inline-flex items-center gap-1 disabled:opacity-40 ${EMBOSSED_TAB_BASE} ${
+                            isPlayingChain ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
+                          }`}
+                        >
+                          {isPlayingChain ? <Square size={9} /> : <Play size={9} />}
+                          <span>{isPlayingChain ? 'Stop' : 'Play'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {activeChain.length === 0 ? (
+                      <div className="text-[11px] text-slate-600 dark:text-[#9CB0A3] px-1">
+                        Click a preset above, then click Add to Motion Chain in MODIFY.
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {activeChain.map((step, idx) => (
+                          <div
+                            key={step.id}
+                            draggable
+                            onDragStart={() => setDragChainIdx(idx)}
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={() => {
+                              if (dragChainIdx !== null && dragChainIdx !== idx) {
+                                onReorderMotionChain(dragChainIdx, idx);
+                              }
+                              setDragChainIdx(null);
+                            }}
+                            className="px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] flex items-center gap-1.5 text-xs"
+                          >
+                            <GripVertical
+                              size={12}
+                              className="text-slate-500 cursor-grab shrink-0"
+                            />
+                            <span className="font-mono text-[10px] text-[#D99B26] dark:text-[#F3C454] shrink-0">
+                              {idx + 1}.
+                            </span>
+                            <span className="font-bold truncate flex-1">{step.label}</span>
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-[#9CB0A3]">
+                              {step.speed.toFixed(1)}x
+                            </span>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => onReorderMotionChain(idx, idx - 1)}
+                              className="p-0.5 disabled:opacity-30 hover:text-[#F3C454]"
+                              title="Move up"
+                            >
+                              <ArrowUp size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === activeChain.length - 1}
+                              onClick={() => onReorderMotionChain(idx, idx + 1)}
+                              className="p-0.5 disabled:opacity-30 hover:text-[#F3C454]"
+                              title="Move down"
+                            >
+                              <ArrowDown size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveMotionChainStep(step.id)}
+                              className="p-0.5 hover:text-[#F2545B]"
+                              title="Remove from chain"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Section 2: Face Key / Speech */}
+            <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenFaceSpeech((v) => !v)}
+                className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
+              >
+                <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                  Face Key / Speech
+                </span>
+                {openFaceSpeech ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              </button>
+
+              {openFaceSpeech && (
+                <div className="p-2.5 space-y-3">
+                  {/* Expression Presets */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
+                      Expression Presets
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {STORY_EXPRESSION_PRESETS.map((exp) => {
+                        const active = activeExpressionId === exp.id;
+                        return (
+                          <button
+                            key={exp.id}
+                            type="button"
+                            onClick={() => onSelectExpression(exp.id)}
+                            className={`py-1.5 px-1 rounded-lg text-[10px] font-extrabold truncate ${EMBOSSED_TAB_BASE} ${
+                              active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+                            }`}
+                          >
+                            {exp.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Voice & Audio */}
+                  <div className="space-y-1.5 pt-1 border-t border-[#365B43]/60">
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
+                      Voice &amp; Dialogue
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={activeCharacter?.dialogueText ?? ''}
+                      onChange={(e) => onChangeDialogueText(e.target.value)}
+                      placeholder="Type dialogue line for lip-sync..."
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-semibold resize-none focus:outline-none focus:border-[#F3C454]"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Attached speech audio clip"
+                        value={activeCharacter?.speechAudioClipId ?? ''}
+                        onChange={(e) => onChangeSpeechAudioClip(e.target.value)}
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold focus:outline-none"
+                      >
+                        <option value="">Synthesized Lip-Sync (Text)</option>
+                        {audioClips.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        ref={speechAudioInputRef}
+                        type="file"
+                        accept=".mp3,.wav,.ogg,.m4a,audio/*"
+                        className="hidden"
+                        onChange={(e) => void handleImportFiles(e.target.files, true)}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => speechAudioInputRef.current?.click()}
+                        title="Upload audio clip for speech"
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                      >
+                        <Upload size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onPreviewSpeech}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                          isSpeakingPreview ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
+                        }`}
+                      >
+                        <Mic size={11} />
+                        <span>{isSpeakingPreview ? 'Stop' : 'Speak'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Interactive Phoneme / Viseme Chart */}
+                  <div className="space-y-1.5 pt-1 border-t border-[#365B43]/60">
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
+                      Phoneme / Viseme Chart
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {STORY_VISEME_CHART.map((vis) => {
+                        const isSelected = activeVisemeId === vis.id && modifyContext?.kind === 'viseme';
+                        return (
+                          <button
+                            key={vis.id}
+                            type="button"
+                            onClick={() => onSelectViseme(vis.id)}
+                            title={`${vis.label} — ${vis.examples}`}
+                            className={`p-1.5 rounded-xl border-2 flex flex-col items-center gap-1 transition-colors ${
+                              isSelected
+                                ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                                : 'bg-[#E6F0E4]/75 dark:bg-[#15251B] border-[#365B43]/80 hover:border-[#F3C454]/70'
+                            }`}
+                          >
+                            <VisemeMouthGlyph
+                              width={vis.mouthWidth}
+                              height={vis.mouthHeight}
+                              roundness={vis.roundness}
+                            />
+                            <span className="text-[10px] font-extrabold truncate max-w-full">
+                              {vis.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Section 3: Puppet Manipulation */}
+            <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenPuppet((v) => !v)}
+                className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
+              >
+                <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                  Puppet Manipulation
+                </span>
+                {openPuppet ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              </button>
+
+              {openPuppet && (
+                <div className="p-2.5 space-y-2.5">
+                  {/* FK/IK + Move/Rotate + Symmetry + Reset */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onTogglePuppetMode}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${EMBOSSED_TAB_BASE} ${
+                        activeCharacter?.puppetMode === 'IK' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      {activeCharacter?.puppetMode === 'IK' ? 'IK Mode' : 'FK Mode'}
+                    </button>
 
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectAssetPreview(asset);
-                        onAddAssetToScene(asset);
-                      }}
-                      title={`Add ${asset.name} to Story Scene`}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-black inline-flex items-center gap-1 shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+                      onClick={() => onSelectTransformTool('move')}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                        transformTool === 'move' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                      }`}
                     >
-                      <Plus size={11} />
-                      <span>Add</span>
+                      <Move size={11} />
+                      <span>Move</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectTransformTool('rotate')}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                        transformTool === 'rotate' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      <RotateCw size={11} />
+                      <span>Rotate</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onTogglePuppetSymmetry}
+                      title="Mirror pose changes to opposite limb"
+                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                        activeCharacter?.puppetSymmetry ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      <FlipHorizontal2 size={11} />
+                      <span>Mirror</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onResetPuppetPose}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ml-auto ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARKER}`}
+                    >
+                      <RotateCcw size={11} />
+                      <span>Reset Pose</span>
                     </button>
                   </div>
-                );
-              })}
-            </div>
+
+                  {/* Body Part / Limb Selection Schematic */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {STORY_PUPPET_PARTS.map((part) => {
+                      const isPartSelected = activePuppetPart === part.id;
+                      const pose = activeCharacter?.puppetPose?.[part.id];
+                      const hasOffset =
+                        pose &&
+                        (Math.abs(pose.rxDeg) > 0.1 ||
+                          Math.abs(pose.ryDeg) > 0.1 ||
+                          Math.abs(pose.rzDeg) > 0.1);
+                      return (
+                        <button
+                          key={part.id}
+                          type="button"
+                          onClick={() => onSelectPuppetPart(part.id)}
+                          className={`py-2 px-2.5 rounded-xl border-2 text-left flex items-center justify-between gap-1 transition-colors ${
+                            isPartSelected
+                              ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                              : 'bg-[#E6F0E4]/75 dark:bg-[#15251B] border-[#365B43]/80 hover:border-[#F3C454]/70'
+                          }`}
+                        >
+                          <span className="text-xs font-extrabold truncate">{part.shortLabel}</span>
+                          {hasOffset && (
+                            <span className="text-[10px] font-mono text-[#D99B26] dark:text-[#F3C454]">
+                              Edited
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
           </div>
         )}
 
-        {activeTab === 'animate' && (
-          <div className="space-y-3">
-            <div className="p-3 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-1.5">
-              <div className="flex items-center gap-2 text-xs font-black text-emerald-900 dark:text-[#F3C454]">
-                <Clapperboard size={14} />
-                <span>ANIMATE Workspace (Alpha)</span>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-700 dark:text-[#AFC3B4]">
-                Keyframe curve layers, IK blend weights, and multi-actor choreography controls will expand here. Apply quick motion clips to your selected actor below:
-              </p>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#8FA597] px-1">
-                Quick Action Clip for Selected
+        {/* ================= 4. LOOK PANEL ================= */}
+        {activeTab === 'look' && (
+          <div className="space-y-4">
+            {/* Lighting & Atmosphere Presets */}
+            <section className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                <Sun size={13} />
+                <span>Lighting &amp; Atmosphere Presets</span>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                {QUICK_SLOTS.map((item) => (
+                {STORY_LOOK_PRESETS.map((preset) => {
+                  const active = sceneState.look.presetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onApplyLookPreset(preset.id)}
+                      className={`p-2 rounded-xl border-2 text-left space-y-1.5 transition-colors ${
+                        active
+                          ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                          : 'bg-[#D1E2CE]/70 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/70'
+                      }`}
+                    >
+                      <div
+                        className="h-5 w-full rounded-lg border border-[#365B43]"
+                        style={{
+                          background: `linear-gradient(120deg, ${preset.swatchA}, ${preset.swatchB})`,
+                        }}
+                      />
+                      <div>
+                        <div className="text-xs font-extrabold leading-tight">{preset.label}</div>
+                        <div className="text-[10px] text-slate-600 dark:text-[#9CB0A3] truncate">
+                          {preset.summary}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Quick Environment Controls */}
+            <section className="p-3 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+              <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                Environment Controls
+              </div>
+              <CompactSliderRow
+                label="Sun / Key Angle"
+                value={sceneState.look.sunAngleDeg}
+                min={0}
+                max={360}
+                step={2}
+                unit="°"
+                onChange={(sunAngleDeg) => onUpdateLook({ sunAngleDeg })}
+              />
+              <CompactSliderRow
+                label="Exposure / Brightness"
+                value={sceneState.look.exposure}
+                min={0.4}
+                max={2.2}
+                step={0.05}
+                onChange={(exposure) => onUpdateLook({ exposure })}
+              />
+              <CompactSliderRow
+                label="Ambient Fill"
+                value={sceneState.look.ambientFill}
+                min={0.1}
+                max={2.0}
+                step={0.05}
+                onChange={(ambientFill) => onUpdateLook({ ambientFill })}
+              />
+              <CompactSliderRow
+                label="Fog / Depth"
+                value={sceneState.look.fogDensity}
+                min={0}
+                max={1}
+                step={0.02}
+                onChange={(fogDensity) => onUpdateLook({ fogDensity })}
+              />
+            </section>
+
+            {/* Camera Framing Helpers */}
+            <section className="p-3 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                <Camera size={13} />
+                <span>Camera Framing Helpers</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'wide', label: 'Wide' },
+                    { id: 'medium', label: 'Medium' },
+                    { id: 'closeup', label: 'Close-Up' },
+                    { id: 'lowAngle', label: 'Low Angle' },
+                  ] as const
+                ).map((cam) => (
                   <button
-                    key={item.slot}
+                    key={cam.id}
                     type="button"
-                    onClick={() => onApplySlotToSelected(item.slot)}
-                    className={`py-2 px-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                    onClick={() => onApplyCameraFraming(cam.id)}
+                    className={`py-1.5 px-2 rounded-xl text-xs font-extrabold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
                   >
-                    <Sparkles size={11} className="text-[#F3C454]" />
-                    <span>{item.label}</span>
+                    {cam.label}
                   </button>
                 ))}
               </div>
-            </div>
-          </div>
-        )}
+              <CompactSliderRow
+                label="Field of View (FOV)"
+                value={activeViewportFov}
+                min={20}
+                max={90}
+                step={1}
+                unit="°"
+                onChange={onChangeActiveFov}
+              />
+            </section>
 
-        {activeTab === 'look' && (
-          <div className="space-y-3">
-            <div className="p-3 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-1.5">
-              <div className="flex items-center gap-2 text-xs font-black text-emerald-900 dark:text-[#F3C454]">
-                <Sun size={14} />
-                <span>LOOK &amp; Stage Lighting (Alpha)</span>
+            {/* Render / Surface Look */}
+            <section className="p-3 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                <ImageIcon size={13} />
+                <span>Render / Surface Look</span>
               </div>
-              <p className="text-[11px] leading-relaxed text-slate-700 dark:text-[#AFC3B4]">
-                Depth-of-field lenses, volumetric studio spotlights, and color grading presets are planned here. Adjust studio stage lighting below:
-              </p>
-            </div>
-
-            <div className="p-3 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span>Key Light Intensity</span>
-                  <span className="font-mono text-[#D99B26] dark:text-[#F3C454]">
-                    {studioLightIntensity.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.3}
-                  max={3.0}
-                  step={0.05}
-                  value={studioLightIntensity}
-                  onChange={(e) => onChangeStudioLightIntensity(Number(e.target.value))}
-                  className="w-full accent-[#F3C454]"
-                />
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'pbr', label: 'Standard PBR' },
+                    { id: 'matte', label: 'Soft / Matte' },
+                    { id: 'stylized', label: 'Stylized' },
+                  ] as { id: StoryRenderStyle; label: string }[]
+                ).map((style) => (
+                  <button
+                    key={style.id}
+                    type="button"
+                    onClick={() => onUpdateLook({ renderStyle: style.id })}
+                    className={`py-1.5 px-1 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                      sceneState.look.renderStyle === style.id
+                        ? EMBOSSED_TAB_YELLOW
+                        : EMBOSSED_TAB_DARKER
+                    }`}
+                  >
+                    {style.label}
+                  </button>
+                ))}
               </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span>Ambient Fill Balance</span>
-                  <span className="font-mono text-[#D99B26] dark:text-[#F3C454]">
-                    {studioAmbientWarmth.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.2}
-                  max={2.0}
-                  step={0.05}
-                  value={studioAmbientWarmth}
-                  onChange={(e) => onChangeStudioAmbientWarmth(Number(e.target.value))}
-                  className="w-full accent-[#2BB673]"
-                />
-              </div>
-            </div>
-
-            <div className="p-2.5 rounded-xl bg-[#D1E2CE]/50 dark:bg-[#0F1C14]/60 border border-[#365B43] flex items-center gap-2 text-[11px] text-slate-600 dark:text-[#9CB0A3]">
-              <Layers size={13} className="shrink-0 text-[#F3C454]" />
-              <span>Camera lens &amp; post-FX stack coming soon.</span>
-            </div>
+              <CompactSliderRow
+                label="Shadow / Contrast"
+                value={sceneState.look.contrast}
+                min={0.5}
+                max={1.6}
+                step={0.05}
+                onChange={(contrast) => onUpdateLook({ contrast })}
+              />
+            </section>
           </div>
         )}
       </div>

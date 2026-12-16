@@ -288,7 +288,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <ZoomOut size={14} strokeWidth={2.3} />
         </SymbolButton>
         <SymbolButton
-          label="Pan View (or hold Ctrl / Shift + drag)"
+          label="Pan View (or hold Ctrl + drag)"
           active={panMode}
           onClick={onTogglePanMode}
         >

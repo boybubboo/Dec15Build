@@ -1,4 +1,5 @@
 import type { CustomClipSlot, EntityKind, MotionActorTarget } from './maker';
+import type { MouthShape } from '../three/animation/voiceDirector';
 
 export type StoryTransformTool = 'select' | 'move' | 'rotate' | 'scale';
 
@@ -6,12 +7,91 @@ export type StoryViewAngle = 'F' | 'B' | 'T' | 'L' | 'R';
 
 export type StoryLeftTab = 'scene' | 'assets' | 'animate' | 'look';
 
+export type StoryAttachJoint =
+  | 'root'
+  | 'head'
+  | 'torso'
+  | 'leftHand'
+  | 'rightHand'
+  | 'leftArm'
+  | 'rightArm';
+
+export type StoryPuppetPartId =
+  | 'head'
+  | 'torso'
+  | 'leftArm'
+  | 'rightArm'
+  | 'leftHand'
+  | 'rightHand'
+  | 'leftLeg'
+  | 'rightLeg';
+
+export interface StoryPuppetJointPose {
+  rxDeg: number;
+  ryDeg: number;
+  rzDeg: number;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
+}
+
+export interface StoryMotionChainStep {
+  id: string;
+  presetId: string;
+  label: string;
+  slot: CustomClipSlot;
+  speed: number;
+  blendIn: number;
+  blendOut: number;
+  mirror: boolean;
+  loop: boolean;
+}
+
+export type StoryMaterialFinish =
+  | 'default'
+  | 'matteClay'
+  | 'brushedMetal'
+  | 'warmWood'
+  | 'stone';
+
 export interface StoryCameraItem {
   id: string;
   name: string;
   position: [number, number, number];
   target: [number, number, number];
   fov: number;
+  locked?: boolean;
+  dofEnabled?: boolean;
+  lookAtItemId?: string | null;
+}
+
+export interface StoryLightItem {
+  id: string;
+  name: string;
+  kind: 'directional' | 'point';
+  color: string;
+  intensity: number;
+  softness: number; // 0..1
+  castShadow: boolean;
+  position: [number, number, number];
+  target: [number, number, number];
+  visible: boolean;
+  locked?: boolean;
+}
+
+export type StoryRenderStyle = 'pbr' | 'matte' | 'stylized';
+
+export interface StoryLookSettings {
+  presetId: string;
+  backdropId: string;
+  sunAngleDeg: number;
+  exposure: number;
+  ambientFill: number;
+  fogDensity: number;
+  fogColor: string;
+  skyColor: string;
+  renderStyle: StoryRenderStyle;
+  contrast: number;
 }
 
 export interface StorySceneKeyframe {
@@ -36,14 +116,35 @@ export interface StorySceneItem {
   /** For built-in procedural world/object entities */
   entityKind?: EntityKind;
   styleTint?: string;
+  /** Surface material overrides */
+  roughness?: number;
+  textureStyle?: StoryMaterialFinish;
+  /** Parenting / Attach To */
+  parentItemId?: string | null;
+  attachJoint?: StoryAttachJoint;
   /** For audio clips from the Sound library */
   audioClipId?: string;
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: [number, number, number];
   visible: boolean;
+  locked?: boolean;
   animSlot: CustomClipSlot;
   animSpeed: number;
+  animMirror?: boolean;
+  /** Motion chaining queue */
+  motionChain?: StoryMotionChainStep[];
+  motionChainLoop?: boolean;
+  /** Facial expression, speech & viseme state */
+  expressionId?: string;
+  visemeId?: string;
+  dialogueText?: string;
+  speechAudioClipId?: string;
+  /** Puppet manipulation state */
+  puppetMode?: 'FK' | 'IK';
+  puppetSymmetry?: boolean;
+  puppetClamp?: boolean;
+  puppetPose?: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>>;
   clipStart: number; // normalized 0..1
   clipDuration: number; // normalized 0.05..1
   loop: boolean;
@@ -53,12 +154,62 @@ export interface StorySceneItem {
 
 export interface StorySceneState {
   cameras: StoryCameraItem[];
+  lights: StoryLightItem[];
   activeCameraId: string; // 'studio' for the default orbit camera or a StoryCameraItem.id
   items: StorySceneItem[];
   worldImported: boolean;
   showGrid: boolean;
   duration: number; // seconds
   loop: boolean;
+  look: StoryLookSettings;
+  visemeStrength?: number;
+  customVisemeOverrides?: Record<string, Partial<MouthShape>>;
+}
+
+export function createDefaultStoryLights(): StoryLightItem[] {
+  return [
+    {
+      id: 'light_key_sun',
+      name: 'Key Sun Light',
+      kind: 'directional',
+      color: '#FFF5E0',
+      intensity: 1.75,
+      softness: 0.45,
+      castShadow: true,
+      position: [6, 10, 7],
+      target: [0, 0.8, 0],
+      visible: true,
+      locked: false,
+    },
+    {
+      id: 'light_rim_gold',
+      name: 'Rim Accent Light',
+      kind: 'point',
+      color: '#F3C454',
+      intensity: 0.9,
+      softness: 0.6,
+      castShadow: false,
+      position: [-4.5, 3.6, -4.5],
+      target: [0, 0.8, 0],
+      visible: true,
+      locked: false,
+    },
+  ];
+}
+
+export function createDefaultStoryLook(): StoryLookSettings {
+  return {
+    presetId: 'studioNeutral',
+    backdropId: 'darkStudio',
+    sunAngleDeg: 42,
+    exposure: 1.0,
+    ambientFill: 0.95,
+    fogDensity: 0.0,
+    fogColor: '#0A1F13',
+    skyColor: '#0A1F13',
+    renderStyle: 'pbr',
+    contrast: 1.0,
+  };
 }
 
 export function createDefaultStoryScene(): StorySceneState {
@@ -70,8 +221,12 @@ export function createDefaultStoryScene(): StorySceneState {
         position: [0, 2.2, 6.5],
         target: [0, 0.9, 0],
         fov: 45,
+        locked: false,
+        dofEnabled: false,
+        lookAtItemId: null,
       },
     ],
+    lights: createDefaultStoryLights(),
     activeCameraId: 'studio',
     items: [
       {
@@ -88,8 +243,16 @@ export function createDefaultStoryScene(): StorySceneState {
         rotationDeg: [0, 0, 0],
         scale: [1, 1, 1],
         visible: true,
+        locked: false,
         animSlot: 'idle',
         animSpeed: 1,
+        animMirror: false,
+        expressionId: 'neutral',
+        visemeId: 'rest',
+        dialogueText: '',
+        puppetMode: 'FK',
+        puppetSymmetry: false,
+        puppetClamp: true,
         clipStart: 0,
         clipDuration: 1,
         loop: true,
@@ -109,5 +272,8 @@ export function createDefaultStoryScene(): StorySceneState {
     showGrid: true,
     duration: 8,
     loop: true,
+    look: createDefaultStoryLook(),
+    visemeStrength: 1.0,
+    customVisemeOverrides: {},
   };
 }

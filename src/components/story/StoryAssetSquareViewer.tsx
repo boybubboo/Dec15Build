@@ -50,6 +50,11 @@ interface StoryAssetSquareViewerProps {
   currentLevel: GameLevel | null;
   customAssets: CustomAssetMeta[];
   onAddAssetToScene: (asset: StoryAssetPreviewTarget) => void;
+  forcedSlot?: CustomClipSlot;
+  forcedSpeed?: number;
+  forcedMirror?: boolean;
+  hideInlineControls?: boolean;
+  hideHeader?: boolean;
 }
 
 const PREVIEW_SLOTS: { slot: CustomClipSlot; label: string }[] = [
@@ -69,22 +74,31 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
   currentLevel,
   customAssets,
   onAddAssetToScene,
+  forcedSlot,
+  forcedSpeed,
+  forcedMirror = false,
+  hideInlineControls = false,
+  hideHeader = false,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [playing, setPlaying] = useState(true);
   const [spin, setSpin] = useState(false);
-  const [slot, setSlot] = useState<CustomClipSlot>('idle');
-  const [speed, setSpeed] = useState(1);
+  const [slot, setSlot] = useState<CustomClipSlot>(forcedSlot ?? 'idle');
+  const [speed, setSpeed] = useState(forcedSpeed ?? 1);
   const [scrub, setScrub] = useState(0);
   const [audioVolume, setAudioVolume] = useState(0.85);
   const [audioPlaying, setAudioPlaying] = useState(false);
   const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+
+  const effectiveSlot = forcedSlot ?? slot;
+  const effectiveSpeed = forcedSpeed ?? speed;
 
   const stageStateRef = useRef<{
     playing: boolean;
     spin: boolean;
     slot: CustomClipSlot;
     speed: number;
+    mirror: boolean;
     scrub: number;
     manualScrub: boolean;
     runtime: StudioActorRuntime | null;
@@ -92,8 +106,9 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
   }>({
     playing: true,
     spin: false,
-    slot: 'idle',
-    speed: 1,
+    slot: effectiveSlot,
+    speed: effectiveSpeed,
+    mirror: forcedMirror,
     scrub: 0,
     manualScrub: false,
     runtime: null,
@@ -102,8 +117,9 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
 
   stageStateRef.current.playing = playing;
   stageStateRef.current.spin = spin;
-  stageStateRef.current.slot = slot;
-  stageStateRef.current.speed = speed;
+  stageStateRef.current.slot = effectiveSlot;
+  stageStateRef.current.speed = effectiveSpeed;
+  stageStateRef.current.mirror = forcedMirror;
 
   // Stop any previewed audio clip on asset change / unmount
   useEffect(() => {
@@ -130,7 +146,7 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
 
   // Persistent WebGPU -> WebGL2 fallback 3D square preview viewport
   useEffect(() => {
-    if (asset?.kind === 'audio') return;
+    if (asset?.kind === 'audio' || asset?.kind === 'backdrop') return;
     const container = mountRef.current;
     if (!container) return;
 
@@ -319,6 +335,7 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
       try {
         const cur = stageStateRef.current;
         if (cur.runtime) {
+          cur.runtime.instance.group.scale.x = cur.mirror ? -1 : 1;
           if (cur.slot !== lastSlotApplied) {
             lastSlotApplied = cur.slot;
             cur.runtime.instance.setAction(cur.slot, 0.14);
@@ -486,30 +503,48 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-            Asset Viewer
+      {!hideHeader && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+              Asset Preview
+            </div>
+            <div className="text-xs font-extrabold truncate text-slate-900 dark:text-[#F4EFE4]">
+              {asset?.name ?? 'Standard Humanoid'}
+            </div>
           </div>
-          <div className="text-xs font-extrabold truncate text-slate-900 dark:text-[#F4EFE4]">
-            {asset?.name ?? 'Standard Humanoid'}
-          </div>
-        </div>
 
-        {asset && (
+          {asset && (
+            <button
+              type="button"
+              onClick={() => onAddAssetToScene(asset)}
+              className={`px-2.5 py-1 rounded-xl text-[10px] font-black inline-flex items-center gap-1 shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+            >
+              <Plus size={11} />
+              <span>{asset.kind === 'backdrop' ? 'Apply Backdrop' : 'Add to Scene'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {asset?.kind === 'backdrop' ? (
+        <div
+          className="w-full aspect-square rounded-2xl border-[3px] border-[#365B43] flex flex-col items-center justify-center p-4 gap-2 text-center"
+          style={{
+            background: `linear-gradient(180deg, ${asset.swatchTop}, ${asset.swatchBottom})`,
+          }}
+        >
+          <div className="text-sm font-black text-[#F4EFE4]">{asset.name}</div>
+          <div className="text-xs font-semibold text-[#DCE8DC]/85">{asset.subtitle}</div>
           <button
             type="button"
             onClick={() => onAddAssetToScene(asset)}
-            className={`px-2.5 py-1 rounded-xl text-[10px] font-black inline-flex items-center gap-1 shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+            className={`mt-2 px-4 py-1.5 rounded-xl text-xs font-black ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
           >
-            <Plus size={11} />
-            <span>Add to Scene</span>
+            Apply to Viewport
           </button>
-        )}
-      </div>
-
-      {/* Nice Big Square Asset Viewport */}
-      {asset?.kind === 'audio' ? (
+        </div>
+      ) : asset?.kind === 'audio' ? (
         <div className="w-full aspect-square rounded-2xl bg-[#0A1F13] border-[3px] border-[#365B43] flex flex-col items-center justify-center p-4 gap-3 text-center">
           <div className="w-16 h-16 rounded-2xl bg-[#15251B] border-2 border-[#F3C454] flex items-center justify-center text-[#F3C454]">
             <Music size={28} />
@@ -545,95 +580,110 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
         </div>
       ) : (
         <>
-          <div
-            ref={mountRef}
-            className="w-full aspect-square rounded-2xl bg-[#0A1F13] border-[3px] border-[#365B43] overflow-hidden cursor-grab active:cursor-grabbing"
-          />
-
-          {/* Contextual Controls & Sliders for the Playing Animation / Selected Asset */}
-          <div className="p-2.5 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
-            <div className="flex items-center justify-between gap-1.5">
+          <div className="relative">
+            <div
+              ref={mountRef}
+              className="w-full aspect-square rounded-2xl bg-[#0A1F13] border-[3px] border-[#365B43] overflow-hidden cursor-grab active:cursor-grabbing"
+            />
+            {hideInlineControls && (
               <button
                 type="button"
                 onClick={() => setPlaying((p) => !p)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-black inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                className={`absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-lg text-[11px] font-black inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
                   playing ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
                 }`}
               >
                 {playing ? <Pause size={11} /> : <Play size={11} />}
                 <span>{playing ? 'Pause' : 'Play'}</span>
               </button>
-
-              {(!asset || asset.kind === 'character') && (
-                <select
-                  aria-label="Preview motion slot"
-                  value={slot}
-                  onChange={(e) => setSlot(e.target.value as CustomClipSlot)}
-                  className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold focus:outline-none focus:border-[#F3C454]"
-                >
-                  {PREVIEW_SLOTS.map((s) => (
-                    <option key={s.slot} value={s.slot}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setSpin((s) => !s)}
-                title="Toggle turntable spin"
-                className={`p-1.5 rounded-lg ${EMBOSSED_TAB_BASE} ${
-                  spin ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                }`}
-              >
-                <RotateCw size={12} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-[10px] font-bold">
-              <label className="space-y-0.5">
-                <div className="flex items-center justify-between">
-                  <span>Speed</span>
-                  <span className="font-mono text-[#D99B26] dark:text-[#F3C454]">
-                    {speed.toFixed(2)}x
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.25}
-                  max={2.5}
-                  step={0.05}
-                  value={speed}
-                  onChange={(e) => setSpeed(Number(e.target.value))}
-                  className="w-full accent-[#F3C454]"
-                />
-              </label>
-
-              <label className="space-y-0.5">
-                <div className="flex items-center justify-between">
-                  <span>Phase</span>
-                  <span className="font-mono text-[#D99B26] dark:text-[#F3C454]">
-                    {Math.round(scrub * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={scrub}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setPlaying(false);
-                    setScrub(v);
-                    stageStateRef.current.scrub = v;
-                  }}
-                  className="w-full accent-[#2BB673]"
-                />
-              </label>
-            </div>
+            )}
           </div>
+
+          {!hideInlineControls && (
+            <div className="p-2.5 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+              <div className="flex items-center justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPlaying((p) => !p)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                    playing ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
+                  }`}
+                >
+                  {playing ? <Pause size={11} /> : <Play size={11} />}
+                  <span>{playing ? 'Pause' : 'Play'}</span>
+                </button>
+
+                {(!asset || asset.kind === 'character') && (
+                  <select
+                    aria-label="Preview motion slot"
+                    value={effectiveSlot}
+                    onChange={(e) => setSlot(e.target.value as CustomClipSlot)}
+                    className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold focus:outline-none focus:border-[#F3C454]"
+                  >
+                    {PREVIEW_SLOTS.map((s) => (
+                      <option key={s.slot} value={s.slot}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setSpin((s) => !s)}
+                  title="Toggle turntable spin"
+                  className={`p-1.5 rounded-lg ${EMBOSSED_TAB_BASE} ${
+                    spin ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                  }`}
+                >
+                  <RotateCw size={12} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-[10px] font-bold">
+                <label className="space-y-0.5">
+                  <div className="flex items-center justify-between">
+                    <span>Speed</span>
+                    <span className="font-mono text-[#D99B26] dark:text-[#F3C454]">
+                      {effectiveSpeed.toFixed(2)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.25}
+                    max={2.5}
+                    step={0.05}
+                    value={effectiveSpeed}
+                    onChange={(e) => setSpeed(Number(e.target.value))}
+                    className="w-full accent-[#F3C454]"
+                  />
+                </label>
+
+                <label className="space-y-0.5">
+                  <div className="flex items-center justify-between">
+                    <span>Phase</span>
+                    <span className="font-mono text-[#D99B26] dark:text-[#F3C454]">
+                      {Math.round(scrub * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={scrub}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setPlaying(false);
+                      setScrub(v);
+                      stageStateRef.current.scrub = v;
+                    }}
+                    className="w-full accent-[#2BB673]"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>
