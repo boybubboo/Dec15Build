@@ -1700,6 +1700,9 @@ export class ProceduralRigController {
   private readonly speechVisemeFrame: SpeechVisemeFrame = createNeutralSpeechVisemeFrame();
   private speechHeadBobSmooth = 0;
   private speechHeadTiltSmooth = 0;
+  private voiceHeadPitchSmooth = 0;
+  private voiceHeadYawSmooth = 0;
+  private voiceHeadRollSmooth = 0;
   private voiceOverride: VoiceOverrideFrame | null = null;
   private hadVoiceOverride = false;
 
@@ -3198,12 +3201,23 @@ export class ProceduralRigController {
       }
       this.hadVoiceOverride = true;
 
-      pitchRad = vf.headPitch;
-      yawRad = vf.headYaw;
-      rollRad = vf.headRoll;
+      const tgtPitch = applyHeadBob ? vf.headPitch : 0;
+      const tgtYaw = applyHeadBob ? vf.headYaw : 0;
+      const tgtRoll = applyHeadBob ? vf.headRoll : 0;
+      this.voiceHeadPitchSmooth = THREE.MathUtils.damp(this.voiceHeadPitchSmooth, tgtPitch, 14, safeDt);
+      this.voiceHeadYawSmooth = THREE.MathUtils.damp(this.voiceHeadYawSmooth, tgtYaw, 12, safeDt);
+      this.voiceHeadRollSmooth = THREE.MathUtils.damp(this.voiceHeadRollSmooth, tgtRoll, 12, safeDt);
+
+      pitchRad = this.voiceHeadPitchSmooth;
+      yawRad = this.voiceHeadYawSmooth;
+      rollRad = this.voiceHeadRollSmooth;
       applyHeadRotation =
-        Math.abs(pitchRad) > 0.0005 || Math.abs(yawRad) > 0.0005 || Math.abs(rollRad) > 0.0005;
+        applyHeadBob &&
+        (Math.abs(pitchRad) > 0.0005 || Math.abs(yawRad) > 0.0005 || Math.abs(rollRad) > 0.0005);
     } else {
+      this.voiceHeadPitchSmooth = 0;
+      this.voiceHeadYawSmooth = 0;
+      this.voiceHeadRollSmooth = 0;
       if (this.hadVoiceOverride) {
         resetVoiceFace(this.charRoot, this.settings.boneMap);
         this.hadVoiceOverride = false;

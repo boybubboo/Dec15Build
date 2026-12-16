@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
 import {
   BookmarkPlus,
   BoxSelect,
@@ -13,6 +14,7 @@ import {
   FolderOpen,
   Link2,
   Loader2,
+  LocateFixed,
   Mic,
   MoreHorizontal,
   Pause,
@@ -730,6 +732,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [zoom, setZoom] = useState(120);
+  const [followPlayhead, setFollowPlayhead] = useState(true);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Dialogue
   const [script, setScript] = useState('');
@@ -758,6 +762,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   );
   const [face, setFace] = useState<FaceParams>({ ...DEFAULT_FACE });
   const [head, setHead] = useState<HeadParams>({ ...DEFAULT_HEAD });
+  const [autoHeadMotion, setAutoHeadMotion] = useState(true);
   const [keys, setKeys] = useState<DirectorKey[]>([]);
   const [mood, setMood] = useState('neutral');
 
@@ -859,6 +864,15 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
 
   const frameRef = useRef<VoiceOverrideFrame | null>(null);
   const captureLivePoseRef = useRef<null>(null);
+  const smoothAudioTimeRef = useRef(0);
+  const lastAudioRealTimeRef = useRef(-1);
+  const lastAudioSyncPerfRef = useRef(0);
+  const lastUiUpdateRef = useRef(0);
+  const smoothEnergyRef = useRef(0);
+  const smoothPitchRef = useRef(0);
+  const smoothYawRef = useRef(0);
+  const smoothRollRef = useRef(0);
+  const lastTickTimeRef = useRef(0);
   const live = useRef({
     words,
     library,
@@ -866,6 +880,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     leftTab,
     face,
     head,
+    autoHeadMotion,
+    followPlayhead,
+    zoom,
     keys,
     env,
     playing,
@@ -885,6 +902,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     leftTab,
     face,
     head,
+    autoHeadMotion,
+    followPlayhead,
+    zoom,
     keys,
     env,
     playing,
@@ -1196,13 +1216,62 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   useEffect(() => {
     let raf = 0;
     const tick = () => {
+      const nowPerf = performance.now();
+      const dt =
+        lastTickTimeRef.current > 0
+          ? Math.min(0.08, Math.max(0.001, (nowPerf - lastTickTimeRef.current) / 1000))
+          : 0.016;
+      lastTickTimeRef.current = nowPerf;
+
       const a = audioRef.current;
       const L = live.current;
-      const t = a && L.playing ? a.currentTime : L.time;
+
+      let t = L.time;
       if (a && L.playing) {
-        setTime(t);
-        if (a.ended) setPlaying(false);
+        const audioRealT = a.currentTime;
+        if (lastAudioRealTimeRef.current < 0 || Math.abs(audioRealT - lastAudioRealTimeRef.current) > 0.12) {
+          smoothAudioTimeRef.current = audioRealT;
+          lastAudioRealTimeRef.current = audioRealT;
+          lastAudioSyncPerfRef.current = nowPerf;
+        } else if (audioRealT !== lastAudioRealTimeRef.current) {
+          lastAudioRealTimeRef.current = audioRealT;
+          lastAudioSyncPerfRef.current = nowPerf;
+          const drift = audioRealT - smoothAudioTimeRef.current;
+          if (Math.abs(drift) > 0.04) {
+            smoothAudioTimeRef.current += drift * 0.25;
+          }
+        } else {
+          const elapsedSinceSync = (nowPerf - lastAudioSyncPerfRef.current) / 1000;
+          const predictedT = lastAudioRealTimeRef.current + elapsedSinceSync;
+          smoothAudioTimeRef.current = Math.min(predictedT, lastAudioRealTimeRef.current + 0.1);
+        }
+        t = THREE.MathUtils.clamp(smoothAudioTimeRef.current, 0, duration > 0 ? duration : 9999);
+
+        // Auto-scroll timeline to follow playhead smoothly during playback
+        if (L.followPlayhead && timelineScrollRef.current) {
+          const el = timelineScrollRef.current;
+          const px = t * L.zoom;
+          const visibleW = el.clientWidth;
+          if (visibleW > 0) {
+            el.scrollLeft = Math.max(0, px - visibleW * 0.35);
+          }
+        }
+
+        // Throttle UI scrubber update to ~30fps for smooth visual feedback without high-frequency React rerenders
+        if (nowPerf - lastUiUpdateRef.current >= 33) {
+          lastUiUpdateRef.current = nowPerf;
+          setTime(t);
+        }
+        if (a.ended) {
+          setPlaying(false);
+          setTime(duration || t);
+        }
+      } else {
+        lastAudioRealTimeRef.current = -1;
+        smoothAudioTimeRef.current = L.time;
+        t = L.time;
       }
+
       let f = L.face;
       let h = L.head;
       if (L.keys.length) {
@@ -1212,13 +1281,13 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
       }
       let mouth: MouthShape = NEUTRAL_MOUTH;
       let speaking = false;
-      let energy = 0;
+      let rawEnergy = 0;
       const useTimeline =
         L.playing ||
         scrubbingRef.current ||
         (previewSourceRef.current === 'timeline' && (L.words.length > 0 || Boolean(L.env)));
       if (useTimeline) {
-        const sampleTime = L.playing ? t + 0.04 : t;
+        const sampleTime = L.playing ? t + 0.035 : t;
         if (L.words.length > 0) {
           // Look slightly ahead during playback so the mouth arrives on the sound instead of trailing it;
           // during scrubbing or paused timeline inspection, sample the exact playhead position.
@@ -1227,17 +1296,19 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
           speaking = r.speaking;
           if (L.env && speaking) {
             const i = Math.min(L.env.length - 1, Math.max(0, Math.floor(t * 100)));
-            energy = Math.min(1, (L.env[i] ?? 0) / ENVELOPE_PEAK);
-          } else if (speaking) energy = 0.6;
+            rawEnergy = Math.min(1, (L.env[i] ?? 0) / ENVELOPE_PEAK);
+          } else if (speaking) {
+            rawEnergy = 0.6;
+          }
         } else if (L.env) {
           const i = Math.min(L.env.length - 1, Math.max(0, Math.floor(t * 100)));
-          energy = Math.min(1, (L.env[i] ?? 0) / ENVELOPE_PEAK);
-          speaking = energy > 0.04;
+          rawEnergy = Math.min(1, (L.env[i] ?? 0) / ENVELOPE_PEAK);
+          speaking = rawEnergy > 0.04;
           mouth = speaking
             ? {
                 ...NEUTRAL_MOUTH,
-                openAh: Math.min(1.1, energy * 0.9),
-                roundOo: Math.min(0.4, energy * 0.15),
+                openAh: Math.min(1.1, rawEnergy * 0.9),
+                roundOo: Math.min(0.4, rawEnergy * 0.15),
               }
             : NEUTRAL_MOUTH;
         }
@@ -1284,9 +1355,39 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
           pinOffsets: stripMouthPinOffsets(f.pinOffsets),
         };
       }
-      const pitch = -h.lookPitch * 0.35 + Math.sin(t * 7.3) * energy * h.nod * 0.07 + energy * h.nod * 0.04;
-      const yaw = h.lookYaw * 0.5 + Math.sin(t * 1.9) * energy * h.turn * 0.12;
-      const roll = h.lean * 0.25 + Math.sin(t * 2.7 + 1) * energy * h.tilt * 0.1;
+
+      // Filter raw 100Hz RMS audio peaks into a stable, organic phrase/syllable energy follower
+      smoothEnergyRef.current = THREE.MathUtils.damp(
+        smoothEnergyRef.current,
+        speaking ? rawEnergy : 0,
+        6.5,
+        dt
+      );
+      const gestureEnergy = smoothEnergyRef.current;
+
+      // Auto head gestures (can be toggled in toolbar, and only activates when speaking with nod/turn/tilt > 0)
+      const headActive = Boolean(L.autoHeadMotion) && speaking && gestureEnergy > 0.02;
+      const nodOsc = Math.sin(t * 3.4);
+      const turnOsc = Math.sin(t * 1.7);
+      const tiltOsc = Math.sin(t * 2.2 + 0.8);
+
+      const targetPitch = headActive
+        ? -h.lookPitch * 0.35 + (nodOsc * 0.045 + 0.02) * gestureEnergy * (h.nod ?? 1)
+        : -h.lookPitch * 0.35;
+      const targetYaw = headActive
+        ? h.lookYaw * 0.5 + turnOsc * 0.065 * gestureEnergy * (h.turn ?? 1)
+        : h.lookYaw * 0.5;
+      const targetRoll = headActive
+        ? h.lean * 0.25 + tiltOsc * 0.045 * gestureEnergy * (h.tilt ?? 1)
+        : h.lean * 0.25;
+
+      smoothPitchRef.current = THREE.MathUtils.damp(smoothPitchRef.current, targetPitch, 14, dt);
+      smoothYawRef.current = THREE.MathUtils.damp(smoothYawRef.current, targetYaw, 12, dt);
+      smoothRollRef.current = THREE.MathUtils.damp(smoothRollRef.current, targetRoll, 12, dt);
+
+      const pitch = smoothPitchRef.current;
+      const yaw = smoothYawRef.current;
+      const roll = smoothRollRef.current;
 
       // Smooth 180ms manual blink pulse when the user clicks "Blink"
       let blinkPulse = 0;
@@ -1343,6 +1444,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     if (playing) {
       if (a.ended || (Number.isFinite(a.duration) && a.duration > 0 && a.currentTime >= a.duration - 0.02)) {
         a.currentTime = 0;
+        smoothAudioTimeRef.current = 0;
+        lastAudioRealTimeRef.current = -1;
+        lastAudioSyncPerfRef.current = performance.now();
         setTime(0);
       }
       void a.play().catch(() => setPlaying(false));
@@ -1354,9 +1458,114 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   const seek = (t: number) => {
     const c = Math.max(0, Math.min(duration || t, t));
     if (audioRef.current) audioRef.current.currentTime = c;
+    smoothAudioTimeRef.current = c;
+    lastAudioRealTimeRef.current = c;
+    lastAudioSyncPerfRef.current = performance.now();
     live.current.time = c;
     setTime(c);
+    if (followPlayhead && timelineScrollRef.current) {
+      const el = timelineScrollRef.current;
+      const px = c * zoom;
+      const visibleW = el.clientWidth;
+      if (visibleW > 0 && (px < el.scrollLeft + 30 || px > el.scrollLeft + visibleW - 50)) {
+        el.scrollLeft = Math.max(0, px - visibleW * 0.35);
+      }
+    }
   };
+
+  const toggleFollowPlayhead = () => {
+    setFollowPlayhead((prev) => {
+      const next = !prev;
+      if (next && timelineScrollRef.current) {
+        const el = timelineScrollRef.current;
+        const px = live.current.time * live.current.zoom;
+        const visibleW = el.clientWidth;
+        if (visibleW > 0) {
+          el.scrollLeft = Math.max(0, px - visibleW * 0.35);
+        }
+      }
+      return next;
+    });
+  };
+
+  const zoomAtCenter = (factor: number) => {
+    const el = timelineScrollRef.current;
+    const currentZoom = live.current.zoom;
+    const nextZoom = Math.min(1200, Math.max(20, Math.round(currentZoom * factor)));
+    if (nextZoom === currentZoom) return;
+
+    if (el) {
+      const visibleW = el.clientWidth;
+      const anchorX = visibleW > 0 ? visibleW / 2 : 0;
+      const anchorTime = (el.scrollLeft + anchorX) / currentZoom;
+      const nextScrollLeft = Math.max(0, anchorTime * nextZoom - anchorX);
+      setZoom(nextZoom);
+      live.current.zoom = nextZoom;
+      requestAnimationFrame(() => {
+        if (el) el.scrollLeft = nextScrollLeft;
+      });
+    } else {
+      setZoom(nextZoom);
+      live.current.zoom = nextZoom;
+    }
+  };
+
+  // Wheel scroll zooming into and out of the timeline centered at cursor position
+  useEffect(() => {
+    if (!timelineExpanded) return;
+    const el = timelineScrollRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      // If horizontal trackpad gesture or Shift key is held, allow native horizontal panning
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        return;
+      }
+
+      // Vertical wheel or trackpad pinch (ctrlKey) -> Zoom into/out of timeline centered at mouse cursor
+      e.preventDefault();
+
+      const rect = el.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const currentScrollLeft = el.scrollLeft;
+      const currentZoom = live.current.zoom;
+      const cursorTime = Math.max(0, (currentScrollLeft + cursorX) / currentZoom);
+
+      let factor = 1;
+      if (e.ctrlKey) {
+        // Trackpad pinch gesture: gentle continuous scaling
+        const clampedDelta = Math.max(-40, Math.min(40, e.deltaY));
+        factor = Math.exp(-clampedDelta * 0.002);
+      } else {
+        // Standard mouse scroll wheel: smooth ~5% step per wheel notch instead of large jumps
+        const clampedDelta = Math.max(-50, Math.min(50, e.deltaY));
+        factor = Math.exp(-clampedDelta * 0.001);
+      }
+
+      let nextZoom = Math.min(1200, Math.max(20, Math.round(currentZoom * factor)));
+      // Ensure at least 1px change if user wheeled and bounds permit
+      if (nextZoom === currentZoom) {
+        if (e.deltaY < 0 && currentZoom < 1200) nextZoom = currentZoom + 1;
+        else if (e.deltaY > 0 && currentZoom > 20) nextZoom = currentZoom - 1;
+      }
+      if (nextZoom === currentZoom) return;
+
+      const nextScrollLeft = Math.max(0, cursorTime * nextZoom - cursorX);
+
+      setZoom(nextZoom);
+      live.current.zoom = nextZoom;
+
+      el.scrollLeft = nextScrollLeft;
+      requestAnimationFrame(() => {
+        if (el) el.scrollLeft = nextScrollLeft;
+      });
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [timelineExpanded]);
 
   const scrubbingRef = useRef(false);
   const previewSourceRef = useRef<'timeline' | 'phoneme'>('phoneme');
@@ -2568,6 +2777,16 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
               {playing ? 'Pause' : 'Play'}
             </button>
           )}
+
+          <button
+            type="button"
+            className={`${btn} ${autoHeadMotion ? 'border-[#4fb59a]/60 text-[#9be4cb]' : 'opacity-65 text-[#f3ead3]/60'}`}
+            onClick={() => setAutoHeadMotion((v) => !v)}
+            title={autoHeadMotion ? 'Auto Head Gestures: Active (click to mute)' : 'Auto Head Gestures: Muted (head still, lipsync only)'}
+          >
+            <span className={`size-1.5 rounded-full ${autoHeadMotion ? 'bg-[#4fb59a]' : 'bg-[#6B7285]'}`} />
+            <span>{autoHeadMotion ? 'Head Gestures: On' : 'Head Gestures: Muted'}</span>
+          </button>
 
           {/* Dialogue Clips Popover */}
           <div className="relative">
@@ -4835,10 +5054,39 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
             Phoneme Toolbox
           </button>
           <div className="ml-auto flex items-center gap-1">
-            <button type="button" className={btn} aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(30, z / 1.4))}>
+            <button
+              type="button"
+              className={`${btn} ${followPlayhead ? '!bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]' : ''}`}
+              onClick={toggleFollowPlayhead}
+              aria-pressed={followPlayhead}
+              title={followPlayhead ? 'Follow Playhead: ON (Timeline automatically scrolls with playhead)' : 'Follow Playhead: OFF (Click to follow playhead)'}
+            >
+              <LocateFixed className="size-3.5" aria-hidden="true" />
+              <span>Follow</span>
+            </button>
+            <span className="mx-0.5 h-4 w-px bg-[#f3ead3]/20" aria-hidden="true" />
+            <button
+              type="button"
+              className={btn}
+              aria-label="Zoom out"
+              title="Zoom out (or scroll mouse wheel down over timeline)"
+              onClick={() => zoomAtCenter(0.8)}
+            >
               <ZoomOut className="size-3.5" aria-hidden="true" />
             </button>
-            <button type="button" className={btn} aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(900, z * 1.4))}>
+            <span
+              className="tabular-nums text-[11px] font-bold text-[#f3ead3]/70 px-1 min-w-10 text-center"
+              title="Current timeline zoom level (scroll mouse wheel over timeline to zoom in/out at cursor)"
+            >
+              {Math.round((zoom / 120) * 100)}%
+            </span>
+            <button
+              type="button"
+              className={btn}
+              aria-label="Zoom in"
+              title="Zoom in (or scroll mouse wheel up over timeline)"
+              onClick={() => zoomAtCenter(1.25)}
+            >
               <ZoomIn className="size-3.5" aria-hidden="true" />
             </button>
             <button
@@ -4989,7 +5237,11 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
         </div>
 
         {/* Waveform, Draggable Word Blocks, Phoneme Chips, and Mood/Head Keyframe Track */}
-        <div className="overflow-x-auto rounded-xl bg-[#0e1d18]">
+        <div
+          ref={timelineScrollRef}
+          className="overflow-x-auto rounded-xl bg-[#0e1d18]"
+          title="Scroll mouse wheel over timeline to zoom in/out at cursor, Shift+scroll to pan"
+        >
           <div
             className={`relative select-none touch-none ${marqueeMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
             style={{ width: totalW, height: WAVE_H + WORD_H + 22 }}

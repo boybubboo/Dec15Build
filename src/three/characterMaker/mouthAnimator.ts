@@ -1552,8 +1552,9 @@ export function applySpeechVisemeToMouth(
   const tgtLowerLipRaise = frame.isSpeaking ? THREE.MathUtils.clamp(frame.lowerLipRaise ?? 0, -1, 1) : 0;
   const tgtCheekPuff = frame.isSpeaking ? THREE.MathUtils.clamp(frame.cheekPuff ?? 0, -0.35, 1) : 0;
 
-  // Snappy attack so consonant/vowel transitions read crisply; smooth release back to neutral
-  const dampRate = (cur: number, tgt: number) => (tgt > cur ? 70 : 45);
+  // Crisp responsive attack so consonants/vowels articulate clearly; smooth release without micro-chatter
+  const dampRate = (cur: number, tgt: number) => (tgt > cur ? 44 : 32);
+  const sliderDampRate = 38;
 
   targets.curClose = THREE.MathUtils.damp(targets.curClose, tgtClose, dampRate(targets.curClose, tgtClose), safeDt);
   targets.curOpenAh = THREE.MathUtils.damp(targets.curOpenAh, tgtOpenAh, dampRate(targets.curOpenAh, tgtOpenAh), safeDt);
@@ -1579,38 +1580,38 @@ export function applySpeechVisemeToMouth(
     dampRate(targets.curLowerTeethCurve, tgtLowerTeethCurve),
     safeDt
   );
-  targets.curMouthSize = THREE.MathUtils.damp(targets.curMouthSize, tgtMouthSize, 60, safeDt);
+  targets.curMouthSize = THREE.MathUtils.damp(targets.curMouthSize, tgtMouthSize, sliderDampRate, safeDt);
   targets.curTeeth = THREE.MathUtils.damp(targets.curTeeth, tgtTeeth, dampRate(targets.curTeeth, tgtTeeth), safeDt);
-  targets.curPursed = THREE.MathUtils.damp(targets.curPursed, purseMix, 60, safeDt);
-  targets.curUpperTeeth = THREE.MathUtils.damp(targets.curUpperTeeth, tgtUpperTeeth, 60, safeDt);
-  targets.curLowerTeeth = THREE.MathUtils.damp(targets.curLowerTeeth, tgtLowerTeeth, 60, safeDt);
-  targets.curUpperTeethDepth = THREE.MathUtils.damp(targets.curUpperTeethDepth, tgtUpperTeethDepth, 60, safeDt);
-  targets.curLowerTeethDepth = THREE.MathUtils.damp(targets.curLowerTeethDepth, tgtLowerTeethDepth, 60, safeDt);
-  targets.curUpperTeethThickness = THREE.MathUtils.damp(targets.curUpperTeethThickness, tgtUpperTeethThickness, 60, safeDt);
-  targets.curLowerTeethThickness = THREE.MathUtils.damp(targets.curLowerTeethThickness, tgtLowerTeethThickness, 60, safeDt);
-  targets.curUpperTeethWidth = THREE.MathUtils.damp(targets.curUpperTeethWidth, tgtUpperTeethWidth, 60, safeDt);
-  targets.curLowerTeethWidth = THREE.MathUtils.damp(targets.curLowerTeethWidth, tgtLowerTeethWidth, 60, safeDt);
-  targets.curUpperTeethSize = THREE.MathUtils.damp(targets.curUpperTeethSize, tgtUpperTeethSize, 60, safeDt);
-  targets.curLowerTeethSize = THREE.MathUtils.damp(targets.curLowerTeethSize, tgtLowerTeethSize, 60, safeDt);
-  targets.curUpperTeethPitch = THREE.MathUtils.damp(targets.curUpperTeethPitch, tgtUpperTeethPitch, 60, safeDt);
-  targets.curLowerTeethPitch = THREE.MathUtils.damp(targets.curLowerTeethPitch, tgtLowerTeethPitch, 60, safeDt);
-  targets.curTongueWidth = THREE.MathUtils.damp(targets.curTongueWidth, tgtTongueWidth, 60, safeDt);
-  targets.curTongueRootWidth = THREE.MathUtils.damp(targets.curTongueRootWidth, tgtTongueRootWidth, 60, safeDt);
-  targets.curTongueTipWidth = THREE.MathUtils.damp(targets.curTongueTipWidth, tgtTongueTipWidth, 60, safeDt);
-  targets.curTongueSize = THREE.MathUtils.damp(targets.curTongueSize, tgtTongueSize, 60, safeDt);
-  targets.curTongueOut = THREE.MathUtils.damp(targets.curTongueOut, tgtTongueOut, 60, safeDt);
-  targets.curTongueLift = THREE.MathUtils.damp(targets.curTongueLift, tgtTongueLift, 60, safeDt);
-  targets.curTongueTip = THREE.MathUtils.damp(targets.curTongueTip, tgtTongueTip, 60, safeDt);
-  targets.curJawForward = THREE.MathUtils.damp(targets.curJawForward, tgtJawForward, 60, safeDt);
-  targets.curLipFlatten = THREE.MathUtils.damp(targets.curLipFlatten, tgtLipFlatten, 60, safeDt);
-  targets.curUpperLipPurse = THREE.MathUtils.damp(targets.curUpperLipPurse, tgtUpperLipPurse, 60, safeDt);
-  targets.curLowerLipPurse = THREE.MathUtils.damp(targets.curLowerLipPurse, tgtLowerLipPurse, 60, safeDt);
-  targets.curMouthFunnelO = THREE.MathUtils.damp(targets.curMouthFunnelO, funnelOIn, 60, safeDt);
-  targets.curUpperLipRoll = THREE.MathUtils.damp(targets.curUpperLipRoll, tgtUpperLipRoll, 60, safeDt);
-  targets.curLowerLipRoll = THREE.MathUtils.damp(targets.curLowerLipRoll, tgtLowerLipRoll, 60, safeDt);
-  targets.curUpperLipRaise = THREE.MathUtils.damp(targets.curUpperLipRaise, tgtUpperLipRaise, 60, safeDt);
-  targets.curLowerLipRaise = THREE.MathUtils.damp(targets.curLowerLipRaise, tgtLowerLipRaise, 60, safeDt);
-  targets.curCheekPuff = THREE.MathUtils.damp(targets.curCheekPuff, tgtCheekPuff, 60, safeDt);
+  targets.curPursed = THREE.MathUtils.damp(targets.curPursed, purseMix, sliderDampRate, safeDt);
+  targets.curUpperTeeth = THREE.MathUtils.damp(targets.curUpperTeeth, tgtUpperTeeth, sliderDampRate, safeDt);
+  targets.curLowerTeeth = THREE.MathUtils.damp(targets.curLowerTeeth, tgtLowerTeeth, sliderDampRate, safeDt);
+  targets.curUpperTeethDepth = THREE.MathUtils.damp(targets.curUpperTeethDepth, tgtUpperTeethDepth, sliderDampRate, safeDt);
+  targets.curLowerTeethDepth = THREE.MathUtils.damp(targets.curLowerTeethDepth, tgtLowerTeethDepth, sliderDampRate, safeDt);
+  targets.curUpperTeethThickness = THREE.MathUtils.damp(targets.curUpperTeethThickness, tgtUpperTeethThickness, sliderDampRate, safeDt);
+  targets.curLowerTeethThickness = THREE.MathUtils.damp(targets.curLowerTeethThickness, tgtLowerTeethThickness, sliderDampRate, safeDt);
+  targets.curUpperTeethWidth = THREE.MathUtils.damp(targets.curUpperTeethWidth, tgtUpperTeethWidth, sliderDampRate, safeDt);
+  targets.curLowerTeethWidth = THREE.MathUtils.damp(targets.curLowerTeethWidth, tgtLowerTeethWidth, sliderDampRate, safeDt);
+  targets.curUpperTeethSize = THREE.MathUtils.damp(targets.curUpperTeethSize, tgtUpperTeethSize, sliderDampRate, safeDt);
+  targets.curLowerTeethSize = THREE.MathUtils.damp(targets.curLowerTeethSize, tgtLowerTeethSize, sliderDampRate, safeDt);
+  targets.curUpperTeethPitch = THREE.MathUtils.damp(targets.curUpperTeethPitch, tgtUpperTeethPitch, sliderDampRate, safeDt);
+  targets.curLowerTeethPitch = THREE.MathUtils.damp(targets.curLowerTeethPitch, tgtLowerTeethPitch, sliderDampRate, safeDt);
+  targets.curTongueWidth = THREE.MathUtils.damp(targets.curTongueWidth, tgtTongueWidth, sliderDampRate, safeDt);
+  targets.curTongueRootWidth = THREE.MathUtils.damp(targets.curTongueRootWidth, tgtTongueRootWidth, sliderDampRate, safeDt);
+  targets.curTongueTipWidth = THREE.MathUtils.damp(targets.curTongueTipWidth, tgtTongueTipWidth, sliderDampRate, safeDt);
+  targets.curTongueSize = THREE.MathUtils.damp(targets.curTongueSize, tgtTongueSize, sliderDampRate, safeDt);
+  targets.curTongueOut = THREE.MathUtils.damp(targets.curTongueOut, tgtTongueOut, sliderDampRate, safeDt);
+  targets.curTongueLift = THREE.MathUtils.damp(targets.curTongueLift, tgtTongueLift, sliderDampRate, safeDt);
+  targets.curTongueTip = THREE.MathUtils.damp(targets.curTongueTip, tgtTongueTip, sliderDampRate, safeDt);
+  targets.curJawForward = THREE.MathUtils.damp(targets.curJawForward, tgtJawForward, sliderDampRate, safeDt);
+  targets.curLipFlatten = THREE.MathUtils.damp(targets.curLipFlatten, tgtLipFlatten, sliderDampRate, safeDt);
+  targets.curUpperLipPurse = THREE.MathUtils.damp(targets.curUpperLipPurse, tgtUpperLipPurse, sliderDampRate, safeDt);
+  targets.curLowerLipPurse = THREE.MathUtils.damp(targets.curLowerLipPurse, tgtLowerLipPurse, sliderDampRate, safeDt);
+  targets.curMouthFunnelO = THREE.MathUtils.damp(targets.curMouthFunnelO, funnelOIn, sliderDampRate, safeDt);
+  targets.curUpperLipRoll = THREE.MathUtils.damp(targets.curUpperLipRoll, tgtUpperLipRoll, sliderDampRate, safeDt);
+  targets.curLowerLipRoll = THREE.MathUtils.damp(targets.curLowerLipRoll, tgtLowerLipRoll, sliderDampRate, safeDt);
+  targets.curUpperLipRaise = THREE.MathUtils.damp(targets.curUpperLipRaise, tgtUpperLipRaise, sliderDampRate, safeDt);
+  targets.curLowerLipRaise = THREE.MathUtils.damp(targets.curLowerLipRaise, tgtLowerLipRaise, sliderDampRate, safeDt);
+  targets.curCheekPuff = THREE.MathUtils.damp(targets.curCheekPuff, tgtCheekPuff, sliderDampRate, safeDt);
 
   // Snap tiny residuals cleanly to exact 0 when silent so resting pose stays pristine
   if (!frame.isSpeaking) {

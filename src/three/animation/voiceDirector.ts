@@ -2072,22 +2072,230 @@ export function chipIndexAt(w: DialogueWord, t: number): number {
   return Math.max(0, w.chips.length - 1);
 }
 
+export function lerpMouthShape(
+  a: MouthShape,
+  b: MouthShape,
+  k: number
+): MouthShape {
+  const t = THREE.MathUtils.clamp(k, 0, 1);
+  if (t <= 0) return withDefaults(a);
+  if (t >= 1) return withDefaults(b);
+
+  const out: MouthShape = {
+    openAh: lerp(a.openAh ?? 0, b.openAh ?? 0, t),
+    jawForward: lerp(a.jawForward ?? 0, b.jawForward ?? 0, t),
+    close: lerp(a.close ?? 0, b.close ?? 0, t),
+    lipFlatten: lerp(a.lipFlatten ?? 0, b.lipFlatten ?? 0, t),
+    upperLipPurse: lerp(a.upperLipPurse ?? 0, b.upperLipPurse ?? 0, t),
+    lowerLipPurse: lerp(a.lowerLipPurse ?? 0, b.lowerLipPurse ?? 0, t),
+    mouthFunnelO: lerp(a.mouthFunnelO ?? 0, b.mouthFunnelO ?? 0, t),
+    upperLipRoll: lerp(a.upperLipRoll ?? 0, b.upperLipRoll ?? 0, t),
+    lowerLipRoll: lerp(a.lowerLipRoll ?? 0, b.lowerLipRoll ?? 0, t),
+    upperLipRaise: lerp(a.upperLipRaise ?? 0, b.upperLipRaise ?? 0, t),
+    lowerLipRaise: lerp(a.lowerLipRaise ?? 0, b.lowerLipRaise ?? 0, t),
+    roundOo: lerp(a.roundOo ?? 0, b.roundOo ?? 0, t),
+    pursed: lerp(a.pursed ?? 0, b.pursed ?? 0, t),
+    wideEe: lerp(a.wideEe ?? 0, b.wideEe ?? 0, t),
+    smile: lerp(a.smile ?? 0, b.smile ?? 0, t),
+    upperMouthCurve: lerp(a.upperMouthCurve ?? 0, b.upperMouthCurve ?? 0, t),
+    snarl: lerp(a.snarl ?? 0, b.snarl ?? 0, t),
+    cheekPuff: lerp(a.cheekPuff ?? 0, b.cheekPuff ?? 0, t),
+    mouthSize: lerp(a.mouthSize ?? 0, b.mouthSize ?? 0, t),
+    teeth: lerp(a.teeth ?? 0, b.teeth ?? 0, t),
+    upperTeeth: lerp(a.upperTeeth ?? 0, b.upperTeeth ?? 0, t),
+    upperTeethCurve: lerp(a.upperTeethCurve ?? 0, b.upperTeethCurve ?? 0, t),
+    upperTeethWidth: lerp(a.upperTeethWidth ?? 0, b.upperTeethWidth ?? 0, t),
+    upperTeethThickness: lerp(a.upperTeethThickness ?? 0, b.upperTeethThickness ?? 0, t),
+    upperTeethSize: lerp(a.upperTeethSize ?? 0, b.upperTeethSize ?? 0, t),
+    upperTeethDepth: lerp(a.upperTeethDepth ?? 0, b.upperTeethDepth ?? 0, t),
+    upperTeethPitch: lerp(a.upperTeethPitch ?? 0, b.upperTeethPitch ?? 0, t),
+    lowerTeeth: lerp(a.lowerTeeth ?? 0, b.lowerTeeth ?? 0, t),
+    lowerTeethCurve: lerp(a.lowerTeethCurve ?? 0, b.lowerTeethCurve ?? 0, t),
+    lowerTeethWidth: lerp(a.lowerTeethWidth ?? 0, b.lowerTeethWidth ?? 0, t),
+    lowerTeethThickness: lerp(a.lowerTeethThickness ?? 0, b.lowerTeethThickness ?? 0, t),
+    lowerTeethSize: lerp(a.lowerTeethSize ?? 0, b.lowerTeethSize ?? 0, t),
+    lowerTeethDepth: lerp(a.lowerTeethDepth ?? 0, b.lowerTeethDepth ?? 0, t),
+    lowerTeethPitch: lerp(a.lowerTeethPitch ?? 0, b.lowerTeethPitch ?? 0, t),
+    tongueWidth: lerp(a.tongueWidth ?? 0, b.tongueWidth ?? 0, t),
+    tongueRootWidth: lerp(a.tongueRootWidth ?? 0, b.tongueRootWidth ?? 0, t),
+    tongueTipWidth: lerp(a.tongueTipWidth ?? 0, b.tongueTipWidth ?? 0, t),
+    tongueSize: lerp(a.tongueSize ?? 0, b.tongueSize ?? 0, t),
+    tongueOut: lerp(a.tongueOut ?? 0, b.tongueOut ?? 0, t),
+    tongueLift: lerp(a.tongueLift ?? 0, b.tongueLift ?? 0, t),
+    tongueTip: lerp(a.tongueTip ?? 0, b.tongueTip ?? 0, t),
+    useDirectMorphs: t < 0.5 ? a.useDirectMorphs : b.useDirectMorphs,
+  };
+
+  if (a.jawBoneAmount !== undefined || b.jawBoneAmount !== undefined) {
+    out.jawBoneAmount = lerp(a.jawBoneAmount ?? 0, b.jawBoneAmount ?? 0, t);
+  }
+
+  if (a.morphOverrides || b.morphOverrides) {
+    const morphs: Record<string, number> = {};
+    const allKeys = new Set([
+      ...Object.keys(a.morphOverrides ?? {}),
+      ...Object.keys(b.morphOverrides ?? {}),
+    ]);
+    allKeys.forEach((k) => {
+      const va = a.morphOverrides?.[k] ?? 0;
+      const vb = b.morphOverrides?.[k] ?? 0;
+      const val = lerp(va, vb, t);
+      if (Math.abs(val) > 1e-4) morphs[k] = val;
+    });
+    out.morphOverrides = Object.keys(morphs).length > 0 ? morphs : undefined;
+  }
+
+  out.pinOffsets = lerpFacePinOffsets(a.pinOffsets, b.pinOffsets, t);
+
+  return withDefaults(out);
+}
+
 export function resolveMouthAt(
   words: DialogueWord[],
   t: number,
   library: Phoneme[] = PHONEME_LIBRARY
 ): { shape: MouthShape; speaking: boolean; wordStart: number } {
-  for (const w of words) {
+  if (words.length === 0) {
+    return { shape: NEUTRAL_MOUTH, speaking: false, wordStart: -10 };
+  }
+
+  const restShape = withDefaults(getPhoneme('rest', library).shape);
+
+  const getChipShape = (chip?: PhonemeChip): MouthShape =>
+    withDefaults(chip?.custom ?? getPhoneme(chip?.phoneme ?? 'rest', library).shape);
+
+  const getWordChipSpans = (w: DialogueWord) => {
+    const chips = w.chips.length > 0 ? w.chips : [{ id: 'auto-rest', phoneme: 'rest', weight: 1 }];
+    const totalWeight = chips.reduce((sum, c) => sum + (c.weight ?? 1), 0) || 1;
+    const wordDur = Math.max(1e-3, w.end - w.start);
+    let accum = 0;
+    return chips.map((c) => {
+      const start = w.start + (accum / totalWeight) * wordDur;
+      accum += c.weight ?? 1;
+      const end = w.start + (accum / totalWeight) * wordDur;
+      return { chip: c, start, end, dur: Math.max(1e-4, end - start), shape: getChipShape(c) };
+    });
+  };
+
+  for (let wi = 0; wi < words.length; wi++) {
+    const w = words[wi];
+    const prevWord = wi > 0 ? words[wi - 1] : null;
+    const nextWord = wi < words.length - 1 ? words[wi + 1] : null;
+
+    const spans = getWordChipSpans(w);
+    const firstSpan = spans[0];
+    const leadInWindow = Math.min(0.038, firstSpan.dur * 0.4);
+
+    // Pre-word lead-in attack
+    if (t < w.start) {
+      if (t >= w.start - leadInWindow) {
+        if (prevWord && w.start - prevWord.end <= 0.08) {
+          continue; // Handled by contiguous inter-word release
+        }
+        const u = (t - (w.start - leadInWindow)) / Math.max(1e-4, leadInWindow);
+        const k = THREE.MathUtils.smoothstep(u, 0, 1);
+        return {
+          shape: lerpMouthShape(restShape, firstSpan.shape, k),
+          speaking: true,
+          wordStart: w.start,
+        };
+      }
+      continue;
+    }
+
+    // Inside active word boundaries
     if (t >= w.start && t < w.end) {
-      const chip = w.chips[chipIndexAt(w, t)];
-      const shape = chip?.custom ?? getPhoneme(chip?.phoneme ?? 'rest', library).shape;
-      return { shape: withDefaults(shape), speaking: true, wordStart: w.start };
+      let activeIdx = spans.findIndex((s) => t >= s.start && t < s.end);
+      if (activeIdx < 0) activeIdx = spans.length - 1;
+      const curSpan = spans[activeIdx];
+
+      // Smooth co-articulation transition to previous chip (or word attack)
+      const prevBoundary = curSpan.start;
+      if (activeIdx > 0) {
+        const prevSpan = spans[activeIdx - 1];
+        const halfWin = Math.min(0.032, prevSpan.dur * 0.35, curSpan.dur * 0.35);
+        if (t < prevBoundary + halfWin) {
+          const u = (t - (prevBoundary - halfWin)) / Math.max(1e-4, halfWin * 2);
+          const k = THREE.MathUtils.smoothstep(u, 0, 1);
+          return {
+            shape: lerpMouthShape(prevSpan.shape, curSpan.shape, k),
+            speaking: true,
+            wordStart: w.start,
+          };
+        }
+      } else {
+        if (t < w.start + leadInWindow) {
+          const u = (t - (w.start - leadInWindow)) / Math.max(1e-4, leadInWindow * 2);
+          const k = THREE.MathUtils.smoothstep(u, 0, 1);
+          return {
+            shape: lerpMouthShape(restShape, curSpan.shape, k),
+            speaking: true,
+            wordStart: w.start,
+          };
+        }
+      }
+
+      // Smooth co-articulation transition to next chip (or word release)
+      const nextBoundary = curSpan.end;
+      if (activeIdx < spans.length - 1) {
+        const nextSpan = spans[activeIdx + 1];
+        const halfWin = Math.min(0.032, curSpan.dur * 0.35, nextSpan.dur * 0.35);
+        if (t > nextBoundary - halfWin) {
+          const u = (t - (nextBoundary - halfWin)) / Math.max(1e-4, halfWin * 2);
+          const k = THREE.MathUtils.smoothstep(u, 0, 1);
+          return {
+            shape: lerpMouthShape(curSpan.shape, nextSpan.shape, k),
+            speaking: true,
+            wordStart: w.start,
+          };
+        }
+      } else {
+        const trailWindow = Math.min(0.038, curSpan.dur * 0.4);
+        if (t > w.end - trailWindow) {
+          const targetNextShape =
+            nextWord && nextWord.start - w.end <= 0.08
+              ? getWordChipSpans(nextWord)[0].shape
+              : restShape;
+          const u = (t - (w.end - trailWindow)) / Math.max(1e-4, trailWindow * 2);
+          const k = THREE.MathUtils.smoothstep(u, 0, 1);
+          return {
+            shape: lerpMouthShape(curSpan.shape, targetNextShape, k),
+            speaking: true,
+            wordStart: w.start,
+          };
+        }
+      }
+
+      // Core body of active phoneme chip: 100% full hand-sculpted articulation!
+      return { shape: curSpan.shape, speaking: true, wordStart: w.start };
+    }
+
+    // Post-word release
+    const lastSpan = spans[spans.length - 1];
+    const trailWindow = Math.min(0.038, lastSpan.dur * 0.4);
+    if (t >= w.end && t < w.end + trailWindow) {
+      if (nextWord && nextWord.start - w.end <= 0.08) {
+        const nextFirstSpan = getWordChipSpans(nextWord)[0];
+        const gap = Math.max(1e-4, nextWord.start - w.end);
+        const u = (t - w.end) / gap;
+        const k = THREE.MathUtils.smoothstep(u, 0, 1);
+        return {
+          shape: lerpMouthShape(lastSpan.shape, nextFirstSpan.shape, k),
+          speaking: true,
+          wordStart: nextWord.start,
+        };
+      }
+      const u = (t - (w.end - trailWindow)) / Math.max(1e-4, trailWindow * 2);
+      const k = THREE.MathUtils.smoothstep(u, 0, 1);
+      return {
+        shape: lerpMouthShape(lastSpan.shape, restShape, k),
+        speaking: true,
+        wordStart: w.start,
+      };
     }
   }
-  if (words.length > 0) {
-    return { shape: withDefaults(getPhoneme('rest', library).shape), speaking: true, wordStart: -10 };
-  }
-  return { shape: NEUTRAL_MOUTH, speaking: false, wordStart: -10 };
+
+  return { shape: restShape, speaking: false, wordStart: -10 };
 }
 
 export const TEST_DIALOGUE_SCRIPT = 'Hello there! Open wide, check every smooth sound.';
