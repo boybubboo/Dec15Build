@@ -1,8 +1,8 @@
 import React, { Profiler, useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
   Box,
   ChevronDown,
-  ChevronLeft,
   Clapperboard,
   CloudSun,
   FileArchive,
@@ -28,6 +28,7 @@ import {
 import type { MakerStore } from '../../store/useMakerStore';
 import type { StageTab } from '../../types/maker';
 import { PlayModeView } from '../play/PlayModeView';
+import { PresetsDropdown } from './PresetsDropdown';
 import { AudioStage } from '../stages/AudioStage';
 import { CastStage } from '../stages/CastStage';
 import { InterfaceStage } from '../stages/InterfaceStage';
@@ -35,6 +36,7 @@ import { LogicStage } from '../stages/LogicStage';
 import { MotionStage } from '../stages/MotionStage';
 import { ParticleStudioStage } from '../stages/ParticleStudioStage';
 import { PublishModal } from '../stages/PublishStage';
+import { StoryStage } from '../stages/StoryStage';
 import { WorldStage } from '../stages/WorldStage';
 import { AtmosphereDrawer } from '../world/AtmosphereDrawer';
 import { CanopyEngineModal } from '../world/CanopyEngineModal';
@@ -124,6 +126,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
   const { currentProject, currentLevel } = store;
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const [presetsMenuOpen, setPresetsMenuOpen] = useState(false);
   const [createMenuPos, setCreateMenuPos] = useState<{ top: number; right: number }>({
     top: 96,
     right: 16,
@@ -132,8 +135,13 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
     top: 96,
     right: 16,
   });
+  const [presetsMenuPos, setPresetsMenuPos] = useState<{ top: number; left: number }>({
+    top: 96,
+    left: 16,
+  });
   const createButtonRef = useRef<HTMLButtonElement | null>(null);
   const settingsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const presetsButtonRef = useRef<HTMLButtonElement | null>(null);
   const [showingExportZip, setShowingExportZip] = useState(false);
   const [showingSaveCharacter, setShowingSaveCharacter] = useState(false);
   const [loadSaveHubCategory, setLoadSaveHubCategory] = useState<LoadSaveHubCategory | null>(null);
@@ -154,17 +162,31 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
     };
   };
 
+  const computeLeftMenuPos = (btn: HTMLButtonElement | null, menuWidth: number) => {
+    if (!btn || typeof window === 'undefined') {
+      return { top: 96, left: 16 };
+    }
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    return {
+      top: Math.round(rect.bottom + 8),
+      left: Math.min(Math.round(rect.left), Math.max(8, vw - menuWidth - 8)),
+    };
+  };
+
   useEffect(() => {
-    if (!createMenuOpen && !settingsMenuOpen) return;
+    if (!createMenuOpen && !settingsMenuOpen && !presetsMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setCreateMenuOpen(false);
         setSettingsMenuOpen(false);
+        setPresetsMenuOpen(false);
       }
     };
     const onResize = () => {
       if (createMenuOpen) setCreateMenuPos(computeMenuPos(createButtonRef.current, 272));
       if (settingsMenuOpen) setSettingsMenuPos(computeMenuPos(settingsButtonRef.current, 288));
+      if (presetsMenuOpen) setPresetsMenuPos(computeLeftMenuPos(presetsButtonRef.current, 390));
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onResize);
@@ -172,7 +194,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onResize);
     };
-  }, [createMenuOpen, settingsMenuOpen]);
+  }, [createMenuOpen, settingsMenuOpen, presetsMenuOpen]);
 
   const lastMetaSigRef = useRef<string>('');
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -238,13 +260,13 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
       {/* Studio Header: Brand + Bold-Bordered Stage Tabs + Actions */}
       <Profiler id="EditorShell.Header" onRender={onEditorProfilerRender}>
         <header className="shrink-0 bg-[#AFC9AA] dark:bg-[#0A160E] border-b-[3px] border-[#365B43] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:px-4 pt-[max(0.45rem,env(safe-area-inset-top))] pb-2 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-3 z-30 overflow-hidden">
-          {/* Left: Maker Brand Crest + Always-Accessible Back + Project Title */}
+          {/* Left: Maker Brand Crest + Presets Dropdown + Yellow STORY Tab */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0">
             <button
               type="button"
               onClick={() => store.closeProject()}
-              title="Maker — Back to all games"
-              aria-label="Maker — Back to all games"
+              title="Maker — Saved Games & Projects"
+              aria-label="Maker — Saved Games & Projects"
               className="group shrink-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F3C454] transition-transform duration-150 hover:-translate-y-0.5 active:translate-y-0"
             >
               <MakerBrandLogo
@@ -254,24 +276,51 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
             </button>
 
             <button
+              ref={presetsButtonRef}
               type="button"
-              onClick={() => store.closeProject()}
-              title="Back to all games"
-              aria-label="Back to all games"
-              className={`h-10 sm:h-11 px-2.5 sm:px-3 rounded-2xl inline-flex items-center gap-1.5 text-xs shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+              aria-expanded={presetsMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => {
+                const next = !presetsMenuOpen;
+                if (next) {
+                  setPresetsMenuPos(computeLeftMenuPos(presetsButtonRef.current, 390));
+                }
+                setPresetsMenuOpen(next);
+                setCreateMenuOpen(false);
+                setSettingsMenuOpen(false);
+              }}
+              title="Presets — Saved Games, Design Presets & Starter Templates"
+              className={`h-10 sm:h-11 px-2.5 sm:px-3 rounded-2xl inline-flex items-center gap-1.5 text-xs shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                presetsMenuOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+              }`}
             >
-              <ChevronLeft size={16} strokeWidth={2.6} />
-              <span className="hidden 2xl:inline">Games</span>
+              <Bookmark
+                size={15}
+                className={presetsMenuOpen ? 'text-[#171C18]' : 'text-[#2BB673]'}
+              />
+              <span className="hidden sm:inline font-extrabold">Presets</span>
+              <ChevronDown size={12} />
             </button>
 
-            <div className="hidden xl:flex flex-col min-w-0">
-              <div className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454] leading-none">
-                Your Studio
-              </div>
-              <h1 className="text-sm sm:text-base font-display font-extrabold tracking-tight text-slate-900 dark:text-[#F7F3E9] truncate max-w-[140px] leading-tight mt-0.5">
-                {currentProject.name}
-              </h1>
-            </div>
+            {/* Primary Yellow-Highlighted STORY Tab */}
+            <button
+              type="button"
+              onClick={() => store.setSelectedTab('story')}
+              title="STORY — Non-AI 3D Animation & Scene Studio"
+              className={`relative h-[52px] sm:h-[68px] lg:h-[74px] min-w-[66px] sm:min-w-[82px] lg:min-w-[96px] px-3 sm:px-4 rounded-2xl flex flex-col items-center justify-center gap-0.5 sm:gap-1 text-center shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                store.selectedTab === 'story'
+                  ? EMBOSSED_TAB_YELLOW
+                  : 'bg-[#F3C454]/20 border-[#F3C454] text-[#8B5E00] dark:text-[#F3C454] hover:bg-[#F3C454]/35'
+              }`}
+            >
+              <Clapperboard
+                size={22}
+                className={store.selectedTab === 'story' ? 'text-[#171C18] shrink-0' : 'text-[#D99B26] dark:text-[#F3C454] shrink-0'}
+              />
+              <span className="text-[11px] sm:text-xs lg:text-[13px] leading-none uppercase tracking-wider font-black">
+                STORY
+              </span>
+            </button>
           </div>
 
           {/* Center Scrollable Strip: Stage Tabs + Create + Utility Buttons (All Reachable on iPhone) */}
@@ -885,9 +934,17 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
 
       {/* Floating Mobile Play Button hidden because Play! is permanently pinned in header on all viewports */}
 
+      <PresetsDropdown
+        store={store}
+        open={presetsMenuOpen}
+        onClose={() => setPresetsMenuOpen(false)}
+        pos={presetsMenuPos}
+      />
+
       {/* Main Stage */}
       <Profiler id={`EditorShell.Stage.${store.selectedTab}`} onRender={onEditorProfilerRender}>
         <div className="flex-1 min-h-0 overflow-hidden">
+          {!store.isPlaying && store.selectedTab === 'story' && <StoryStage store={store} />}
           {!store.isPlaying && store.selectedTab === 'world' && <WorldStage store={store} />}
           {!store.isPlaying && store.selectedTab === 'cast' && <CastStage store={store} />}
           {!store.isPlaying && store.selectedTab === 'motion' && <MotionStage store={store} />}

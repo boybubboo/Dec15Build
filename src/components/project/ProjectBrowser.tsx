@@ -1,24 +1,27 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  Bookmark,
   Box,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Copy,
   Download,
   FolderOpen,
   HardDrive,
-  Save,
+  Plus,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { TemplateLibrary } from '../../data/registries';
 import type { MakerStore } from '../../store/useMakerStore';
-import type { GameProject, TemplateCategory } from '../../types/maker';
+import type { GameProject } from '../../types/maker';
 import { formatBytes } from '../../utils/vaults/assetVault';
 import { projectToMakerFilename, type CompressedMakerResult } from '../../utils/storage/makerArchive';
 import { AssetVaultModal } from './AssetVaultModal';
+import { PresetsDropdown } from './PresetsDropdown';
 import {
   EMBOSSED_PANEL_CLASS,
   EMBOSSED_TAB_BASE,
@@ -30,10 +33,15 @@ import {
 import { MakerBrandLogo } from '../ui/MakerBrandLogo';
 import { formatRelativeTime, IconBadge, ThemeToggle } from '../ui/MakerUI';
 import { SavePresetsModal } from './SavePresetsModal';
-import { TemplateScenePreview } from '../world/TemplateScenePreview';
 
 export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const presetsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [presetsMenuOpen, setPresetsMenuOpen] = useState(false);
+  const [presetsMenuPos, setPresetsMenuPos] = useState<{ top: number; right: number }>({
+    top: 72,
+    right: 24,
+  });
   const [importError, setImportError] = useState<string | null>(null);
   const [openModalVisible, setOpenModalVisible] = useState(false);
   const [exportModalProjectId, setExportModalProjectId] = useState<string | null>(null);
@@ -41,12 +49,6 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [exportAuthor, setExportAuthor] = useState('');
   const [exporting, setExporting] = useState(false);
   const [lastExportResult, setLastExportResult] = useState<CompressedMakerResult | null>(null);
-  const [templateFilter, setTemplateFilter] = useState<TemplateCategory>('all');
-
-  const filteredTemplates = useMemo(() => {
-    if (templateFilter === 'all') return TemplateLibrary;
-    return TemplateLibrary.filter((tpl) => tpl.category === templateFilter);
-  }, [templateFilter]);
 
   const exportTargetProject: GameProject | null = useMemo(() => {
     if (!exportModalProjectId) return null;
@@ -101,12 +103,28 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
             <ThemeToggle theme={store.theme} onChange={store.setTheme} />
 
             <button
+              ref={presetsBtnRef}
               type="button"
-              onClick={() => store.setShowingPresets(true)}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+              onClick={() => {
+                const next = !presetsMenuOpen;
+                if (next && presetsBtnRef.current) {
+                  const rect = presetsBtnRef.current.getBoundingClientRect();
+                  setPresetsMenuPos({
+                    top: Math.round(rect.bottom + 8),
+                    right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+                  });
+                }
+                setPresetsMenuOpen(next);
+              }}
+              aria-expanded={presetsMenuOpen}
+              aria-haspopup="menu"
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                presetsMenuOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+              }`}
             >
-              <Save size={14} className="text-[#2BB673]" />
-              <span>Presets ({store.savedPresets.length})</span>
+              <Bookmark size={14} className={presetsMenuOpen ? 'text-[#171C18]' : 'text-[#2BB673]'} />
+              <span>Presets</span>
+              <ChevronDown size={12} />
             </button>
 
             <button
@@ -152,83 +170,120 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
           </div>
         )}
 
-        {/* Visual-First World & Game Launcher (1-col scroll on iPhone, 2x2 grid on tablet/desktop) */}
-        <section className="flex-1 md:min-h-0 flex flex-col gap-3">
+        {/* Saved Projects & Quick Studio Entry (Templates live inside the Presets dropdown above) */}
+        <section className="flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto maker-scroll">
           <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
             <h2 className="text-base sm:text-xl font-black tracking-tight text-balance">
-              Pick a world to play &amp; build
+              Your Projects &amp; Story Studio
             </h2>
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-x-auto max-w-full">
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'worlds', label: 'Worlds' },
-                  { id: 'stories', label: 'Stories' },
-                  { id: 'vehicles', label: 'Vehicles' },
-                ] as const
-              ).map((tab) => {
-                const active = templateFilter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setTemplateFilter(tab.id)}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                      active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const blankTpl = TemplateLibrary.find((t) => t.id === 'blank') ?? TemplateLibrary[0];
+                  if (blankTpl) store.createProject('New Story Project', blankTpl);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+              >
+                <Plus size={14} />
+                <span>New Studio Project</span>
+              </button>
             </div>
           </div>
 
-          <div className="flex-1 md:min-h-0 grid grid-cols-1 md:grid-cols-2 md:grid-rows-2 gap-3 sm:gap-4">
-            {filteredTemplates.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => store.createProject(tpl.name, tpl)}
-                aria-label={`${tpl.name}: ${tpl.blurb}`}
-                className="group relative w-full min-h-[136px] md:min-h-0 md:h-full rounded-2xl overflow-hidden flex flex-row items-stretch text-left border-[3px] border-[#386047] bg-[#0D1810] shadow-[inset_0_2px_0_rgba(255,255,255,0.14),0_5px_0_rgba(8,17,11,0.58)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#F3C454] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#F3C454]/70"
-              >
-                {/* Full-height Square Framed Artwork */}
-                <div className="relative w-[38%] sm:w-auto sm:h-full sm:aspect-square max-w-[54%] shrink-0 overflow-hidden bg-[#0D1810]">
-                  <TemplateScenePreview template={tpl} />
-                </div>
-
-                {/* Title & Description Panel */}
-                <div className="flex-1 min-w-0 px-3.5 sm:px-5 lg:px-7 py-3 sm:py-4 lg:py-6 flex flex-col justify-between bg-[#14251B] border-l-[3px] border-[#2E523B]">
-                  <div className="min-h-0 overflow-hidden">
-                    <h3 className="text-lg sm:text-2xl lg:text-3xl font-black tracking-tight text-[#FBE69A] group-hover:text-[#FFF5C8] transition-colors leading-tight">
-                      {tpl.name}
-                    </h3>
-                    <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm lg:text-[15px] leading-relaxed font-medium text-[#C8DCD0] line-clamp-3 sm:line-clamp-4">
-                      {tpl.blurb}
-                    </p>
+          {store.projects.length === 0 ? (
+            <div className={`rounded-2xl p-8 text-center space-y-3 ${EMBOSSED_PANEL_CLASS}`}>
+              <p className="text-base font-black">No saved projects yet</p>
+              <p className="text-xs text-slate-600 dark:text-[#9CB0A3]">
+                Open Presets at the top to choose a starter template or import a saved file.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+              {store.projects.map((project) => {
+                const firstBiome = project.levels[0]?.biome ?? 'meadow';
+                return (
+                  <div
+                    key={project.id}
+                    onClick={() => store.openProject(project.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') store.openProject(project.id);
+                    }}
+                    className={`group rounded-2xl p-4 flex flex-col justify-between gap-3 text-left cursor-pointer border-[3px] border-[#386047] bg-[#14251B] hover:border-[#F3C454] transition-all shadow-[inset_0_2px_0_rgba(255,255,255,0.1),0_4px_0_rgba(8,17,11,0.5)]`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <IconBadge symbol={project.symbol} tint={project.colorHex} size={42} />
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="Export compressed .maker backup"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openExportModal(project.id);
+                          }}
+                          className="p-1.5 rounded-lg text-[#8FA597] hover:text-[#F3C454] hover:bg-white/5"
+                        >
+                          <Archive size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          title="Duplicate project"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            store.duplicateProject(project.id);
+                          }}
+                          className="p-1.5 rounded-lg text-[#8FA597] hover:text-white hover:bg-white/5"
+                        >
+                          <Copy size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          title="Delete project"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            store.deleteProject(project.id);
+                          }}
+                          className="p-1.5 rounded-lg text-[#8FA597] hover:text-[#F2545B] hover:bg-[#F2545B]/10"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="text-lg font-black text-[#FBE69A] group-hover:text-[#FFF5C8] line-clamp-1">
+                        {project.name}
+                      </h3>
+                      <p className="text-xs text-[#C8DCD0] line-clamp-2">{project.tagline}</p>
+                      <div className="pt-1 flex items-center gap-1.5 text-[11px] font-semibold text-[#9CB0A3] capitalize">
+                        <span>{project.levels.length} level{project.levels.length === 1 ? '' : 's'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{firstBiome}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="normal-case">{formatRelativeTime(project.updatedAt)}</span>
+                      </div>
+                    </div>
                   </div>
-
-                  <div className="pt-2 flex items-center justify-between gap-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider text-[#F3C454] group-hover:text-[#FFF1AC] transition-colors">
-                    <span>Play &amp; Build</span>
-                    <ChevronRight
-                      size={20}
-                      strokeWidth={2.8}
-                      className="shrink-0 group-hover:translate-x-1 transition-transform duration-200"
-                    />
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </section>
+
+        <PresetsDropdown
+          store={store}
+          open={presetsMenuOpen}
+          onClose={() => setPresetsMenuOpen(false)}
+          pos={presetsMenuPos}
+        />
 
         {/* Quiet Footer */}
         <footer className="shrink-0 flex items-center gap-2 text-xs text-slate-600 dark:text-[#7E9486]">
           <HardDrive size={13} className="shrink-0" />
           <span className="truncate">
-            Worlds save automatically in your browser. Click Open at the top anytime to load saved worlds or import a file.
+            Projects save automatically. Use Presets at the top to switch saved games, load design presets, or start from a template.
           </span>
         </footer>
       </div>

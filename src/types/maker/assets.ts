@@ -764,6 +764,7 @@ export interface VertexPaintStroke {
 }
 
 export type StageTab =
+  | 'story'
   | 'world'
   | 'cast'
   | 'motion'

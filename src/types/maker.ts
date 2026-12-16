@@ -1,3 +1,4 @@
+export * from './story';
 export * from './motion';
 export * from './inventory';
 export * from './playerBuilding';

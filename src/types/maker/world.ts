@@ -19,6 +19,7 @@ import type {
 import type { PlayerBuildingConfig, PlayerBuiltPiece } from '../playerBuilding';
 import type { CharacterWardrobe } from '../clothing';
 import type { VisualStyleId, CameraMode, EnvironmentType, ObjectInteractionAttributeId, ObjectInteractionCalibration, BuiltinMechanismTemplate, ObjectMechanism, ExportedAssetBundle, ExportedVoiceBundle, SceneryTextureSlot, EntityMaterialVariant, SurfaceTextureSettings, ExportedTextureBundle, VertexPaintStroke, StageTab, MotionStudioSection, BiomeId, SkyPresetId, WeatherKind, MoonVisibilityMode, StarTintMode, VistaPresetId, VistaPropItem, LevelStyle, CompleteCondition, TemplateCategory, CritterAttitude, CritterWarmTrigger, MisfitAbilityId, PropPresetId, GameplayMode, RpgLevelConfig, BuildingBlockConfig, DoorConfig, WallColliderBox, RoguelikeTorchAnchor, DungeonPropStyle, DungeonTrapStyle, DungeonStyleConfig, DungeonRoomSpec, RoguelikeConfig, DrivingConfig, EntityKind, FxEmitterConfig, StylizedCanopyConfig, TreeMossConfig, AudioAssetKind } from './assets';
+import type { StorySceneState } from '../story';
 import type { BaddieAIConfig, MonsterBlueprint, HeroProfileConfig } from './creatureAndHero';
 
 export interface BoardPoint {
@@ -1984,6 +1985,8 @@ export interface GameProject {
   baddieMotionSlots?: Partial<Record<CustomClipSlot, string>>;
   /** Per-object contextual Use/Action motion overrides (e.g. fishing phases, axe stump vs sideways) */
   contextualObjectMotions?: ContextualObjectMotionBinding[];
+  /** Non-AI STORY Animation Studio scene, cameras, items & multi-track keyframes */
+  storyScene?: StorySceneState;
   coverTagline: string;
   difficulty: 'Easy' | 'Normal' | 'Tricky';
   published: boolean;

@@ -367,12 +367,20 @@ export function useMakerStore() {
   const [terrainFlattenHeight, setTerrainFlattenHeight] = useState<number | null>(null);
   const [terrainScatterAssetId, setTerrainScatterAssetId] = useState<string>('');
 
-  const [currentProjectID, setCurrentProjectID] = useState<string | null>(null);
-  const [selectedLevelID, setSelectedLevelID] = useState<string | null>(null);
-  const [selectedEntityID, setSelectedEntityID] = useState<string | null>(null);
-  const [selectedWidgetID, setSelectedWidgetID] = useState<string | null>(null);
+  const [currentProjectID, setCurrentProjectID] = useState<string | null>(
+    () => projects[0]?.id ?? null
+  );
+  const [selectedLevelID, setSelectedLevelID] = useState<string | null>(
+    () => projects[0]?.levels[0]?.id ?? null
+  );
+  const [selectedEntityID, setSelectedEntityID] = useState<string | null>(
+    () => projects[0]?.levels[0]?.entities[0]?.id ?? null
+  );
+  const [selectedWidgetID, setSelectedWidgetID] = useState<string | null>(
+    () => projects[0]?.hud.widgets[0]?.id ?? null
+  );
   const [selectedSection, setSelectedSection] = useState<EntitySection>('cast');
-  const [selectedTab, setSelectedTab] = useState<StageTab>('world');
+  const [selectedTab, setSelectedTab] = useState<StageTab>('story');
   const [motionSection, setMotionSection] = useState<MotionStudioSection>('pose');
   const [logicMode, setLogicMode] = useState<LogicWorkspaceMode>('rules');
   const [selectedInventoryItemId, setSelectedInventoryItemId] = useState<string | null>(null);
@@ -443,6 +451,7 @@ export function useMakerStore() {
   latestProjectsRef.current = projects;
   const persistDirtyRef = useRef(false);
   const hasUserMutatedProjectsRef = useRef(false);
+  const userClosedProjectRef = useRef(false);
   const flushImmediateNextRef = useRef(false);
   const [idbHydrated, setIdbHydrated] = useState(false);
   const isPlayingRef = useRef(isPlaying);
@@ -510,6 +519,19 @@ export function useMakerStore() {
             isFirstPersistRef.current = true;
           }
           setProjects(migrated);
+          if (!userClosedProjectRef.current && migrated.length > 0) {
+            setCurrentProjectID((prevId) => {
+              const matched = prevId ? migrated.find((p) => p.id === prevId) : undefined;
+              const resolved = matched ?? migrated[0];
+              if (!matched && resolved) {
+                const lvl = resolved.levels[0] ?? null;
+                setSelectedLevelID(lvl?.id ?? null);
+                setSelectedEntityID(lvl?.entities[0]?.id ?? null);
+                setSelectedWidgetID(resolved.hud.widgets[0]?.id ?? null);
+              }
+              return resolved?.id ?? null;
+            });
+          }
           return;
         }
 
@@ -1201,6 +1223,7 @@ export function useMakerStore() {
     (id: string) => {
       const target = projects.find((p) => p.id === id);
       if (!target) return;
+      userClosedProjectRef.current = false;
       setCurrentProjectID(id);
       const firstLevel = target.levels[0] ?? null;
       const firstEnv = firstLevel ? getEnvironmentType(firstLevel) : 'openWorld';
@@ -1213,7 +1236,7 @@ export function useMakerStore() {
       setWorldMapBrushMode('terrain');
       setActiveWorldDomain('select');
       setPlayerTelemetry(null);
-      setSelectedTab('world');
+      setSelectedTab('story');
       setPast([]);
       setFuture([]);
     },
@@ -1221,6 +1244,7 @@ export function useMakerStore() {
   );
 
   const closeProject = useCallback(() => {
+    userClosedProjectRef.current = true;
     setCurrentProjectID(null);
     setIsPlaying(false);
     setPlayFromPoint(null);
@@ -1230,6 +1254,7 @@ export function useMakerStore() {
   }, []);
 
   const createProject = useCallback((name: string, template: GameTemplate) => {
+    userClosedProjectRef.current = false;
     hasUserMutatedProjectsRef.current = true;
     const baseNext = mergeMotionVaultIntoProject(
       projectFromTemplate(name, template),
@@ -1289,7 +1314,7 @@ export function useMakerStore() {
     setActiveWorldDomain('select');
     setPlayFromPoint(null);
     setPlayerTelemetry(null);
-    setSelectedTab('world');
+    setSelectedTab('story');
     setShowingNewGame(false);
     setPast([]);
     setFuture([]);
