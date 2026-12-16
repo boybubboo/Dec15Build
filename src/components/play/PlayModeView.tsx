@@ -250,6 +250,7 @@ import {
   instantiateSavedStandardHumanoidHero,
   shouldUseFloatingIslandHumanoidForEntity,
 } from '../../three/characters/floatingIslandHumanoidCast';
+import { cloneHandGesturePresets } from '../../three/characterMaker/handBuilder';
 import {
   mountWardrobeOnTarget,
   type WardrobeAttachmentHandle,
@@ -3934,6 +3935,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           ...(activeProject.heroMotionSlots ?? {}),
         };
         heroCustom.setCustomAnimations(mergedHeroPresets, mergedHeroDefaults);
+        if (!activeProject.heroCustomAssetId && activeProject.heroHandGesturePresets) {
+          heroCustom.applyRigSettings({
+            ...heroCustom.rigSettings,
+            handGesturePresets: cloneHandGesturePresets(activeProject.heroHandGesturePresets),
+          });
+        }
         heroCustomEquipment = attachEquipmentToCustomModel(heroCustom, style);
         heroRoot = heroCustom.group;
       } else {

@@ -42,6 +42,7 @@ import type {
   FaceRigTestPose,
   GameLevel,
   GameProject,
+  KeyframeHandPoses,
   LogicChainStep,
   MotionActorTarget,
   MotionRigArchetype,
@@ -379,6 +380,8 @@ export interface RigPreviewStageProps {
   holdBodyStill?: boolean;
   /** Holds the character in its exact raw bind pose (rest bone transforms, no animation or clips). */
   bindPose?: boolean;
+  /** Optional live hand & individual finger grip override used during Rig Setup testing. */
+  handTestPoses?: KeyframeHandPoses | null;
   onVoiceRigInspected?: (report: VoiceRigInspectionReport | null) => void;
   /** Interactive Face Setup mode: shows draggable/scalable 3D head-parented anchor gizmos */
   faceSetupMode?: boolean;
@@ -478,6 +481,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   suppressEmbeddedClips = false,
   holdBodyStill = false,
   bindPose = false,
+  handTestPoses = null,
   onVoiceRigInspected,
   faceSetupMode = false,
   selectedFaceAnchor = null,
@@ -555,6 +559,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     suppressEmbeddedClips,
     holdBodyStill,
     bindPose,
+    handTestPoses,
     onVoiceRigInspected,
     faceSetupMode,
     selectedFaceAnchor,
@@ -620,6 +625,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     suppressEmbeddedClips,
     holdBodyStill,
     bindPose,
+    handTestPoses,
     onVoiceRigInspected,
     faceSetupMode,
     selectedFaceAnchor,
@@ -2041,11 +2047,13 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           inst.proceduralRig?.setFaceCameraWorldPosition(camera.position);
           inst.proceduralRig?.setFaceTestPose(cur.faceTestPose ?? null);
           inst.proceduralRig?.setVoiceOverride(cur.voiceFrameRef?.current ?? null);
+          inst.proceduralRig?.setHandTestOverride(cur.handTestPoses ?? null);
           if ((cur.suppressEmbeddedClips || cur.bindPose) && inst.mixer) {
             inst.mixer.stopAllAction();
           }
           if (cur.bindPose) {
             inst.proceduralRig?.resetToRestPose();
+            inst.proceduralRig?.applyBindPoseHandTest();
           } else if (!cur.paused) {
             if ((cur.holdBodyStill || cur.faceSetupMode || Boolean(cur.pinSculptGroup)) && inst.proceduralRig) {
               inst.proceduralRig.updateVoiceOnly(dt);
@@ -2061,6 +2069,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             inst.update(0, 1);
           } else if ((cur.faceSetupMode || Boolean(cur.pinSculptGroup)) && inst.proceduralRig) {
             inst.proceduralRig.updateVoiceOnly(dt);
+          } else if (cur.handTestPoses && (cur.handTestPoses.right || cur.handTestPoses.left)) {
+            inst.proceduralRig?.applyBindPoseHandTest();
           }
 
           if (refs.drinkCupGroup) {
@@ -2832,9 +2842,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           inst.applyRigSettings({ ...inst.rigSettings, mode: 'procedural' });
         }
       }
+      inst.proceduralRig?.setHandTestOverride(cur.handTestPoses ?? null);
       if (cur.bindPose) {
         inst.mixer?.stopAllAction();
         inst.proceduralRig?.resetToRestPose();
+        inst.proceduralRig?.applyBindPoseHandTest();
       } else {
         inst.setAction(cur.previewSlot, 0.05);
       }
@@ -3096,6 +3108,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       const alreadyMapped = Boolean(refs.instance.proceduralRig?.hasMappedBones());
       if (hasIncomingMap || !alreadyMapped) {
         refs.instance.applyRigSettings(rigSettings);
+      } else if (rigSettings.handGesturePresets !== refs.instance.rigSettings.handGesturePresets) {
+        refs.instance.applyRigSettings({
+          ...refs.instance.rigSettings,
+          handGesturePresets: rigSettings.handGesturePresets,
+        });
       }
       if (actorTarget) {
         const resolved = resolveStudioCustomAnimationsAndDefaults(
@@ -3300,13 +3317,27 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   useEffect(() => {
     const refs = stageRef.current;
     if (!refs?.instance) return;
+    refs.instance.proceduralRig?.setHandTestOverride(stateRef.current.handTestPoses ?? null);
     if (bindPose) {
       refs.instance.mixer?.stopAllAction();
       refs.instance.proceduralRig?.resetToRestPose();
+      refs.instance.proceduralRig?.applyBindPoseHandTest();
     } else {
       refs.instance.setAction(stateRef.current.previewSlot, 0.14);
     }
   }, [bindPose]);
+
+  useEffect(() => {
+    const refs = stageRef.current;
+    if (!refs?.instance?.proceduralRig) return;
+    refs.instance.proceduralRig.setHandTestOverride(handTestPoses ?? null);
+    if (stateRef.current.bindPose) {
+      refs.instance.proceduralRig.resetToRestPose();
+      refs.instance.proceduralRig.applyBindPoseHandTest();
+    } else if (stateRef.current.paused) {
+      refs.instance.proceduralRig.applyBindPoseHandTest();
+    }
+  }, [handTestPoses]);
 
   useEffect(() => {
     const refs = stageRef.current;

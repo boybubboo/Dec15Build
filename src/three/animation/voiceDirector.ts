@@ -5,7 +5,15 @@ import {
   isEyelidBoneName,
   normalizeMorphKey,
 } from '../characterMaker/mouthAnimator';
-import type { FaceExpressionLandmarkId, FacePinOffsets, JawHingeAxis, RigBoneRole } from '../../types/motion';
+import type {
+  ActorVoiceDefaultsBundle,
+  FaceExpressionLandmarkId,
+  FacePinOffsets,
+  JawHingeAxis,
+  RigBoneRole,
+  SavedPhonemeEntry,
+  SavedVoiceMoodPreset,
+} from '../../types/motion';
 
 /** Mouth shape described with the six morph channels the mouth animator understands. */
 export interface MouthShape {
@@ -63,8 +71,22 @@ export interface MouthShape {
   upperTeethThickness?: number;
   /** Lower teeth height: -1 short, +1 tall */
   lowerTeethThickness?: number;
+  /** Upper teeth horizontal width: -1 narrow, +1 wide */
+  upperTeethWidth?: number;
+  /** Lower teeth horizontal width: -1 narrow, +1 wide */
+  lowerTeethWidth?: number;
+  /** Upper teeth overall 3D size: -1 small, +1 large */
+  upperTeethSize?: number;
+  /** Lower teeth overall 3D size: -1 small, +1 large */
+  lowerTeethSize?: number;
   /** Tongue: -1 thin, +1 thick */
   tongueWidth?: number;
+  /** Tongue back/root width: -1 narrow, +1 wide */
+  tongueRootWidth?: number;
+  /** Tongue front/tip width: -1 narrow, +1 wide */
+  tongueTipWidth?: number;
+  /** Tongue overall 3D size: -1 small, +1 large */
+  tongueSize?: number;
   /** Tongue: -1 pulled in, +1 poking out */
   tongueOut?: number;
   /** Tongue body: -1 down, +1 up */
@@ -115,14 +137,21 @@ export const MOUTH_SHAPE_KEYS: MouthSliderDef[] = [
   { key: 'teeth', label: 'Part the teeth', hint: 'Opens the teeth only. The lips stay put', group: 'Teeth', min: 0, max: 1.4 },
   { key: 'upperTeeth', label: 'Upper teeth position', hint: 'Slide the top teeth up to hide them, or down to show them', group: 'Teeth', min: -1, max: 1, lo: 'Hidden', hi: 'Dropped' },
   { key: 'upperTeethCurve', label: 'Upper teeth curve', hint: 'Locks the outer teeth at the sides and curves the top center teeth up to follow the upper lip in O and W shapes', group: 'Teeth', min: -1, max: 1.25, lo: 'Curve down', hi: 'Arch up (O)' },
+  { key: 'upperTeethWidth', label: 'Upper teeth width', hint: 'Make the top teeth narrower or wider side-to-side', group: 'Teeth', min: -1, max: 1, lo: 'Narrow', hi: 'Wide' },
   { key: 'upperTeethThickness', label: 'Upper teeth height', hint: 'Make the top teeth shorter or taller. The gum line stays put', group: 'Teeth', min: -1, max: 1, lo: 'Short', hi: 'Tall' },
+  { key: 'upperTeethSize', label: 'Upper teeth overall size', hint: 'Shrink or enlarge the top teeth overall in all dimensions', group: 'Teeth', min: -1, max: 1, lo: 'Small', hi: 'Large' },
   { key: 'upperTeethDepth', label: 'Upper teeth depth', hint: 'Push the top teeth back inside the mouth or forward past the lip', group: 'Teeth', min: -1, max: 1, lo: 'Back', hi: 'Forward' },
   { key: 'upperTeethPitch', label: 'Upper teeth tilt', hint: 'Rotate the top teeth inward toward the tongue or flared outward', group: 'Teeth', min: -1, max: 1, lo: 'Tilt in', hi: 'Tilt out' },
   { key: 'lowerTeeth', label: 'Lower teeth position', hint: 'Slide the bottom teeth down to hide them, or up to show them', group: 'Teeth', min: -1, max: 1, lo: 'Hidden', hi: 'Raised' },
   { key: 'lowerTeethCurve', label: 'Lower teeth curve', hint: 'Locks the outer lower teeth at the sides and curves the bottom center teeth down (O) or up while keeping the sides anchored', group: 'Teeth', min: -1.25, max: 1, lo: 'Curve down (O)', hi: 'Arch up' },
+  { key: 'lowerTeethWidth', label: 'Lower teeth width', hint: 'Make the bottom teeth narrower or wider side-to-side', group: 'Teeth', min: -1, max: 1, lo: 'Narrow', hi: 'Wide' },
   { key: 'lowerTeethThickness', label: 'Lower teeth height', hint: 'Make the bottom teeth shorter or taller. The gum line stays put', group: 'Teeth', min: -1, max: 1, lo: 'Short', hi: 'Tall' },
+  { key: 'lowerTeethSize', label: 'Lower teeth overall size', hint: 'Shrink or enlarge the bottom teeth overall in all dimensions', group: 'Teeth', min: -1, max: 1, lo: 'Small', hi: 'Large' },
   { key: 'lowerTeethDepth', label: 'Lower teeth depth', hint: 'Push the bottom teeth back inside the mouth or forward past the lip', group: 'Teeth', min: -1, max: 1, lo: 'Back', hi: 'Forward' },
   { key: 'lowerTeethPitch', label: 'Lower teeth tilt', hint: 'Rotate the bottom teeth inward toward the tongue or flared outward', group: 'Teeth', min: -1, max: 1, lo: 'Tilt in', hi: 'Tilt out' },
+  { key: 'tongueRootWidth', label: 'Tongue width root', hint: 'Narrow or widen the back/root base of the tongue', group: 'Tongue', min: -1, max: 1, lo: 'Narrow', hi: 'Wide' },
+  { key: 'tongueTipWidth', label: 'Tongue width tip', hint: 'Narrow or widen the front tip of the tongue', group: 'Tongue', min: -1, max: 1, lo: 'Narrow', hi: 'Wide' },
+  { key: 'tongueSize', label: 'Overall tongue size', hint: 'Shrink or enlarge the entire tongue in all directions', group: 'Tongue', min: -1, max: 1, lo: 'Small', hi: 'Large' },
   { key: 'tongueWidth', label: 'Tongue thickness', hint: 'Thin to thick', group: 'Tongue', min: -1, max: 1, lo: 'Thin', hi: 'Thick' },
   { key: 'tongueOut', label: 'Tongue in or out', hint: 'Pull the tongue back or poke it out', group: 'Tongue', min: -1, max: 1, lo: 'In', hi: 'Out' },
   { key: 'tongueLift', label: 'Tongue up or down', hint: 'Raise or lower the whole tongue', group: 'Tongue', min: -1, max: 1, lo: 'Down', hi: 'Up' },
@@ -160,7 +189,14 @@ export const NEUTRAL_MOUTH: MouthShape = {
   lowerTeethPitch: 0,
   upperTeethThickness: 0,
   lowerTeethThickness: 0,
+  upperTeethWidth: 0,
+  lowerTeethWidth: 0,
+  upperTeethSize: 0,
+  lowerTeethSize: 0,
   tongueWidth: 0,
+  tongueRootWidth: 0,
+  tongueTipWidth: 0,
+  tongueSize: 0,
   tongueOut: 0,
   tongueLift: 0,
   tongueTip: 0,
@@ -301,20 +337,62 @@ function normalizeCharLabelKey(label?: string): string | null {
   return clean.length >= 2 ? clean : null;
 }
 
-function hydrateLibraryFromRaw(raw: string): Phoneme[] {
-  const saved = JSON.parse(raw) as { id: string; label: string; sounds: string; shape: Partial<MouthShape>; custom?: boolean }[];
+/**
+ * Strips runtime studio role suffixes like `" (Equipped Hero)"` from actor labels so
+ * defaults saved while equipped as Hero still match when unequipped or used elsewhere.
+ */
+function getCandidateCharLabelKeys(label?: string): string[] {
+  if (!label) return [];
+  const keys: string[] = [];
+  const stripped = label.replace(/\s*\([^)]*\)\s*$/g, '').trim();
+  const baseKey = normalizeCharLabelKey(stripped);
+  const fullKey = normalizeCharLabelKey(label);
+  if (baseKey) keys.push(baseKey);
+  if (fullKey && fullKey !== baseKey) keys.push(fullKey);
+  return keys;
+}
+
+export function serializePhonemeLibrary(lib: Phoneme[]): SavedPhonemeEntry[] {
+  return lib.map((p) => ({
+    id: p.id,
+    ...(p.custom ? { label: p.label, sounds: p.sounds, custom: true } : {}),
+    shape: withDefaults(p.shape) as unknown as Record<string, unknown>,
+  }));
+}
+
+export function hydratePhonemeLibrary(saved: SavedPhonemeEntry[]): Phoneme[] {
   const out: Phoneme[] = PHONEME_LIBRARY.map((p) => {
     const hit = saved.find((s) => s.id === p.id);
-    return { ...p, shape: hit ? withDefaults(hit.shape) : { ...p.shape } };
+    return { ...p, shape: hit ? withDefaults(hit.shape as Partial<MouthShape>) : { ...p.shape } };
   });
   saved
     .filter((s) => s.custom)
-    .forEach((s) => out.push({ id: s.id, label: s.label, sounds: s.sounds, shape: withDefaults(s.shape), custom: true }));
+    .forEach((s) =>
+      out.push({
+        id: s.id,
+        label: typeof s.label === 'string' && s.label.trim() ? s.label : 'Custom',
+        sounds: typeof s.sounds === 'string' ? s.sounds : 'custom',
+        shape: withDefaults((s.shape ?? {}) as Partial<MouthShape>),
+        custom: true,
+      })
+    );
   return out;
 }
 
-export function loadSavedLibrary(characterId?: string, characterLabel?: string): Phoneme[] {
+function hydrateLibraryFromRaw(raw: string): Phoneme[] {
+  const saved = JSON.parse(raw) as SavedPhonemeEntry[];
+  return hydratePhonemeLibrary(saved);
+}
+
+export function loadSavedLibrary(
+  characterId?: string,
+  characterLabel?: string,
+  persisted?: ActorVoiceDefaultsBundle | null
+): Phoneme[] {
   try {
+    if (persisted?.visemeLibrary && Array.isArray(persisted.visemeLibrary) && persisted.visemeLibrary.length > 0) {
+      return hydratePhonemeLibrary(persisted.visemeLibrary);
+    }
     if (typeof localStorage === 'undefined') {
       return PHONEME_LIBRARY.map((p) => ({ ...p, shape: { ...p.shape } }));
     }
@@ -322,8 +400,7 @@ export function loadSavedLibrary(characterId?: string, characterLabel?: string):
       const byId = localStorage.getItem(`${CHAR_LIB_PREFIX}${characterId}`);
       if (byId) return hydrateLibraryFromRaw(byId);
     }
-    const nameKey = normalizeCharLabelKey(characterLabel);
-    if (nameKey) {
+    for (const nameKey of getCandidateCharLabelKeys(characterLabel)) {
       const byName = localStorage.getItem(`${CHAR_NAME_LIB_PREFIX}${nameKey}`);
       if (byName) return hydrateLibraryFromRaw(byName);
     }
@@ -340,15 +417,13 @@ export function loadSavedLibrary(characterId?: string, characterLabel?: string):
   }
 }
 
-export function saveLibraryAsDefault(lib: Phoneme[], characterId?: string, characterLabel?: string): void {
+export function saveLibraryAsDefault(lib: Phoneme[], characterId?: string, characterLabel?: string): boolean {
   try {
-    const payload = JSON.stringify(lib);
+    const payload = JSON.stringify(serializePhonemeLibrary(lib));
     if (characterId) {
       localStorage.setItem(`${CHAR_LIB_PREFIX}${characterId}`, payload);
-      const nameKey = normalizeCharLabelKey(characterLabel);
-      if (nameKey) {
-        // Also mirror under normalized character name so re-importing an updated GLB (e.g. Nigel without lashes)
-        // automatically inherits his sculpted visemes!
+      for (const nameKey of getCandidateCharLabelKeys(characterLabel)) {
+        // Mirror under canonical base name & full label so equip/unequip/re-import retains sculpted visemes
         localStorage.setItem(`${CHAR_NAME_LIB_PREFIX}${nameKey}`, payload);
       }
       if (characterId.startsWith('cm:')) {
@@ -357,14 +432,24 @@ export function saveLibraryAsDefault(lib: Phoneme[], characterId?: string, chara
     } else {
       localStorage.setItem(LIB_KEY, payload);
     }
+    return true;
   } catch {
     /* storage full or blocked */
+    return false;
   }
 }
 
-export function loadCharacterMouthIntensity(characterId?: string, characterLabel?: string, isExternal = false): number {
+export function loadCharacterMouthIntensity(
+  characterId?: string,
+  characterLabel?: string,
+  isExternal = false,
+  persisted?: ActorVoiceDefaultsBundle | null
+): number {
   const fallback = isExternal ? 0.65 : 1.0;
   try {
+    if (typeof persisted?.visemeMouthIntensity === 'number' && Number.isFinite(persisted.visemeMouthIntensity)) {
+      return THREE.MathUtils.clamp(persisted.visemeMouthIntensity, 0.15, 1.5);
+    }
     if (typeof localStorage === 'undefined') return fallback;
     if (characterId) {
       const raw = localStorage.getItem(`${CHAR_INTENSITY_PREFIX}${characterId}`);
@@ -373,8 +458,7 @@ export function loadCharacterMouthIntensity(characterId?: string, characterLabel
         if (Number.isFinite(parsed)) return THREE.MathUtils.clamp(parsed, 0.15, 1.5);
       }
     }
-    const nameKey = normalizeCharLabelKey(characterLabel);
-    if (nameKey) {
+    for (const nameKey of getCandidateCharLabelKeys(characterLabel)) {
       const raw = localStorage.getItem(`${CHAR_INTENSITY_PREFIX}name:${nameKey}`);
       if (raw !== null) {
         const parsed = Number(raw);
@@ -387,14 +471,17 @@ export function loadCharacterMouthIntensity(characterId?: string, characterLabel
   }
 }
 
-export function saveCharacterMouthIntensity(value: number, characterId?: string, characterLabel?: string): void {
+export function saveCharacterMouthIntensity(value: number, characterId?: string, characterLabel?: string): boolean {
   try {
     const clamped = String(THREE.MathUtils.clamp(value, 0.15, 1.5));
     if (characterId) localStorage.setItem(`${CHAR_INTENSITY_PREFIX}${characterId}`, clamped);
-    const nameKey = normalizeCharLabelKey(characterLabel);
-    if (nameKey) localStorage.setItem(`${CHAR_INTENSITY_PREFIX}name:${nameKey}`, clamped);
+    for (const nameKey of getCandidateCharLabelKeys(characterLabel)) {
+      localStorage.setItem(`${CHAR_INTENSITY_PREFIX}name:${nameKey}`, clamped);
+    }
+    return true;
   } catch {
     /* ignore */
+    return false;
   }
 }
 
@@ -957,6 +1044,45 @@ export function normalizeFaceParams(raw: Partial<FaceParams>): Required<FacePara
   };
 }
 
+export function faceParamsToMouthShape(
+  rawFace: Partial<FaceParams>,
+  mouthPinOffsets?: FacePinOffsets
+): MouthShape {
+  const nf = normalizeFaceParams(rawFace);
+  const cornerY = THREE.MathUtils.clamp(nf.mouthCornerY ?? 0, -1, 1);
+  const width = THREE.MathUtils.clamp(nf.mouthWidth ?? 0, -1, 1);
+  const lowerDrop = THREE.MathUtils.clamp(nf.lowerLipDrop ?? 0, -1, 1);
+  const upperLift = THREE.MathUtils.clamp(nf.upperLipLift ?? 0, -1, 1);
+  const close = THREE.MathUtils.clamp(nf.mouthClose ?? 0, 0, 1);
+  const filteredPins = cloneFacePinOffsets(
+    nf.pinOffsets
+      ? (Object.fromEntries(
+          Object.entries(nf.pinOffsets).filter(([k]) => !k.startsWith('brow'))
+        ) as FacePinOffsets)
+      : undefined
+  );
+  return {
+    ...NEUTRAL_MOUTH,
+    openAh: Math.max(0, lowerDrop) * (1 - close * 0.7),
+    wideEe: Math.max(0, width),
+    roundOo: width < 0 ? -width * 0.75 : 0,
+    pursed: width < 0 ? -width * 0.65 : 0,
+    close,
+    smile: Math.max(nf.smile ?? 0, Math.max(0, cornerY)),
+    snarl: cornerY < 0 ? cornerY : Math.max(0, upperLift * 0.5),
+    upperLipRaise: upperLift,
+    lowerLipRoll: lowerDrop < 0 ? -lowerDrop * 0.65 : 0,
+    cheekPuff: nf.cheekPuff ?? 0,
+    upperTeeth: nf.upperTeethSlide ?? 0,
+    upperTeethDepth: nf.upperTeethDepth ?? 0,
+    upperTeethThickness: nf.upperTeethHeight ?? 0,
+    lowerTeeth: nf.lowerTeethSlide ?? 0,
+    lowerTeethDepth: nf.lowerTeethDepth ?? 0,
+    lowerTeethThickness: nf.lowerTeethHeight ?? 0,
+    pinOffsets: mouthPinOffsets !== undefined ? cloneFacePinOffsets(mouthPinOffsets) : filteredPins,
+  };
+}
+
 export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; head: HeadParams } {
   if (keys.length === 0) return { face: { ...DEFAULT_FACE }, head: { ...DEFAULT_HEAD } };
   if (t <= keys[0].t) return { face: normalizeFaceParams(keys[0].face), head: keys[0].head };
@@ -1019,16 +1145,25 @@ function cloneMoodPreset(p: MoodPreset): MoodPreset {
   };
 }
 
-function hydrateMoodPresetsFromRaw(raw: string): MoodPreset[] {
-  const saved = JSON.parse(raw) as Partial<MoodPreset>[];
+export function serializeMoodPresetList(presets: MoodPreset[]): SavedVoiceMoodPreset[] {
+  return presets.map((p) => ({
+    id: p.id,
+    label: p.label,
+    face: normalizeFaceParams(p.face) as unknown as Record<string, unknown>,
+    head: { ...(p.head ?? {}) } as Record<string, unknown>,
+    ...(p.custom ? { custom: true } : {}),
+  }));
+}
+
+export function hydrateMoodPresetList(saved: SavedVoiceMoodPreset[]): MoodPreset[] {
   const out: MoodPreset[] = MOOD_PRESETS.map((p) => {
     const hit = saved.find((s) => s.id === p.id);
     if (!hit) return cloneMoodPreset(p);
     return {
       id: p.id,
       label: typeof hit.label === 'string' && hit.label.trim() ? hit.label : p.label,
-      face: normalizeFaceParams(hit.face ?? p.face),
-      head: { ...p.head, ...(hit.head ?? {}) },
+      face: normalizeFaceParams((hit.face ?? p.face) as unknown as FaceParams),
+      head: { ...p.head, ...((hit.head ?? {}) as Partial<HeadParams>) },
     };
   });
   saved
@@ -1037,24 +1172,35 @@ function hydrateMoodPresetsFromRaw(raw: string): MoodPreset[] {
       out.push({
         id: s.id!,
         label: s.label!,
-        face: normalizeFaceParams(s.face ?? DEFAULT_FACE),
-        head: { ...(s.head ?? {}) },
+        face: normalizeFaceParams((s.face ?? DEFAULT_FACE) as unknown as FaceParams),
+        head: { ...((s.head ?? {}) as Partial<HeadParams>) },
         custom: true,
       });
     });
   return out;
 }
 
-export function loadSavedMoodPresets(characterId?: string, characterLabel?: string): MoodPreset[] {
+function hydrateMoodPresetsFromRaw(raw: string): MoodPreset[] {
+  const saved = JSON.parse(raw) as SavedVoiceMoodPreset[];
+  return hydrateMoodPresetList(saved);
+}
+
+export function loadSavedMoodPresets(
+  characterId?: string,
+  characterLabel?: string,
+  persisted?: ActorVoiceDefaultsBundle | null
+): MoodPreset[] {
   const fallback = () => MOOD_PRESETS.map(cloneMoodPreset);
   try {
+    if (persisted?.voiceMoodPresets && Array.isArray(persisted.voiceMoodPresets) && persisted.voiceMoodPresets.length > 0) {
+      return hydrateMoodPresetList(persisted.voiceMoodPresets);
+    }
     if (typeof localStorage === 'undefined') return fallback();
     if (characterId) {
       const byId = localStorage.getItem(`${CHAR_MOOD_PREFIX}${characterId}`);
       if (byId) return hydrateMoodPresetsFromRaw(byId);
     }
-    const nameKey = normalizeCharLabelKey(characterLabel);
-    if (nameKey) {
+    for (const nameKey of getCandidateCharLabelKeys(characterLabel)) {
       const byName = localStorage.getItem(`${CHAR_NAME_MOOD_PREFIX}${nameKey}`);
       if (byName) return hydrateMoodPresetsFromRaw(byName);
     }
@@ -1072,15 +1218,13 @@ export function saveMoodPresetsForCharacter(
   presets: MoodPreset[],
   characterId?: string,
   characterLabel?: string
-): void {
+): boolean {
   try {
-    const clean = presets.map(cloneMoodPreset);
-    const payload = JSON.stringify(clean);
+    const payload = JSON.stringify(serializeMoodPresetList(presets));
     if (characterId) {
       localStorage.setItem(`${CHAR_MOOD_PREFIX}${characterId}`, payload);
-      const nameKey = normalizeCharLabelKey(characterLabel);
-      if (nameKey) {
-        // Mirror under normalized character label so re-importing Nigel retains saved expressions!
+      for (const nameKey of getCandidateCharLabelKeys(characterLabel)) {
+        // Mirror under canonical base name & full label so equip/unequip/re-import retains saved expressions
         localStorage.setItem(`${CHAR_NAME_MOOD_PREFIX}${nameKey}`, payload);
       }
       if (characterId.startsWith('cm:')) {
@@ -1089,8 +1233,10 @@ export function saveMoodPresetsForCharacter(
     } else {
       localStorage.setItem(MOOD_KEY, payload);
     }
+    return true;
   } catch {
     /* ignore storage quota errors */
+    return false;
   }
 }
 
@@ -1943,3 +2089,339 @@ export function resolveMouthAt(
   }
   return { shape: NEUTRAL_MOUTH, speaking: false, wordStart: -10 };
 }
+
+export const TEST_DIALOGUE_SCRIPT = 'Hello there! Open wide, check every smooth sound.';
+
+export interface TestDialogueSample {
+  script: string;
+  fileName: string;
+  words: DialogueWord[];
+  wavBuffer: ArrayBuffer;
+  pcm: Float32Array;
+  sampleRate: number;
+  duration: number;
+  env: Float32Array;
+}
+
+const TEST_PHONEME_FORMANTS: Record<
+  string,
+  { f1: number; f2: number; voice: number; noise: number; plosive?: boolean }
+> = {
+  ai: { f1: 730, f2: 1220, voice: 1.0, noise: 0.02 },
+  e: { f1: 530, f2: 1840, voice: 1.0, noise: 0.02 },
+  ee: { f1: 310, f2: 2240, voice: 1.0, noise: 0.03 },
+  o: { f1: 520, f2: 880, voice: 1.0, noise: 0.02 },
+  u: { f1: 340, f2: 780, voice: 1.0, noise: 0.02 },
+  wq: { f1: 360, f2: 720, voice: 0.95, noise: 0.03 },
+  lth: { f1: 420, f2: 1360, voice: 0.78, noise: 0.14 },
+  r: { f1: 440, f2: 1260, voice: 0.92, noise: 0.03 },
+  mbp: { f1: 280, f2: 940, voice: 0.42, noise: 0.05, plosive: true },
+  fv: { f1: 380, f2: 1120, voice: 0.25, noise: 0.26 },
+  sh: { f1: 420, f2: 1920, voice: 0.12, noise: 0.36 },
+  cdg: { f1: 430, f2: 1520, voice: 0.58, noise: 0.18 },
+  rest: { f1: 450, f2: 1100, voice: 0, noise: 0 },
+};
+
+/**
+ * Generates a self-contained test dialogue clip (16-bit mono WAV + envelope + aligned word/phoneme blocks)
+ * so the user can audition timeline lip-sync and viseme playback in one click.
+ */
+export function buildTestDialogueSample(): TestDialogueSample {
+  const timedSpec: Array<{ text: string; start: number; end: number }> = [
+    { text: 'Hello', start: 0.14, end: 0.62 },
+    { text: 'there!', start: 0.72, end: 1.18 },
+    { text: 'Open', start: 1.38, end: 1.88 },
+    { text: 'wide,', start: 1.98, end: 2.50 },
+    { text: 'check', start: 2.70, end: 3.14 },
+    { text: 'every', start: 3.24, end: 3.74 },
+    { text: 'smooth', start: 3.84, end: 4.36 },
+    { text: 'sound.', start: 4.46, end: 5.04 },
+  ];
+
+  const words = timedSpec.map((w) => makeWord(w.text, w.start, w.end));
+  const sampleRate = 22050;
+  const duration = 5.28;
+  const totalSamples = Math.round(duration * sampleRate);
+  const pcm = new Float32Array(totalSamples);
+
+  // Two lightweight 2-pole formant resonators (F1, F2) + warm multi-harmonic glottal pulse
+  let f1y1 = 0,
+    f1y2 = 0,
+    f2y1 = 0,
+    f2y2 = 0;
+  let phase = 0;
+  let noiseSeed = 0x13579bdf;
+  const nextNoise = () => {
+    noiseSeed = (noiseSeed * 1664525 + 1013904223) >>> 0;
+    return (noiseSeed / 0xffffffff) * 2 - 1;
+  };
+
+  for (let wi = 0; wi < words.length; wi++) {
+    const w = words[wi];
+    const s0 = Math.max(0, Math.floor(w.start * sampleRate));
+    const s1 = Math.min(totalSamples, Math.floor(w.end * sampleRate));
+    const wLen = Math.max(1, s1 - s0);
+    const totalWeight = w.chips.reduce((acc, c) => acc + (c.weight ?? 1), 0) || 1;
+
+    f1y1 = f1y2 = f2y1 = f2y2 = 0;
+
+    for (let i = s0; i < s1; i++) {
+      const localU = (i - s0) / wLen;
+      const tGlobal = i / sampleRate;
+
+      // Locate active phoneme chip inside word
+      let pos = localU * totalWeight;
+      let chip = w.chips[w.chips.length - 1];
+      let chipU = localU;
+      for (let ci = 0; ci < w.chips.length; ci++) {
+        const cw = w.chips[ci].weight ?? 1;
+        if (pos <= cw || ci === w.chips.length - 1) {
+          chip = w.chips[ci];
+          chipU = Math.max(0, Math.min(1, pos / Math.max(1e-4, cw)));
+          break;
+        }
+        pos -= cw;
+      }
+
+      const fmt = TEST_PHONEME_FORMANTS[chip?.phoneme ?? 'ai'] ?? TEST_PHONEME_FORMANTS.ai;
+
+      // Expressive animated character pitch contour with subtle vibrato
+      const sentenceU = tGlobal / duration;
+      const baseHz =
+        178 +
+        Math.sin(sentenceU * Math.PI * 2.2 + 0.4) * 24 -
+        sentenceU * 22 +
+        Math.sin(tGlobal * 32) * 2.5;
+      phase += (Math.PI * 2 * baseHz) / sampleRate;
+      if (phase > Math.PI * 2) phase -= Math.PI * 2;
+
+      // Warm rolled-off glottal harmonic source (avoids harsh buzzing)
+      const glottal =
+        Math.sin(phase) * 0.56 +
+        Math.sin(phase * 2) * 0.32 +
+        Math.sin(phase * 3) * 0.18 +
+        Math.sin(phase * 4) * 0.10 +
+        Math.sin(phase * 5) * 0.05;
+
+      const fricative = nextNoise();
+      const exc = glottal * fmt.voice + fricative * fmt.noise;
+
+      // Update F1 & F2 2-pole resonators
+      const r1 = 0.945;
+      const w1 = (2 * Math.PI * fmt.f1) / sampleRate;
+      const out1 = (1 - r1) * exc + 2 * r1 * Math.cos(w1) * f1y1 - r1 * r1 * f1y2;
+      f1y2 = f1y1;
+      f1y1 = out1;
+
+      const r2 = 0.925;
+      const w2 = (2 * Math.PI * fmt.f2) / sampleRate;
+      const out2 = (1 - r2) * exc + 2 * r2 * Math.cos(w2) * f2y1 - r2 * r2 * f2y2;
+      f2y2 = f2y1;
+      f2y1 = out2;
+
+      // Smooth word edge envelope + syllable constriction for plosives (M/B/P)
+      const fadeSamples = Math.min(Math.floor(wLen * 0.18), Math.round(0.028 * sampleRate));
+      const edgeIn = i - s0 < fadeSamples ? Math.sin(((i - s0) / Math.max(1, fadeSamples)) * (Math.PI / 2)) : 1;
+      const edgeOut = s1 - i < fadeSamples ? Math.sin(((s1 - i) / Math.max(1, fadeSamples)) * (Math.PI / 2)) : 1;
+      const plosiveEnv = fmt.plosive ? (chipU < 0.45 ? 0.25 : 0.45 + 0.55 * Math.sin(((chipU - 0.45) / 0.55) * Math.PI)) : 1;
+      const wordSwell = 0.72 + 0.28 * Math.sin(localU * Math.PI);
+
+      pcm[i] = (out1 * 0.72 + out2 * 0.36 + fricative * fmt.noise * 0.18) * edgeIn * edgeOut * plosiveEnv * wordSwell;
+    }
+  }
+
+  // Normalize cleanly to ~0.72 peak so the timeline waveform reads crisply without clipping
+  let maxAbs = 1e-4;
+  for (let i = 0; i < pcm.length; i++) {
+    const a = Math.abs(pcm[i]);
+    if (a > maxAbs) maxAbs = a;
+  }
+  const norm = 0.72 / maxAbs;
+  for (let i = 0; i < pcm.length; i++) {
+    pcm[i] = Math.max(-1, Math.min(1, pcm[i] * norm));
+  }
+
+  // Encode 16-bit mono WAV
+  const wavBuffer = new ArrayBuffer(44 + pcm.length * 2);
+  const view = new DataView(wavBuffer);
+  const writeStr = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + pcm.length * 2, true);
+  writeStr(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) {
+    view.setInt16(44 + i * 2, Math.round(pcm[i] * 0x7fff), true);
+  }
+
+  const env = computeEnvelope(pcm, sampleRate);
+  return {
+    script: TEST_DIALOGUE_SCRIPT,
+    fileName: 'Test_Dialogue.wav',
+    words,
+    wavBuffer,
+    pcm,
+    sampleRate,
+    duration,
+    env,
+  };
+}
+
+export type TtsVoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+
+export const TTS_VOICE_OPTIONS: ReadonlyArray<{
+  id: TtsVoiceName;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'Kore', label: 'Kore (Clear / Warm)', hint: 'Balanced conversational female voice' },
+  { id: 'Puck', label: 'Puck (Upbeat / Lively)', hint: 'Energetic expressive male voice' },
+  { id: 'Charon', label: 'Charon (Deep / Calm)', hint: 'Warm resonant baritone voice' },
+  { id: 'Fenrir', label: 'Fenrir (Bold / Dramatic)', hint: 'Strong authoritative character voice' },
+  { id: 'Zephyr', label: 'Zephyr (Bright / Airy)', hint: 'Light upbeat female voice' },
+];
+
+export function moodToSpeechStyle(moodId: string): string {
+  switch (moodId) {
+    case 'happy':
+      return 'Warm, cheerful, energetic character speaking naturally';
+    case 'mad':
+      return 'Firm, intense, frustrated character speaking with sharp emphasis';
+    case 'sad':
+      return 'Soft, gentle, wistful character speaking slowly and softly';
+    case 'surprised':
+      return 'Animated, wide-eyed, excited character speaking expressively';
+    case 'scared':
+      return 'Tense, breathless, nervous character speaking quickly';
+    default:
+      return 'Natural, clear, expressive human character speaking conversationally';
+  }
+}
+
+export function decodeBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
+  const clean = base64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  if (!clean) return new Uint8Array(new ArrayBuffer(0));
+  if (typeof atob === 'function') {
+    const bin = atob(clean);
+    const out = new Uint8Array(new ArrayBuffer(bin.length));
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  const buf = Buffer.from(clean, 'base64');
+  const out = new Uint8Array(new ArrayBuffer(buf.byteLength));
+  out.set(buf);
+  return out;
+}
+
+export type TtsAudioMimeType = 'audio/wav' | 'audio/mp3' | 'audio/ogg_opus';
+
+export interface TtsSpeakerConfig {
+  speaker: string;
+  voice: TtsVoiceName;
+  style?: string;
+  language?: string;
+}
+
+export interface TtsGenerationOptions {
+  apiKey?: string;
+  clipName?: string;
+  autoPlay?: boolean;
+  mode?: 'single' | 'multi';
+  model?: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts';
+  voice?: TtsVoiceName;
+  style?: string;
+  language?: string;
+  speakers?: TtsSpeakerConfig[];
+  mimeType?: TtsAudioMimeType;
+  sampleRate?: 8000 | 16000 | 24000;
+  bitRate?: number;
+  temperature?: number;
+  seed?: number;
+}
+
+export const TTS_LANGUAGE_OPTIONS: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'en-US', label: 'English (US)' },
+  { code: 'en-GB', label: 'English (UK)' },
+  { code: 'en-AU', label: 'English (Australia)' },
+  { code: 'es-ES', label: 'Spanish (Spain)' },
+  { code: 'es-MX', label: 'Spanish (Mexico)' },
+  { code: 'fr-FR', label: 'French' },
+  { code: 'de-DE', label: 'German' },
+  { code: 'it-IT', label: 'Italian' },
+  { code: 'pt-BR', label: 'Portuguese (Brazil)' },
+  { code: 'ja-JP', label: 'Japanese' },
+  { code: 'ko-KR', label: 'Korean' },
+  { code: 'hi-IN', label: 'Hindi' },
+  { code: 'zh-CN', label: 'Mandarin Chinese' },
+];
+
+export const TTS_OUTPUT_FORMATS: ReadonlyArray<{
+  mimeType: TtsAudioMimeType;
+  label: string;
+  ext: string;
+}> = [
+  { mimeType: 'audio/wav', label: 'WAV (Lossless PCM)', ext: 'wav' },
+  { mimeType: 'audio/mp3', label: 'MP3 (Compressed)', ext: 'mp3' },
+  { mimeType: 'audio/ogg_opus', label: 'Ogg Opus', ext: 'ogg' },
+];
+
+export const TTS_SAMPLE_RATES: ReadonlyArray<8000 | 16000 | 24000> = [24000, 16000, 8000];
+
+export const TTS_VOCAL_BURST_CHIPS: ReadonlyArray<{
+  tag: string;
+  label: string;
+  hint: string;
+}> = [
+  { tag: '<laugh>', label: '<laugh>', hint: 'Natural laugh' },
+  { tag: '<chuckle>', label: '<chuckle>', hint: 'Soft chuckle' },
+  { tag: '<gasp>', label: '<gasp>', hint: 'Quick gasp' },
+  { tag: '<breath>', label: '<breath>', hint: 'Audible breath' },
+  { tag: '<sigh>', label: '<sigh>', hint: 'Gentle sigh' },
+  { tag: '|yeah|', label: '|yeah|', hint: 'Overlap backchannel: yeah' },
+  { tag: '|mhm|', label: '|mhm|', hint: 'Overlap backchannel: mhm' },
+];
+
+export const TTS_STYLE_PRESETS: ReadonlyArray<{ id: string; label: string; style: string }> = [
+  { id: 'natural', label: 'Natural', style: 'Natural, warm, conversational human speech' },
+  { id: 'heroic', label: 'Heroic', style: 'Confident, brave, cinematic game protagonist' },
+  { id: 'whisper', label: 'Whisper', style: 'Low, hushed, conspiratorial close-mic whisper' },
+  { id: 'cheerful', label: 'Cheerful', style: 'Bright, upbeat, friendly, smiling delivery' },
+  { id: 'urgent', label: 'Urgent', style: 'Fast, breathless, high-stakes action delivery' },
+  { id: 'narrator', label: 'Narrator', style: 'Clear, poised, rich documentary storytelling tone' },
+];
+
+/**
+ * Cleans multi-speaker labels (`Alex: ...`), inline non-verbal tags (`<laugh>`), and
+ * overlap delimiters (`|yeah|` -> `yeah`) so timeline word & phoneme alignment matches spoken words.
+ */
+export function extractSpokenScriptForAlignment(rawScript: string, stripSpeakerLabels = true): string {
+  const lines = rawScript.split(/\r?\n/);
+  const cleanedLines = lines
+    .map((line) => {
+      let work = line.trim();
+      if (!work) return '';
+      if (stripSpeakerLabels) {
+        work = work.replace(/^[A-Za-z][A-Za-z0-9 _-]{0,24}:\s+/, '');
+      }
+      work = work
+        .replace(/<[^>]{1,24}>/g, ' ')
+        .replace(/\|([^|]{1,24})\|/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return work;
+    })
+    .filter(Boolean);
+  return cleanedLines.join(' ').trim();
+}
+
+
+

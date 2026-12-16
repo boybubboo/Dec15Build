@@ -263,6 +263,13 @@ import {
   uid,
 } from '../utils/terrain';
 import { runTerrainErosion } from '../three/world/terrainErosion';
+import {
+  hydrateMoodPresetList,
+  hydratePhonemeLibrary,
+  saveCharacterMouthIntensity,
+  saveLibraryAsDefault,
+  saveMoodPresetsForCharacter,
+} from '../three/animation/voiceDirector';
 
 import {
   loadProjectsSnapshotFromIDB,
@@ -918,6 +925,19 @@ export function useMakerStore() {
         createdAt: new Date().toISOString(),
       };
       await saveAssetRecord(savedMeta, buffer);
+      if (savedMeta.rigSettings) {
+        const rs = savedMeta.rigSettings;
+        const actorKey = `customAsset:${savedMeta.id}`;
+        if (Array.isArray(rs.visemeLibrary) && rs.visemeLibrary.length > 0) {
+          saveLibraryAsDefault(hydratePhonemeLibrary(rs.visemeLibrary), actorKey, savedMeta.name);
+        }
+        if (typeof rs.visemeMouthIntensity === 'number' && Number.isFinite(rs.visemeMouthIntensity)) {
+          saveCharacterMouthIntensity(rs.visemeMouthIntensity, actorKey, savedMeta.name);
+        }
+        if (Array.isArray(rs.voiceMoodPresets) && rs.voiceMoodPresets.length > 0) {
+          saveMoodPresetsForCharacter(hydrateMoodPresetList(rs.voiceMoodPresets), actorKey, savedMeta.name);
+        }
+      }
       if (savedMeta.thumbnailDataUrl) {
         setCustomAssetThumbnailCache(savedMeta.id, savedMeta.thumbnailDataUrl);
       }

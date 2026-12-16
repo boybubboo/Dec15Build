@@ -8,6 +8,7 @@ import type {
   CustomPoseKeyframe,
   CustomRigSettings,
   FaceRigTestPose,
+  HandGesturePresetId,
   HandPoseState,
   HeldHandKind,
   KeyframeHandPoses,
@@ -19,10 +20,13 @@ import type {
   SlotMotionTuning,
 } from '../../types/maker';
 import {
+  HAND_BEND_MIN,
   applySculptedHandGripPose,
+  cloneHandGesturePresets,
   collectSculptedHandTargets,
   detectHandGesturePreset,
   normalizeHandPoseState,
+  type NormalizedHandPoseState,
   type SculptedHandRigTargets,
 } from '../characterMaker/handBuilder';
 import {
@@ -182,6 +186,7 @@ export type RigTestOverride =
 const _qDeltaChar = new THREE.Quaternion();
 const _qDeltaLocal = new THREE.Quaternion();
 const _qStep = new THREE.Quaternion();
+const _qSplay = new THREE.Quaternion();
 const _qPoseA = new THREE.Quaternion();
 const _qPoseB = new THREE.Quaternion();
 const _qSavedArmA = new THREE.Quaternion();
@@ -392,6 +397,9 @@ function sampleHandChannelAtTime(
       fingerBend: p.fingerBend,
       thumbBend: p.thumbBend,
       indexBend: p.indexBend,
+      middleBend: p.middleBend,
+      ringBend: p.ringBend,
+      pinkyBend: p.pinkyBend,
       preset: p.preset ?? detectHandGesturePreset(p),
     };
   }
@@ -450,7 +458,17 @@ function sampleHandChannelAtTime(
   const fingerBend = Math.round(THREE.MathUtils.lerp(pA.fingerBend, pB.fingerBend, eased) * 1000) / 1000;
   const thumbBend = Math.round(THREE.MathUtils.lerp(pA.thumbBend, pB.thumbBend, eased) * 1000) / 1000;
   const indexBend = Math.round(THREE.MathUtils.lerp(pA.indexBend, pB.indexBend, eased) * 1000) / 1000;
-  const out: HandPoseState = { fingerBend, thumbBend, indexBend };
+  const middleBend = Math.round(THREE.MathUtils.lerp(pA.middleBend, pB.middleBend, eased) * 1000) / 1000;
+  const ringBend = Math.round(THREE.MathUtils.lerp(pA.ringBend, pB.ringBend, eased) * 1000) / 1000;
+  const pinkyBend = Math.round(THREE.MathUtils.lerp(pA.pinkyBend, pB.pinkyBend, eased) * 1000) / 1000;
+  const out: HandPoseState = {
+    fingerBend,
+    thumbBend,
+    indexBend,
+    middleBend,
+    ringBend,
+    pinkyBend,
+  };
   const inferred = detectHandGesturePreset(out);
   if (inferred) out.preset = inferred;
   return out;
@@ -1647,14 +1665,33 @@ export class ProceduralRigController {
   private hasLivePoseForTransition = false;
   private measuredBindArmAngleDeg = 0;
   private sculptedHands: SculptedHandRigTargets = { left: null, right: null };
+  private skeletalHands: {
+    left: Record<'thumb' | 'index' | 'middle' | 'ring' | 'pinky', { capture: CapturedBone; localCurlAxis: THREE.Vector3; localSplayAxis: THREE.Vector3; splayRadMax: number; segIndex: number }[]> | null;
+    right: Record<'thumb' | 'index' | 'middle' | 'ring' | 'pinky', { capture: CapturedBone; localCurlAxis: THREE.Vector3; localSplayAxis: THREE.Vector3; splayRadMax: number; segIndex: number }[]> | null;
+  } = { left: null, right: null };
   private handBases: { left: CapturedHandBasis | null; right: CapturedHandBasis | null } = {
     left: null,
     right: null,
   };
   private baseHandGrip = 0.18;
-  private liveRightHandPose: HandPoseState = { fingerBend: 0.18, thumbBend: 0.18, indexBend: 0.18 };
-  private liveLeftHandPose: HandPoseState = { fingerBend: 0.18, thumbBend: 0.18, indexBend: 0.18 };
+  private liveRightHandPose: HandPoseState = {
+    fingerBend: 0.18,
+    thumbBend: 0.18,
+    indexBend: 0.18,
+    middleBend: 0.18,
+    ringBend: 0.18,
+    pinkyBend: 0.18,
+  };
+  private liveLeftHandPose: HandPoseState = {
+    fingerBend: 0.18,
+    thumbBend: 0.18,
+    indexBend: 0.18,
+    middleBend: 0.18,
+    ringBend: 0.18,
+    pinkyBend: 0.18,
+  };
   private activePresetHandPoses: KeyframeHandPoses | null = null;
+  private handTestOverride: KeyframeHandPoses | null = null;
   private explicitRightHandObjectRadius = 0;
   private explicitLeftHandObjectRadius = 0;
   private mouthTargets: MouthAnimTargets | null = null;
@@ -1770,6 +1807,10 @@ export class ProceduralRigController {
       left: this.captureHandBasis('left'),
       right: this.captureHandBasis('right'),
     };
+    this.skeletalHands = {
+      left: this.collectSkeletalHandSide('left', modelClone),
+      right: this.collectSkeletalHandSide('right', modelClone),
+    };
     const udGrip =
       typeof (modelClone.userData as { defaultHandGrip?: unknown } | undefined)?.defaultHandGrip ===
       'number'
@@ -1784,11 +1825,17 @@ export class ProceduralRigController {
       fingerBend: this.baseHandGrip,
       thumbBend: this.baseHandGrip,
       indexBend: this.baseHandGrip,
+      middleBend: this.baseHandGrip,
+      ringBend: this.baseHandGrip,
+      pinkyBend: this.baseHandGrip,
     };
     this.liveLeftHandPose = {
       fingerBend: this.baseHandGrip,
       thumbBend: this.baseHandGrip,
       indexBend: this.baseHandGrip,
+      middleBend: this.baseHandGrip,
+      ringBend: this.baseHandGrip,
+      pinkyBend: this.baseHandGrip,
     };
     const { rightRadius, leftRadius } = this.resolveActiveHandObjectRadii();
     applySculptedHandGripPose(
@@ -1798,6 +1845,286 @@ export class ProceduralRigController {
       rightRadius,
       leftRadius
     );
+  }
+
+  private collectSkeletalHandSide(
+    side: 'left' | 'right',
+    modelClone: THREE.Object3D
+  ): Record<'thumb' | 'index' | 'middle' | 'ring' | 'pinky', { capture: CapturedBone; localCurlAxis: THREE.Vector3; localSplayAxis: THREE.Vector3; splayRadMax: number; segIndex: number }[]> | null {
+    type FingerKey = 'thumb' | 'index' | 'middle' | 'ring' | 'pinky';
+    const handBoneName = this.settings.boneMap[side === 'right' ? 'rightHand' : 'leftHand'];
+    const lowerArmName = this.settings.boneMap[side === 'right' ? 'rightLowerArm' : 'leftLowerArm'];
+    const oppHandName = this.settings.boneMap[side === 'right' ? 'leftHand' : 'rightHand'];
+    const oppLowerArmName = this.settings.boneMap[side === 'right' ? 'leftLowerArm' : 'rightLowerArm'];
+    const handNode = handBoneName ? this.allBones.get(handBoneName)?.node ?? null : null;
+    const lowerArmNode = lowerArmName ? this.allBones.get(lowerArmName)?.node ?? null : null;
+    const oppHandNode = oppHandName ? this.allBones.get(oppHandName)?.node ?? null : null;
+    const oppLowerArmNode = oppLowerArmName ? this.allBones.get(oppLowerArmName)?.node ?? null : null;
+
+    const isDescendantOf = (node: THREE.Object3D, ancestor: THREE.Object3D | null): boolean => {
+      if (!ancestor) return false;
+      let p = node.parent;
+      while (p) {
+        if (p === ancestor) return true;
+        p = p.parent;
+      }
+      return false;
+    };
+
+    const isInsideSculptedHand = (node: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = node;
+      while (cur) {
+        if (/SculptedHand/i.test(cur.name)) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const getDepth = (node: THREE.Object3D): number => {
+      let d = 0;
+      let p = node.parent;
+      while (p) {
+        d++;
+        p = p.parent;
+      }
+      return d;
+    };
+
+    const classifyFinger = (name: string, underHand: boolean): FingerKey | null => {
+      const lower = name.toLowerCase();
+      if (/metacarpal|carpal|palm|wrist|spine|toe|foot|leg|hair|ear|tail|wing|eye|brow|lip|jaw/.test(lower)) {
+        return null;
+      }
+      if (/thumb|pollex/.test(lower)) return 'thumb';
+      if (/index|pointer|forefinger/.test(lower)) return 'index';
+      if (/middle|mid_?finger|mid\d/.test(lower)) {
+        if (underHand || /hand|finger/.test(lower)) return 'middle';
+        return null;
+      }
+      if (/ring/.test(lower)) {
+        if (underHand || /hand|finger/.test(lower)) return 'ring';
+        return null;
+      }
+      if (/pinky|little|small_?finger/.test(lower)) return 'pinky';
+      return null;
+    };
+
+    const matchesSideByName = (name: string): 'left' | 'right' | null => {
+      const lower = name.toLowerCase();
+      if (/(left|lefthand|leftfinger|^l_|_l$|\.l$|[^a-z]l[^a-z])/.test(lower) && !/right/.test(lower)) {
+        return 'left';
+      }
+      if (/(right|righthand|rightfinger|^r_|_r$|\.r$|[^a-z]r[^a-z])/.test(lower) && !/left/.test(lower)) {
+        return 'right';
+      }
+      return null;
+    };
+
+    const rawBuckets: Record<FingerKey, CapturedBone[]> = {
+      thumb: [],
+      index: [],
+      middle: [],
+      ring: [],
+      pinky: [],
+    };
+
+    this.allBones.forEach((cap) => {
+      if (isInsideSculptedHand(cap.node)) return;
+      const underThisHand = isDescendantOf(cap.node, handNode) || isDescendantOf(cap.node, lowerArmNode);
+      const underOppHand = isDescendantOf(cap.node, oppHandNode) || isDescendantOf(cap.node, oppLowerArmNode);
+      if (underOppHand) return;
+
+      const finger = classifyFinger(cap.node.name, underThisHand);
+      if (!finger) return;
+
+      let resolvedSide: 'left' | 'right' | null = underThisHand ? side : matchesSideByName(cap.node.name);
+      if (!resolvedSide) {
+        if (Math.abs(cap.charPosX) > 0.02) {
+          resolvedSide = cap.charPosX >= 0 ? 'left' : 'right';
+        }
+      }
+      if (resolvedSide !== side) return;
+      rawBuckets[finger].push(cap);
+    });
+
+    const fingerKeys: FingerKey[] = ['thumb', 'index', 'middle', 'ring', 'pinky'];
+    let totalFound = 0;
+    const sortedBuckets: Record<FingerKey, CapturedBone[]> = {
+      thumb: [],
+      index: [],
+      middle: [],
+      ring: [],
+      pinky: [],
+    };
+    for (const fk of fingerKeys) {
+      const sorted = rawBuckets[fk].sort((a, b) => getDepth(a.node) - getDepth(b.node));
+      // Trim trailing dummy end/tip/nub/leaf bones (like Mixamo *4) while keeping up to 3 active phalanges
+      const filtered = sorted.filter((cap, idx) => {
+        if (idx >= 3) return false;
+        if (
+          idx >= 2 &&
+          cap.node.children.length === 0 &&
+          /(end|tip|nub|leaf|4)$/i.test(cap.node.name)
+        ) {
+          return false;
+        }
+        return true;
+      });
+      sortedBuckets[fk] = filtered;
+      totalFound += filtered.length;
+    }
+
+    if (totalFound === 0) return null;
+
+    // Compute world->char matrix to estimate child tip directions in rest pose
+    this.charRoot.updateMatrixWorld(true);
+    const rootMatInv = new THREE.Matrix4().copy(this.charRoot.matrixWorld).invert();
+    const handCharPos = handBoneName ? this.allBones.get(handBoneName)?.charRestPos : undefined;
+
+    const getChainDir = (chain: CapturedBone[]): THREE.Vector3 => {
+      if (chain.length >= 2) {
+        const v = chain[chain.length - 1].charRestPos.clone().sub(chain[0].charRestPos);
+        if (v.lengthSq() > 1e-6) return v.normalize();
+      }
+      if (chain.length === 1) {
+        const firstChild = chain[0].node.children[0];
+        if (firstChild) {
+          const wp = new THREE.Vector3();
+          firstChild.getWorldPosition(wp);
+          wp.applyMatrix4(rootMatInv);
+          const v = wp.sub(chain[0].charRestPos);
+          if (v.lengthSq() > 1e-6) return v.normalize();
+        }
+        if (handCharPos) {
+          const v = chain[0].charRestPos.clone().sub(handCharPos);
+          if (v.lengthSq() > 1e-6) return v.normalize();
+        }
+      }
+      return new THREE.Vector3(side === 'left' ? 1 : -1, 0, 0);
+    };
+
+    // Average non-thumb finger direction
+    const avgFingerDir = new THREE.Vector3();
+    for (const fk of ['index', 'middle', 'ring', 'pinky'] as FingerKey[]) {
+      if (sortedBuckets[fk].length > 0) {
+        avgFingerDir.add(getChainDir(sortedBuckets[fk]));
+      }
+    }
+    if (avgFingerDir.lengthSq() < 1e-6 && sortedBuckets.thumb.length > 0) {
+      avgFingerDir.copy(getChainDir(sortedBuckets.thumb));
+    }
+    if (avgFingerDir.lengthSq() < 1e-6) {
+      avgFingerDir.set(side === 'left' ? 1 : -1, 0, 0);
+    } else {
+      avgFingerDir.normalize();
+    }
+
+    // Transverse vector across knuckles from pinky toward index/thumb (+u = radial / thumb side)
+    const radialPairs: [FingerKey, FingerKey][] = [
+      ['index', 'pinky'],
+      ['index', 'ring'],
+      ['index', 'middle'],
+      ['thumb', 'pinky'],
+      ['thumb', 'ring'],
+      ['thumb', 'middle'],
+      ['middle', 'pinky'],
+      ['thumb', 'index'],
+    ];
+    const acrossVec = new THREE.Vector3();
+    for (const [radialKey, ulnarKey] of radialPairs) {
+      const a = sortedBuckets[radialKey][0];
+      const b = sortedBuckets[ulnarKey][0];
+      if (a && b) {
+        acrossVec.copy(a.charRestPos).sub(b.charRestPos);
+        acrossVec.addScaledVector(avgFingerDir, -acrossVec.dot(avgFingerDir));
+        if (acrossVec.lengthSq() > 1e-6) {
+          acrossVec.normalize();
+          break;
+        }
+      }
+    }
+    if (acrossVec.lengthSq() < 1e-6) {
+      acrossVec.set(0, 0, 1).addScaledVector(avgFingerDir, -avgFingerDir.z);
+      if (acrossVec.lengthSq() < 1e-6) acrossVec.set(0, 1, 0);
+      acrossVec.normalize();
+    }
+
+    // Inward palm normal: Left hand = d x u, Right hand = u x d
+    const palmNormal = new THREE.Vector3();
+    if (side === 'left') {
+      palmNormal.crossVectors(avgFingerDir, acrossVec);
+    } else {
+      palmNormal.crossVectors(acrossVec, avgFingerDir);
+    }
+    if (palmNormal.lengthSq() < 1e-6) {
+      palmNormal.set(0, -1, 0);
+    } else {
+      palmNormal.normalize();
+    }
+
+    const result: Record<FingerKey, { capture: CapturedBone; localCurlAxis: THREE.Vector3; localSplayAxis: THREE.Vector3; splayRadMax: number; segIndex: number }[]> = {
+      thumb: [],
+      index: [],
+      middle: [],
+      ring: [],
+      pinky: [],
+    };
+    const radialSign = side === 'left' ? 1 : -1;
+    const splayByFinger: Record<FingerKey, number> = {
+      thumb: radialSign * 0.24,
+      index: radialSign * 0.18,
+      middle: radialSign * 0.05,
+      ring: radialSign * -0.07,
+      pinky: radialSign * -0.2,
+    };
+
+    for (const fk of fingerKeys) {
+      const chain = sortedBuckets[fk];
+      const chainDir = getChainDir(chain);
+      for (let seg = 0; seg < chain.length; seg++) {
+        const cap = chain[seg];
+        let segDir = chainDir.clone();
+        if (seg + 1 < chain.length) {
+          const d = chain[seg + 1].charRestPos.clone().sub(cap.charRestPos);
+          if (d.lengthSq() > 1e-6) segDir = d.normalize();
+        }
+        const curlToward = new THREE.Vector3();
+        if (fk === 'thumb') {
+          if (seg === 0) {
+            curlToward.copy(palmNormal).multiplyScalar(0.58).addScaledVector(acrossVec, -0.81);
+          } else {
+            curlToward.copy(palmNormal).multiplyScalar(0.82).addScaledVector(acrossVec, -0.57);
+          }
+        } else {
+          curlToward.copy(palmNormal);
+        }
+        if (curlToward.lengthSq() < 1e-6) curlToward.copy(palmNormal);
+        curlToward.normalize();
+
+        // Curl axis a = d x t so rotating d by +theta around a moves d toward +t (into palm)
+        const axisChar = new THREE.Vector3().crossVectors(segDir, curlToward);
+        if (axisChar.lengthSq() < 1e-6) {
+          axisChar.copy(acrossVec).multiplyScalar(side === 'left' ? -1 : 1);
+        } else {
+          axisChar.normalize();
+        }
+
+        // Transform character-space curl & splay axes into bone-local space at bind pose
+        const invBoneCharQuat = cap.parentCharQuat.clone().multiply(cap.restQuat).invert();
+        const localCurlAxis = axisChar.clone().applyQuaternion(invBoneCharQuat).normalize();
+        const localSplayAxis = palmNormal.clone().applyQuaternion(invBoneCharQuat).normalize();
+        result[fk].push({
+          capture: cap,
+          localCurlAxis,
+          localSplayAxis,
+          splayRadMax: seg === 0 ? splayByFinger[fk] : 0,
+          segIndex: seg,
+        });
+      }
+    }
+
+    void modelClone;
+    return result;
   }
 
   private captureHandBasis(side: 'left' | 'right'): CapturedHandBasis | null {
@@ -2336,7 +2663,14 @@ export class ProceduralRigController {
       invertedRoles: next.invertedRoles ? { ...next.invertedRoles } : undefined,
       meshJawRig: next.meshJawRig ? { ...next.meshJawRig } : undefined,
       proceduralFaceRig: cloneProceduralFaceRigSettings(next.proceduralFaceRig),
+      handGesturePresets: cloneHandGesturePresets(next.handGesturePresets),
+      visemeLibrary: next.visemeLibrary,
+      visemeMouthIntensity: next.visemeMouthIntensity,
+      voiceMoodPresets: next.voiceMoodPresets,
     };
+    if (typeof next.defaultHandGrip === 'number' && Number.isFinite(next.defaultHandGrip)) {
+      this.baseHandGrip = THREE.MathUtils.clamp(next.defaultHandGrip, 0, 1);
+    }
     this.fallbackSlotPresets.clear();
     this.captureFootAnchors();
     this.handBases = {
@@ -2815,7 +3149,14 @@ export class ProceduralRigController {
       this.speechVisemeFrame.lowerTeethPitch = m.lowerTeethPitch ?? 0;
       this.speechVisemeFrame.upperTeethThickness = m.upperTeethThickness ?? 0;
       this.speechVisemeFrame.lowerTeethThickness = m.lowerTeethThickness ?? 0;
+      this.speechVisemeFrame.upperTeethWidth = m.upperTeethWidth ?? 0;
+      this.speechVisemeFrame.lowerTeethWidth = m.lowerTeethWidth ?? 0;
+      this.speechVisemeFrame.upperTeethSize = m.upperTeethSize ?? 0;
+      this.speechVisemeFrame.lowerTeethSize = m.lowerTeethSize ?? 0;
       this.speechVisemeFrame.tongueWidth = m.tongueWidth ?? 0;
+      this.speechVisemeFrame.tongueRootWidth = m.tongueRootWidth ?? 0;
+      this.speechVisemeFrame.tongueTipWidth = m.tongueTipWidth ?? 0;
+      this.speechVisemeFrame.tongueSize = m.tongueSize ?? 0;
       this.speechVisemeFrame.tongueOut = m.tongueOut ?? 0;
       this.speechVisemeFrame.tongueLift = m.tongueLift ?? 0;
       this.speechVisemeFrame.tongueTip = m.tongueTip ?? 0;
@@ -2890,7 +3231,14 @@ export class ProceduralRigController {
         this.speechVisemeFrame.lowerTeethPitch = 0;
         this.speechVisemeFrame.upperTeethThickness = 0;
         this.speechVisemeFrame.lowerTeethThickness = 0;
+        this.speechVisemeFrame.upperTeethWidth = 0;
+        this.speechVisemeFrame.lowerTeethWidth = 0;
+        this.speechVisemeFrame.upperTeethSize = 0;
+        this.speechVisemeFrame.lowerTeethSize = 0;
         this.speechVisemeFrame.tongueWidth = 0;
+        this.speechVisemeFrame.tongueRootWidth = 0;
+        this.speechVisemeFrame.tongueTipWidth = 0;
+        this.speechVisemeFrame.tongueSize = 0;
         this.speechVisemeFrame.tongueOut = 0;
         this.speechVisemeFrame.tongueLift = 0;
         this.speechVisemeFrame.tongueTip = 0;
@@ -2924,6 +3272,14 @@ export class ProceduralRigController {
         this.speechVisemeFrame.cheekPuff = 0;
         this.speechVisemeFrame.upperTeethPitch = 0;
         this.speechVisemeFrame.lowerTeethPitch = 0;
+        this.speechVisemeFrame.upperTeethWidth = 0;
+        this.speechVisemeFrame.lowerTeethWidth = 0;
+        this.speechVisemeFrame.upperTeethSize = 0;
+        this.speechVisemeFrame.lowerTeethSize = 0;
+        this.speechVisemeFrame.tongueWidth = 0;
+        this.speechVisemeFrame.tongueRootWidth = 0;
+        this.speechVisemeFrame.tongueTipWidth = 0;
+        this.speechVisemeFrame.tongueSize = 0;
         this.speechVisemeFrame.pinOffsets = undefined;
         this.speechVisemeFrame.energy = 0;
         this.speechVisemeFrame.headBob = 0;
@@ -3023,11 +3379,17 @@ export class ProceduralRigController {
       fingerBend: this.baseHandGrip,
       thumbBend: this.baseHandGrip,
       indexBend: this.baseHandGrip,
+      middleBend: this.baseHandGrip,
+      ringBend: this.baseHandGrip,
+      pinkyBend: this.baseHandGrip,
     };
     this.liveLeftHandPose = {
       fingerBend: this.baseHandGrip,
       thumbBend: this.baseHandGrip,
       indexBend: this.baseHandGrip,
+      middleBend: this.baseHandGrip,
+      ringBend: this.baseHandGrip,
+      pinkyBend: this.baseHandGrip,
     };
     const { rightRadius, leftRadius } = this.resolveActiveHandObjectRadii();
     applySculptedHandGripPose(
@@ -3037,6 +3399,49 @@ export class ProceduralRigController {
       rightRadius,
       leftRadius
     );
+  }
+
+  public setHandTestOverride(poses: KeyframeHandPoses | null) {
+    if (!poses || (!poses.right && !poses.left)) {
+      this.handTestOverride = null;
+      return;
+    }
+    this.handTestOverride = {
+      ...(poses.right ? { right: { ...poses.right } } : {}),
+      ...(poses.left ? { left: { ...poses.left } } : {}),
+    };
+  }
+
+  /**
+   * Applies active Rig Setup hand/finger test overrides right on top of raw bind pose
+   * (without disturbing any other body bones).
+   */
+  public applyBindPoseHandTest() {
+    if (!this.handTestOverride) return;
+    const rightPose = this.handTestOverride.right
+      ? normalizeHandPoseState(this.handTestOverride.right)
+      : normalizeHandPoseState(this.baseHandGrip);
+    const leftPose = this.handTestOverride.left
+      ? normalizeHandPoseState(this.handTestOverride.left)
+      : normalizeHandPoseState(this.baseHandGrip);
+    this.liveRightHandPose = { ...rightPose };
+    this.liveLeftHandPose = { ...leftPose };
+    if (this.sculptedHands.right || this.sculptedHands.left) {
+      const { rightRadius, leftRadius } = this.resolveActiveHandObjectRadii();
+      applySculptedHandGripPose(
+        this.sculptedHands,
+        rightPose,
+        leftPose,
+        rightRadius,
+        leftRadius
+      );
+    }
+    if (this.handTestOverride.right) {
+      this.applySkeletalHandPose('right', rightPose);
+    }
+    if (this.handTestOverride.left) {
+      this.applySkeletalHandPose('left', leftPose);
+    }
   }
 
   public setHandObjectRadius(side: 'left' | 'right' | 'both', radius: number) {
@@ -3113,24 +3518,71 @@ export class ProceduralRigController {
     };
   }
 
-  private resolveTargetHandGrips(slot: CustomClipSlot): { right: number; left: number } {
+  private lerpNormalizedHandPose(
+    a: NormalizedHandPoseState,
+    b: NormalizedHandPoseState,
+    t: number
+  ): NormalizedHandPoseState {
+    const k = THREE.MathUtils.clamp(t, 0, 1);
+    return {
+      fingerBend: THREE.MathUtils.lerp(a.fingerBend, b.fingerBend, k),
+      thumbBend: THREE.MathUtils.lerp(a.thumbBend, b.thumbBend, k),
+      indexBend: THREE.MathUtils.lerp(a.indexBend, b.indexBend, k),
+      middleBend: THREE.MathUtils.lerp(a.middleBend, b.middleBend, k),
+      ringBend: THREE.MathUtils.lerp(a.ringBend, b.ringBend, k),
+      pinkyBend: THREE.MathUtils.lerp(a.pinkyBend, b.pinkyBend, k),
+    };
+  }
+
+  private resolveSavedOrFallbackHandPose(
+    presetId: HandGesturePresetId,
+    fallbackScalar: number
+  ): NormalizedHandPoseState {
+    const saved = this.settings.handGesturePresets?.[presetId];
+    if (saved) return normalizeHandPoseState(saved);
+    return normalizeHandPoseState(fallbackScalar);
+  }
+
+  private resolveTargetHandPoses(slot: CustomClipSlot): {
+    right: NormalizedHandPoseState;
+    left: NormalizedHandPoseState;
+    autoRightScalar: number;
+    autoLeftScalar: number;
+  } {
     const base = this.baseHandGrip;
-    let right = base;
-    let left = base;
+    const saved = this.settings.handGesturePresets;
+    let right = this.resolveSavedOrFallbackHandPose('relaxed', base);
+    let left = this.resolveSavedOrFallbackHandPose('relaxed', base);
+    let autoRightScalar = base;
+    let autoLeftScalar = base;
 
     const heldR = this.heldHand === 'right' || this.heldHand === 'both';
     const heldL = this.heldHand === 'left' || this.heldHand === 'both';
 
-    if (heldR || this.drinkPropVisible || this.testOverride?.kind === 'glide' || this.testOverride?.kind === 'rideHorse') {
-      right = Math.max(right, 0.78);
+    if (
+      heldR ||
+      this.drinkPropVisible ||
+      this.testOverride?.kind === 'glide' ||
+      this.testOverride?.kind === 'rideHorse'
+    ) {
+      autoRightScalar = Math.max(autoRightScalar, 0.78);
+      right = this.resolveSavedOrFallbackHandPose('grip', autoRightScalar);
     }
-    if (heldL || this.testOverride?.kind === 'glide' || this.testOverride?.kind === 'block' || this.testOverride?.kind === 'rideHorse') {
-      left = Math.max(left, 0.78);
+    if (
+      heldL ||
+      this.testOverride?.kind === 'glide' ||
+      this.testOverride?.kind === 'block' ||
+      this.testOverride?.kind === 'rideHorse'
+    ) {
+      autoLeftScalar = Math.max(autoLeftScalar, 0.78);
+      left = this.resolveSavedOrFallbackHandPose('grip', autoLeftScalar);
     }
 
     if (slot === 'punch') {
-      right = Math.max(right, 0.98);
-      left = Math.max(left, 0.92);
+      autoRightScalar = Math.max(autoRightScalar, 0.98);
+      autoLeftScalar = Math.max(autoLeftScalar, 0.92);
+      right = this.resolveSavedOrFallbackHandPose('fist', autoRightScalar);
+      left = this.resolveSavedOrFallbackHandPose('fist', autoLeftScalar);
     } else if (
       slot === 'hold' ||
       slot === 'attack' ||
@@ -3140,19 +3592,25 @@ export class ProceduralRigController {
       slot === 'waterGarden' ||
       slot === 'tinker'
     ) {
-      right = Math.max(right, 0.76);
+      autoRightScalar = Math.max(autoRightScalar, 0.76);
+      right = this.resolveSavedOrFallbackHandPose('grip', autoRightScalar);
     } else if (slot === 'throw') {
       const p =
         this.testOverride?.kind === 'presetPreview'
           ? this.getPreviewTimeNorm()
           : (this.slotElapsed % 0.74) / 0.74;
       if (p < 0.5) {
-        right = Math.max(right, 0.78);
+        autoRightScalar = Math.max(autoRightScalar, 0.78);
+        right = this.resolveSavedOrFallbackHandPose('grip', autoRightScalar);
       } else if (p < 0.88) {
         // Actively open fingers to release the rock even while prop is mounted
-        right = 0.02;
+        autoRightScalar = 0.02;
+        right = this.resolveSavedOrFallbackHandPose('open', autoRightScalar);
       } else {
-        right = 0.24;
+        autoRightScalar = 0.24;
+        right = saved?.relaxed
+          ? normalizeHandPoseState(saved.relaxed)
+          : normalizeHandPoseState(autoRightScalar);
       }
     } else if (
       slot === 'rideHorse' ||
@@ -3169,48 +3627,160 @@ export class ProceduralRigController {
       slot === 'bowPull' ||
       slot === 'climbVertical'
     ) {
-      right = Math.max(right, 0.78);
-      left = Math.max(left, 0.78);
+      autoRightScalar = Math.max(autoRightScalar, 0.78);
+      autoLeftScalar = Math.max(autoLeftScalar, 0.78);
+      right = this.resolveSavedOrFallbackHandPose('grip', autoRightScalar);
+      left = this.resolveSavedOrFallbackHandPose('grip', autoLeftScalar);
     } else if (slot === 'push') {
-      if (!heldR) right = 0.05;
-      if (!heldL) left = 0.05;
+      if (!heldR) {
+        autoRightScalar = 0.05;
+        right = this.resolveSavedOrFallbackHandPose('open', autoRightScalar);
+      }
+      if (!heldL) {
+        autoLeftScalar = 0.05;
+        left = this.resolveSavedOrFallbackHandPose('open', autoLeftScalar);
+      }
     } else if (slot === 'wave' || slot === 'interact') {
       const waveLeft = this.hasRightHeldItem() && !this.hasLeftHeldItem();
       if (waveLeft) {
-        left = 0.04;
+        autoLeftScalar = 0.04;
+        left = this.resolveSavedOrFallbackHandPose('open', autoLeftScalar);
       } else if (!heldR) {
-        right = 0.04;
+        autoRightScalar = 0.04;
+        right = this.resolveSavedOrFallbackHandPose('open', autoRightScalar);
       }
     } else if (slot === 'run') {
-      if (!heldR) right = Math.max(right, 0.42);
-      if (!heldL) left = Math.max(left, 0.42);
+      if (!heldR) {
+        autoRightScalar = Math.max(autoRightScalar, 0.42);
+        right = saved?.relaxed
+          ? normalizeHandPoseState(saved.relaxed)
+          : normalizeHandPoseState(autoRightScalar);
+      }
+      if (!heldL) {
+        autoLeftScalar = Math.max(autoLeftScalar, 0.42);
+        left = saved?.relaxed
+          ? normalizeHandPoseState(saved.relaxed)
+          : normalizeHandPoseState(autoLeftScalar);
+      }
     }
 
     // Active wave overlay opens the waving free hand cleanly
     if (this.waveOverlayBlend > 0.35) {
+      const openWave = this.resolveSavedOrFallbackHandPose('open', 0.04);
       const armChoice = this.getEffectiveWaveArm();
       if (armChoice === 'left' && !heldL) {
-        left = THREE.MathUtils.lerp(left, 0.04, this.waveOverlayBlend);
+        autoLeftScalar = THREE.MathUtils.lerp(autoLeftScalar, 0.04, this.waveOverlayBlend);
+        left = this.lerpNormalizedHandPose(left, openWave, this.waveOverlayBlend);
       } else if (armChoice === 'right' && !heldR) {
-        right = THREE.MathUtils.lerp(right, 0.04, this.waveOverlayBlend);
+        autoRightScalar = THREE.MathUtils.lerp(autoRightScalar, 0.04, this.waveOverlayBlend);
+        right = this.lerpNormalizedHandPose(right, openWave, this.waveOverlayBlend);
       }
     }
 
-    return { right, left };
+    return { right, left, autoRightScalar, autoLeftScalar };
+  }
+
+  private resolveTargetHandGrips(slot: CustomClipSlot): { right: number; left: number } {
+    const resolved = this.resolveTargetHandPoses(slot);
+    return { right: resolved.autoRightScalar, left: resolved.autoLeftScalar };
+  }
+
+  private evalFingerCurveRad(
+    bend: number,
+    v0: number,
+    v1: number,
+    v2: number,
+    v3: number,
+    hyperNegMax = 0.34
+  ): number {
+    if (bend < 0) {
+      const ext = THREE.MathUtils.clamp(-bend / Math.abs(HAND_BEND_MIN), 0, 1);
+      return v0 - ext * hyperNegMax;
+    }
+    const b = THREE.MathUtils.clamp(bend, 0, 1);
+    if (b <= 0.2) return THREE.MathUtils.lerp(v0, v1, b / 0.2);
+    if (b <= 0.78) return THREE.MathUtils.lerp(v1, v2, (b - 0.2) / 0.58);
+    return THREE.MathUtils.lerp(v2, v3, (b - 0.78) / 0.22);
+  }
+
+  private applySkeletalHandPose(side: 'left' | 'right', pose: HandPoseState) {
+    const skelSide = side === 'right' ? this.skeletalHands.right : this.skeletalHands.left;
+    if (!skelSide) return;
+    const norm = normalizeHandPoseState(pose);
+    const manualBoneName =
+      this.testOverride?.kind === 'manualBone' ? this.testOverride.boneName : null;
+
+    const fingerMap: Array<['thumb' | 'index' | 'middle' | 'ring' | 'pinky', number]> = [
+      ['thumb', norm.thumbBend],
+      ['index', norm.indexBend],
+      ['middle', norm.middleBend],
+      ['ring', norm.ringBend],
+      ['pinky', norm.pinkyBend],
+    ];
+
+    for (const [fk, bend] of fingerMap) {
+      const chain = skelSide[fk];
+      if (!chain || chain.length === 0) continue;
+      const ext = bend < 0 ? THREE.MathUtils.clamp(-bend / Math.abs(HAND_BEND_MIN), 0, 1) : 0;
+      for (let i = 0; i < chain.length; i++) {
+        const entry = chain[i];
+        if (manualBoneName && entry.capture.node.name === manualBoneName) continue;
+        let rad: number;
+        if (fk === 'thumb') {
+          if (entry.segIndex === 0) {
+            rad = this.evalFingerCurveRad(bend, -0.08, 0.14, 0.58, 0.82, 0.34);
+          } else if (entry.segIndex === 1) {
+            rad = this.evalFingerCurveRad(bend, 0.0, 0.18, 0.72, 1.02, 0.26);
+          } else {
+            rad = this.evalFingerCurveRad(bend, 0.0, 0.15, 0.64, 0.92, 0.2);
+          }
+        } else {
+          if (entry.segIndex === 0) {
+            rad = this.evalFingerCurveRad(bend, 0.0, 0.2, 1.02, 1.38, 0.38);
+          } else if (entry.segIndex === 1) {
+            rad = this.evalFingerCurveRad(bend, 0.0, 0.26, 1.2, 1.54, 0.24);
+          } else {
+            rad = this.evalFingerCurveRad(bend, 0.0, 0.18, 0.86, 1.12, 0.16);
+          }
+        }
+        _qStep.setFromAxisAngle(entry.localCurlAxis, rad);
+        if (ext > 0.001 && Math.abs(entry.splayRadMax) > 1e-4) {
+          _qSplay.setFromAxisAngle(entry.localSplayAxis, entry.splayRadMax * ext);
+          entry.capture.node.quaternion
+            .copy(entry.capture.restQuat)
+            .multiply(_qSplay)
+            .multiply(_qStep);
+        } else {
+          entry.capture.node.quaternion.copy(entry.capture.restQuat).multiply(_qStep);
+        }
+      }
+    }
   }
 
   private updateSculptedHandGrips(dt: number, slot: CustomClipSlot) {
-    if (!this.sculptedHands.left && !this.sculptedHands.right) return;
-    const { right: autoRight, left: autoLeft } = this.resolveTargetHandGrips(slot);
-    const targetRight = this.activePresetHandPoses?.right
-      ? normalizeHandPoseState(this.activePresetHandPoses.right)
-      : normalizeHandPoseState(autoRight);
-    const targetLeft = this.activePresetHandPoses?.left
-      ? normalizeHandPoseState(this.activePresetHandPoses.left)
-      : normalizeHandPoseState(autoLeft);
+    const hasSculpted = Boolean(this.sculptedHands.left || this.sculptedHands.right);
+    const hasSkeletal = Boolean(this.skeletalHands.left || this.skeletalHands.right);
+    if (!hasSculpted && !hasSkeletal) return;
+
+    const {
+      right: autoRightPose,
+      left: autoLeftPose,
+      autoRightScalar,
+      autoLeftScalar,
+    } = this.resolveTargetHandPoses(slot);
+    const rightExplicit = this.handTestOverride?.right ?? this.activePresetHandPoses?.right;
+    const leftExplicit = this.handTestOverride?.left ?? this.activePresetHandPoses?.left;
+
+    const targetRight = rightExplicit
+      ? normalizeHandPoseState(rightExplicit)
+      : autoRightPose;
+    const targetLeft = leftExplicit
+      ? normalizeHandPoseState(leftExplicit)
+      : autoLeftPose;
 
     const snapImmediate =
       dt <= 0.0005 ||
+      Boolean(this.handTestOverride) ||
       this.testOverride?.kind === 'poseSnapshot' ||
       (this.testOverride?.kind === 'presetPreview' && !this.testOverride.playing);
     const alpha = snapImmediate ? 1 : 1 - Math.exp(-18 * Math.max(0.001, dt));
@@ -3221,21 +3791,64 @@ export class ProceduralRigController {
       fingerBend: THREE.MathUtils.lerp(curR.fingerBend, targetRight.fingerBend, alpha),
       thumbBend: THREE.MathUtils.lerp(curR.thumbBend, targetRight.thumbBend, alpha),
       indexBend: THREE.MathUtils.lerp(curR.indexBend, targetRight.indexBend, alpha),
+      middleBend: THREE.MathUtils.lerp(curR.middleBend, targetRight.middleBend, alpha),
+      ringBend: THREE.MathUtils.lerp(curR.ringBend, targetRight.ringBend, alpha),
+      pinkyBend: THREE.MathUtils.lerp(curR.pinkyBend, targetRight.pinkyBend, alpha),
     };
     this.liveLeftHandPose = {
       fingerBend: THREE.MathUtils.lerp(curL.fingerBend, targetLeft.fingerBend, alpha),
       thumbBend: THREE.MathUtils.lerp(curL.thumbBend, targetLeft.thumbBend, alpha),
       indexBend: THREE.MathUtils.lerp(curL.indexBend, targetLeft.indexBend, alpha),
+      middleBend: THREE.MathUtils.lerp(curL.middleBend, targetLeft.middleBend, alpha),
+      ringBend: THREE.MathUtils.lerp(curL.ringBend, targetLeft.ringBend, alpha),
+      pinkyBend: THREE.MathUtils.lerp(curL.pinkyBend, targetLeft.pinkyBend, alpha),
     };
 
-    const { rightRadius, leftRadius } = this.resolveActiveHandObjectRadii(slot);
-    applySculptedHandGripPose(
-      this.sculptedHands,
-      this.liveRightHandPose,
-      this.liveLeftHandPose,
-      rightRadius,
-      leftRadius
-    );
+    if (hasSculpted) {
+      const { rightRadius, leftRadius } = this.resolveActiveHandObjectRadii(slot);
+      applySculptedHandGripPose(
+        this.sculptedHands,
+        this.liveRightHandPose,
+        this.liveLeftHandPose,
+        rightRadius,
+        leftRadius
+      );
+    }
+
+    if (hasSkeletal) {
+      const heldR = this.heldHand === 'right' || this.heldHand === 'both';
+      const heldL = this.heldHand === 'left' || this.heldHand === 'both';
+      const hasSavedPresets = Boolean(
+        this.settings.handGesturePresets &&
+          Object.keys(this.settings.handGesturePresets).length > 0
+      );
+      const hasNegativeR =
+        autoRightScalar < -0.005 ||
+        Math.min(
+          this.liveRightHandPose.fingerBend,
+          this.liveRightHandPose.thumbBend,
+          this.liveRightHandPose.indexBend ?? 0,
+          this.liveRightHandPose.middleBend ?? 0,
+          this.liveRightHandPose.ringBend ?? 0,
+          this.liveRightHandPose.pinkyBend ?? 0
+        ) < -0.005;
+      const hasNegativeL =
+        autoLeftScalar < -0.005 ||
+        Math.min(
+          this.liveLeftHandPose.fingerBend,
+          this.liveLeftHandPose.thumbBend,
+          this.liveLeftHandPose.indexBend ?? 0,
+          this.liveLeftHandPose.middleBend ?? 0,
+          this.liveLeftHandPose.ringBend ?? 0,
+          this.liveLeftHandPose.pinkyBend ?? 0
+        ) < -0.005;
+      if (rightExplicit || heldR || autoRightScalar > 0.35 || hasSavedPresets || hasNegativeR) {
+        this.applySkeletalHandPose('right', this.liveRightHandPose);
+      }
+      if (leftExplicit || heldL || autoLeftScalar > 0.35 || hasSavedPresets || hasNegativeL) {
+        this.applySkeletalHandPose('left', this.liveLeftHandPose);
+      }
+    }
   }
 
   public setWaveOverlay(active: boolean) {

@@ -523,6 +523,28 @@ export interface SlotMotionTuning {
   torsoLean: number;
 }
 
+export interface SavedPhonemeEntry {
+  id: string;
+  label?: string;
+  sounds?: string;
+  shape: Record<string, unknown>;
+  custom?: boolean;
+}
+
+export interface SavedVoiceMoodPreset {
+  id: string;
+  label: string;
+  face: Record<string, unknown>;
+  head?: Record<string, unknown>;
+  custom?: boolean;
+}
+
+export interface ActorVoiceDefaultsBundle {
+  visemeLibrary?: SavedPhonemeEntry[];
+  visemeMouthIntensity?: number;
+  voiceMoodPresets?: SavedVoiceMoodPreset[];
+}
+
 export interface CustomRigSettings {
   mode: RigAnimationMode;
   boneMap: Partial<Record<RigBoneRole, string>>;
@@ -547,6 +569,14 @@ export interface CustomRigSettings {
   proceduralFaceRig?: ProceduralFaceRigSettings;
   /** Default hand grip curl (0 = open .. 1 = closed) when not actively holding a prop or swinging */
   defaultHandGrip?: number;
+  /** Per-character saved overrides for the 6 hand gesture presets (open, relaxed, grip, fist, thumbsUp, point) */
+  handGesturePresets?: Partial<Record<HandGesturePresetId, HandPoseState>>;
+  /** Per-character saved viseme mouth shapes (persisted in IndexedDB & .character.zip) */
+  visemeLibrary?: SavedPhonemeEntry[];
+  /** Per-character saved Mouth Open Strength (0.15..1.5) */
+  visemeMouthIntensity?: number;
+  /** Per-character saved facial expression presets */
+  voiceMoodPresets?: SavedVoiceMoodPreset[];
   slotTuning?: Partial<Record<CustomClipSlot, Partial<SlotMotionTuning>>>;
 }
 
@@ -564,12 +594,18 @@ export type HandGesturePresetId =
   | 'point';
 
 export interface HandPoseState {
-  /** Hand / fingers bend (0 = open palm straight, 0.2 = relaxed, 0.78 = object grip, 1 = tight fist) */
+  /** Entire-hand / fingers bend (-0.5 = wide open hyper-extended, 0 = bind straight, 0.2 = relaxed, 0.78 = object grip, 1 = tight fist) */
   fingerBend: number;
-  /** Independent thumb bend / opposition (0 = extended out / thumbs up .. 1 = locked across fingers) */
+  /** Independent thumb bend / opposition (-0.5 = wide abducted open .. 0 = bind open .. 1 = locked across fingers) */
   thumbBend: number;
-  /** Optional independent pointer/index finger bend (0 = pointing straight .. 1 = curled). Defaults to fingerBend. */
+  /** Optional independent pointer/index finger bend (-0.5 = hyper-extended splay .. 0 = straight .. 1 = curled). Defaults to fingerBend. */
   indexBend?: number;
+  /** Optional independent middle finger bend (-0.5 = hyper-extended .. 0 = straight .. 1 = curled). Defaults to fingerBend. */
+  middleBend?: number;
+  /** Optional independent ring finger bend (-0.5 = hyper-extended .. 0 = straight .. 1 = curled). Defaults to fingerBend. */
+  ringBend?: number;
+  /** Optional independent pinky/little finger bend (-0.5 = hyper-extended splay .. 0 = straight .. 1 = curled). Defaults to fingerBend. */
+  pinkyBend?: number;
   /** Optional named gesture preset tag for UI selection state */
   preset?: HandGesturePresetId;
 }

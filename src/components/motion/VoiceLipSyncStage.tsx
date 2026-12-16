@@ -12,6 +12,7 @@ import {
   Eye,
   FolderOpen,
   Link2,
+  Loader2,
   Mic,
   MoreHorizontal,
   Pause,
@@ -28,6 +29,7 @@ import {
   Trash2,
   Unlink2,
   Upload,
+  Volume2,
   Wand2,
   X,
   ZoomIn,
@@ -37,7 +39,15 @@ import type { MakerStore } from '../../store/useMakerStore';
 import { RigPreviewStage, type StageCameraPreset, type StageViewAngle } from './RigPreviewStage';
 import { FaceSetupPanel } from './FaceSetupPanel';
 import { FaceExpressionChart } from './FaceExpressionChart';
+import { VoiceSpeechAiPanel } from './VoiceSpeechAiPanel';
+import { useAiPreferences } from '../../ai/aiPreferences';
+import {
+  setContextualAiPanelOpen,
+  toggleContextualAiPanel,
+  useContextualAiPanelState,
+} from '../../ai/studioBridge';
 import type {
+  ActorVoiceDefaultsBundle,
   CustomAssetMeta,
   CustomRigSettings,
   FaceAnchorId,
@@ -71,19 +81,28 @@ import {
   MOUTH_SHAPE_KEYS,
   NEUTRAL_MOUTH,
   PHONEME_LIBRARY,
+  TEST_DIALOGUE_SCRIPT,
+  TTS_OUTPUT_FORMATS,
+  TTS_VOICE_OPTIONS,
   autoTimeWords,
   cloneFacePinOffsets,
+  decodeBase64ToUint8Array,
+  extractSpokenScriptForAlignment,
   normalizeFaceParams,
   computeEnvelope,
   findVoicedSpans,
   chipsForWord,
+  faceParamsToMouthShape,
   getPhoneme,
+  hydrateMoodPresetList,
+  hydratePhonemeLibrary,
   isMoodPresetCustomized,
   loadCharacterMouthIntensity,
   loadSavedLibrary,
   loadSavedMoodPresets,
   makeId,
   makeWord,
+  moodToSpeechStyle,
   phonemeWeight,
   resolveMouthAt,
   saveCharacterMouthIntensity,
@@ -91,6 +110,9 @@ import {
   saveMoodPresetsForCharacter,
   sampleKeys,
   seedDirectMorphsFromAutoShape,
+  serializeMoodPresetList,
+  serializePhonemeLibrary,
+  withDefaults,
   type DialogueWord,
   type DirectorKey,
   type FaceParams,
@@ -98,6 +120,8 @@ import {
   type MoodPreset,
   type MouthShape,
   type Phoneme,
+  type TtsGenerationOptions,
+  type TtsVoiceName,
   type VoiceOverrideFrame,
 } from '../../three/animation/voiceDirector';
 
@@ -208,6 +232,12 @@ const MouthIcon: React.FC<{ shape: MouthShape }> = ({ shape }) => {
   const lowerTeethCurve = shape.lowerTeethCurve ?? 0;
   const jawFwd = shape.jawForward ?? 0;
   const uPitch = shape.upperTeethPitch ?? 0;
+  const uSize = Math.max(0.35, 1 + (shape.upperTeethSize ?? 0) * 0.5);
+  const uWidth = Math.max(0.3, 1 + (shape.upperTeethWidth ?? 0) * 0.5) * uSize;
+  const lSize = Math.max(0.35, 1 + (shape.lowerTeethSize ?? 0) * 0.5);
+  const lWidth = Math.max(0.3, 1 + (shape.lowerTeethWidth ?? 0) * 0.5) * lSize;
+  const upperTeethW = w * 1.1 * uWidth;
+  const lowerTeethW = w * lWidth;
   return (
     <svg viewBox="-16 -12 32 24" className="h-9 w-12" aria-hidden="true">
       <path
@@ -218,19 +248,19 @@ const MouthIcon: React.FC<{ shape: MouthShape }> = ({ shape }) => {
       />
       {shape.teeth > 0.3 && (shape.upperTeeth ?? 0) > -0.5 && (
         <rect
-          x={-w * 0.55}
+          x={-upperTeethW * 0.5}
           y={(-1.5 - teethCurve * 1.6) * sz}
-          width={w * 1.1}
-          height={Math.max(0.7, (2.2 + (shape.upperTeethThickness ?? 0) * 1.1 + uPitch * 0.5) * sz)}
+          width={upperTeethW}
+          height={Math.max(0.7, (2.2 + (shape.upperTeethThickness ?? 0) * 1.1 + uPitch * 0.5) * sz * uSize)}
           fill="#f3ead3"
         />
       )}
       {h > 2 * sz && (shape.teeth > 0.3 || (shape.lowerTeeth ?? 0) > 0.1 || Math.abs(lowerTeethCurve) > 0.05) && (shape.lowerTeeth ?? 0) > -0.5 && (
         <rect
-          x={-w * 0.5 + jawFwd * 0.6}
+          x={-lowerTeethW * 0.5 + jawFwd * 0.6}
           y={(h * 0.45 - 1 - lowerTeethCurve * 1.6) * sz}
-          width={w}
-          height={Math.max(0.6, (1.8 + (shape.lowerTeethThickness ?? 0) * 0.9) * sz)}
+          width={lowerTeethW}
+          height={Math.max(0.6, (1.8 + (shape.lowerTeethThickness ?? 0) * 0.9) * sz * lSize)}
           fill="#e7dec6"
         />
       )}
@@ -362,6 +392,7 @@ export interface VoiceLipSyncStageProps {
   initialActorId?: string;
   openFaceSetupNonce?: number;
   onOpenFacialRigSetup?: () => void;
+  onSelectActor?: (actorId: string) => void;
 }
 
 export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
@@ -369,17 +400,33 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   initialActorId,
   openFaceSetupNonce = 0,
   onOpenFacialRigSetup,
+  onSelectActor,
 }) => {
   const actors = useMemo(
     () => listStudioActors(store.currentProject, store.currentLevel, store.customAssets),
     [store.currentProject, store.currentLevel, store.customAssets]
   );
   const [actorId, setActorId] = useState<string>(() => initialActorId || actors[0]?.id || '');
+  const prevInitialActorIdRef = useRef<string | undefined>(initialActorId);
   useEffect(() => {
-    if (initialActorId && actors.some((a) => a.id === initialActorId)) {
+    const prevInit = prevInitialActorIdRef.current;
+    prevInitialActorIdRef.current = initialActorId;
+    if (
+      initialActorId &&
+      initialActorId !== prevInit &&
+      actors.some((a) => a.id === initialActorId)
+    ) {
       setActorId(initialActorId);
+      return;
     }
-  }, [initialActorId, actors]);
+    if (actorId && !actors.some((a) => a.id === actorId)) {
+      if (initialActorId && actors.some((a) => a.id === initialActorId)) {
+        setActorId(initialActorId);
+      } else if (actors[0]?.id) {
+        setActorId(actors[0].id);
+      }
+    }
+  }, [initialActorId, actors, actorId]);
 
   const actor = actors.find((a) => a.id === actorId) ?? actors[0];
   const asset: CustomAssetMeta | null = useMemo(() => {
@@ -389,6 +436,32 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     }
     return null;
   }, [actor, store.customAssets]);
+
+  const persistedVoiceDefaults = useMemo<ActorVoiceDefaultsBundle | null>(() => {
+    if (asset?.rigSettings) {
+      const rs = asset.rigSettings;
+      if (
+        (rs.visemeLibrary && rs.visemeLibrary.length > 0) ||
+        typeof rs.visemeMouthIntensity === 'number' ||
+        (rs.voiceMoodPresets && rs.voiceMoodPresets.length > 0)
+      ) {
+        return {
+          visemeLibrary: rs.visemeLibrary,
+          visemeMouthIntensity: rs.visemeMouthIntensity,
+          voiceMoodPresets: rs.voiceMoodPresets,
+        };
+      }
+    }
+    if (actor?.id && store.currentProject?.actorVoiceDefaults?.[actor.id]) {
+      return store.currentProject.actorVoiceDefaults[actor.id];
+    }
+    return null;
+  }, [actor?.id, asset?.rigSettings, store.currentProject?.actorVoiceDefaults]);
+  const dirtyVoiceStateRef = useRef<{ lib: boolean; intensity: boolean; moods: boolean }>({
+    lib: false,
+    intensity: false,
+    moods: false,
+  });
 
   const [runtime, setRuntime] = useState<{ boneNames: string[]; rigSettings: CustomRigSettings } | null>(null);
   const [rigReport, setRigReport] = useState<VoiceRigInspectionReport | null>(null);
@@ -405,7 +478,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   const [copiedReport, setCopiedReport] = useState(false);
   const isExternalActor = Boolean(actor && actor.target.kind === 'customAsset');
   const [mouthIntensity, setMouthIntensity] = useState<number>(() =>
-    loadCharacterMouthIntensity(actor?.id, actor?.label, isExternalActor)
+    loadCharacterMouthIntensity(actor?.id, actor?.label, isExternalActor, persistedVoiceDefaults)
   );
   const [sculptTab, setSculptTab] = useState<'character' | 'simple'>('simple');
   const [leftTab, setLeftTab] = useState<'visemes' | 'expressions'>('visemes');
@@ -455,6 +528,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   }, []);
 
   useEffect(() => {
+    dirtyVoiceStateRef.current = { lib: false, intensity: false, moods: false };
     setRuntime(null);
     setRigReport(null);
     setForceDriveJawBone(null);
@@ -468,13 +542,47 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
     setFaceRigStats(null);
     setJawHingeAxis(asset?.rigSettings?.jawHingeAxis ?? 'auto');
-    setLibrary(loadSavedLibrary(actor?.id, actor?.label));
-    setMoodPresets(loadSavedMoodPresets(actor?.id, actor?.label));
+    setLibrary(loadSavedLibrary(actor?.id, actor?.label, persistedVoiceDefaults));
+    setMoodPresets(loadSavedMoodPresets(actor?.id, actor?.label, persistedVoiceDefaults));
     setMood('neutral');
     setFace({ ...DEFAULT_FACE });
     setHead({ ...DEFAULT_HEAD });
-    setMouthIntensity(loadCharacterMouthIntensity(actor?.id, actor?.label, Boolean(actor && actor.target.kind === 'customAsset')));
+    setMouthIntensity(
+      loadCharacterMouthIntensity(
+        actor?.id,
+        actor?.label,
+        Boolean(actor && actor.target.kind === 'customAsset'),
+        persistedVoiceDefaults
+      )
+    );
+    // Intentionally reload only when actor identity changes; async IndexedDB hydration is handled below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actor?.id, actor?.label, actor?.target.kind]);
+
+  useEffect(() => {
+    if (!persistedVoiceDefaults) return;
+    if (
+      !dirtyVoiceStateRef.current.lib &&
+      persistedVoiceDefaults.visemeLibrary &&
+      persistedVoiceDefaults.visemeLibrary.length > 0
+    ) {
+      setLibrary(hydratePhonemeLibrary(persistedVoiceDefaults.visemeLibrary));
+    }
+    if (
+      !dirtyVoiceStateRef.current.intensity &&
+      typeof persistedVoiceDefaults.visemeMouthIntensity === 'number' &&
+      Number.isFinite(persistedVoiceDefaults.visemeMouthIntensity)
+    ) {
+      setMouthIntensity(persistedVoiceDefaults.visemeMouthIntensity);
+    }
+    if (
+      !dirtyVoiceStateRef.current.moods &&
+      persistedVoiceDefaults.voiceMoodPresets &&
+      persistedVoiceDefaults.voiceMoodPresets.length > 0
+    ) {
+      setMoodPresets(hydrateMoodPresetList(persistedVoiceDefaults.voiceMoodPresets));
+    }
+  }, [actor?.id, persistedVoiceDefaults]);
 
   const embeddedClipNames = asset?.animationClips ?? [];
   const voiceRigSettings = useMemo<CustomRigSettings>(() => {
@@ -645,7 +753,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   const [confirmReRecord, setConfirmReRecord] = useState(false);
 
   // Performance
-  const [moodPresets, setMoodPresets] = useState<MoodPreset[]>(() => loadSavedMoodPresets(actor?.id, actor?.label));
+  const [moodPresets, setMoodPresets] = useState<MoodPreset[]>(() =>
+    loadSavedMoodPresets(actor?.id, actor?.label, persistedVoiceDefaults)
+  );
   const [face, setFace] = useState<FaceParams>({ ...DEFAULT_FACE });
   const [head, setHead] = useState<HeadParams>({ ...DEFAULT_HEAD });
   const [keys, setKeys] = useState<DirectorKey[]>([]);
@@ -658,11 +768,78 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
 
   const selWord = words.find((w) => w.id === selWordId) ?? null;
   const selChip = selWord?.chips.find((c) => c.id === selChipId) ?? selWord?.chips[0] ?? null;
-  const [library, setLibrary] = useState<Phoneme[]>(() => loadSavedLibrary(actor?.id, actor?.label));
+  const [library, setLibrary] = useState<Phoneme[]>(() =>
+    loadSavedLibrary(actor?.id, actor?.label, persistedVoiceDefaults)
+  );
   const [activePhonemeId, setActivePhonemeId] = useState('rest');
+  const [copiedVisemePose, setCopiedVisemePose] = useState<{ label: string; shape: MouthShape } | null>(null);
   const [libMsg, setLibMsg] = useState('');
   const activePhoneme = library.find((p) => p.id === activePhonemeId) ?? library[0];
   const selShape: MouthShape = activePhoneme?.shape ?? NEUTRAL_MOUTH;
+
+  const persistVoiceDefaultsBundle = useCallback(
+    (patch: {
+      library?: Phoneme[];
+      mouthIntensity?: number;
+      moodPresets?: MoodPreset[];
+    }) => {
+      if (!actor) return;
+      const nextVisemeLib = patch.library
+        ? serializePhonemeLibrary(patch.library)
+        : persistedVoiceDefaults?.visemeLibrary ?? serializePhonemeLibrary(library);
+      const nextIntensity =
+        patch.mouthIntensity !== undefined
+          ? patch.mouthIntensity
+          : persistedVoiceDefaults?.visemeMouthIntensity ?? mouthIntensity;
+      const nextMoods = patch.moodPresets
+        ? serializeMoodPresetList(patch.moodPresets)
+        : persistedVoiceDefaults?.voiceMoodPresets ?? serializeMoodPresetList(moodPresets);
+
+      if (asset) {
+        const base = asset.rigSettings ?? voiceRigSettings;
+        const nextRig: CustomRigSettings = {
+          ...base,
+          boneMap: { ...base.boneMap },
+          visemeLibrary: nextVisemeLib,
+          visemeMouthIntensity: nextIntensity,
+          voiceMoodPresets: nextMoods,
+        };
+        setRuntime((cur) => (cur ? { ...cur, rigSettings: nextRig } : cur));
+        void store.updateCustomAssetMeta({
+          ...asset,
+          boneNames: availableBoneNames.length > 0 ? availableBoneNames : asset.boneNames,
+          rigSettings: nextRig,
+        });
+      } else if (store.currentProject) {
+        store.updateProject(
+          'save character voice defaults',
+          (proj) => ({
+            ...proj,
+            actorVoiceDefaults: {
+              ...(proj.actorVoiceDefaults ?? {}),
+              [actor.id]: {
+                visemeLibrary: nextVisemeLib,
+                visemeMouthIntensity: nextIntensity,
+                voiceMoodPresets: nextMoods,
+              },
+            },
+          }),
+          false
+        );
+      }
+    },
+    [
+      actor,
+      asset,
+      availableBoneNames,
+      library,
+      moodPresets,
+      mouthIntensity,
+      persistedVoiceDefaults,
+      store,
+      voiceRigSettings,
+    ]
+  );
 
   const hasExternalMorphs = Boolean(
     rigReport &&
@@ -722,29 +899,50 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const pcmRef = useRef<{ data: Float32Array; rate: number } | null>(null);
+  const pendingAutoPlayRef = useRef(false);
   const [cutRange, setCutRange] = useState<{ t0: number; t1: number } | null>(null);
 
-  const loadAudio = useCallback(async (file: File) => {
-    const url = URL.createObjectURL(file);
-    setAudioUrl((old) => {
-      if (old) URL.revokeObjectURL(old);
-      return url;
-    });
-    setAudioName(file.name);
-    setPlaying(false);
-    setTime(0);
-    setTimelineExpanded(true);
-    try {
-      const ctx = new AudioContext();
-      const buf = await ctx.decodeAudioData(await file.arrayBuffer());
-      setDuration(buf.duration);
-      pcmRef.current = { data: buf.getChannelData(0).slice(), rate: buf.sampleRate };
-      setEnv(computeEnvelope(buf.getChannelData(0), buf.sampleRate));
-      void ctx.close();
-    } catch {
-      setEnv(null);
-    }
-  }, []);
+  const loadAudio = useCallback(
+    async (
+      file: File,
+      opts?: {
+        autoPlay?: boolean;
+        precomputed?: { duration: number; pcm: Float32Array; rate: number; env: Float32Array };
+      }
+    ): Promise<{ duration: number; env: Float32Array } | null> => {
+      pendingAutoPlayRef.current = Boolean(opts?.autoPlay);
+      const url = URL.createObjectURL(file);
+      setAudioUrl((old) => {
+        if (old) URL.revokeObjectURL(old);
+        return url;
+      });
+      setAudioName(file.name);
+      setPlaying(false);
+      setTime(0);
+      setTimelineExpanded(true);
+      if (opts?.precomputed) {
+        setDuration(opts.precomputed.duration);
+        pcmRef.current = { data: opts.precomputed.pcm, rate: opts.precomputed.rate };
+        setEnv(opts.precomputed.env);
+        return { duration: opts.precomputed.duration, env: opts.precomputed.env };
+      }
+      try {
+        const ctx = new AudioContext();
+        const buf = await ctx.decodeAudioData(await file.arrayBuffer());
+        const chan = buf.getChannelData(0).slice();
+        const computedEnv = computeEnvelope(chan, buf.sampleRate);
+        setDuration(buf.duration);
+        pcmRef.current = { data: chan, rate: buf.sampleRate };
+        setEnv(computedEnv);
+        void ctx.close();
+        return { duration: buf.duration, env: computedEnv };
+      } catch {
+        setEnv(null);
+        return null;
+      }
+    },
+    []
+  );
 
   // Revoke object URL on unmount
   useEffect(() => {
@@ -823,9 +1021,129 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     refreshSaved();
   };
 
+  const aiPanelState = useContextualAiPanelState();
+  const [aiPrefs] = useAiPreferences();
+
   const [recording, setRecording] = useState(false);
   const [recError, setRecError] = useState('');
+  const [ttsVoice, setTtsVoice] = useState<TtsVoiceName>('Kore');
+  const [ttsBusy, setTtsBusy] = useState(false);
+  const [ttsError, setTtsError] = useState('');
   const recorderRef = useRef<MediaRecorder | null>(null);
+
+  const generateVoiceFromScript = useCallback(
+    async (textOverride?: string, options?: TtsGenerationOptions) => {
+      if (recording || ttsBusy) return;
+      const targetText = (textOverride ?? script).trim();
+      setTimelineExpanded(true);
+      setTtsError('');
+      setRecError('');
+      if (!targetText) {
+        setTtsError('Type some words in the dialogue script box first.');
+        return;
+      }
+      if (textOverride !== undefined) {
+        setScript(targetText);
+      }
+      const chosenVoice = options?.voice ?? ttsVoice;
+      const chosenStyle = options?.style ?? moodToSpeechStyle(mood);
+      const chosenModel = options?.model ?? aiPrefs.geminiTtsModel;
+      const chosenMime = options?.mimeType ?? 'audio/wav';
+      const effectiveApiKey = (options?.apiKey || aiPrefs.geminiApiKey || '').trim() || undefined;
+      setTtsBusy(true);
+      setSaveMsg('Generating human voice...');
+      try {
+        const res = await fetch('/api/ai/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: targetText,
+            voice: chosenVoice,
+            style: chosenStyle,
+            model: chosenModel,
+            language: options?.language,
+            mode: options?.mode,
+            speakers: options?.speakers,
+            mimeType: chosenMime,
+            sampleRate: options?.sampleRate,
+            bitRate: options?.bitRate,
+            temperature: options?.temperature,
+            seed: options?.seed,
+            apiKey: effectiveApiKey,
+          }),
+        });
+        const payload = (await res.json().catch(() => null)) as
+          | { audioBase64?: string; mimeType?: string; voice?: string; model?: string; error?: string }
+          | null;
+        if (!res.ok || !payload?.audioBase64) {
+          throw new Error(payload?.error || `Voice generation failed (HTTP ${res.status}).`);
+        }
+
+        const audioBytes = decodeBase64ToUint8Array(payload.audioBase64);
+        if (audioBytes.byteLength < 44) {
+          throw new Error('Generated audio response was empty.');
+        }
+        const mimeType = payload.mimeType || chosenMime || 'audio/wav';
+        const fmtMeta = TTS_OUTPUT_FORMATS.find((f) => f.mimeType === mimeType);
+        const ext = fmtMeta?.ext ?? (mimeType.includes('mp3') || mimeType.includes('mpeg') ? 'mp3' : mimeType.includes('ogg') ? 'ogg' : 'wav');
+        const spokenForAlign =
+          extractSpokenScriptForAlignment(targetText, options?.mode === 'multi') || targetText;
+        const slug =
+          spokenForAlign
+            .replace(/[^a-zA-Z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '')
+            .slice(0, 28) || 'Human_Voice';
+        const audioFile = new File([audioBytes], `${slug}.${ext}`, { type: mimeType });
+
+        setTestJawWave(false);
+        setFaceTestPose((cur) => (cur.active ? DEFAULT_FACE_RIG_TEST_POSE : cur));
+        setCutRange(null);
+        setMarquee(null);
+        setMultiSel([]);
+        setSavedId('');
+        setSaveName(
+          options?.clipName ||
+            spokenForAlign
+              .split(/\s+/)
+              .slice(0, 4)
+              .join(' ')
+        );
+        setZoom((z) => (z < 145 ? 145 : z));
+        previewSourceRef.current = 'timeline';
+
+        const decoded = await loadAudio(audioFile, {
+          autoPlay: options?.autoPlay ?? true,
+        });
+        if (!decoded) {
+          throw new Error(`Could not decode generated voice audio (${mimeType}).`);
+        }
+
+        const spans = findVoicedSpans(decoded.env);
+        const alignedWords = autoTimeWords(spokenForAlign, spans, decoded.duration, decoded.env);
+        setWords(alignedWords);
+        setSelWordId(alignedWords[0]?.id ?? null);
+        setSelChipId(alignedWords[0]?.chips[0]?.id ?? null);
+        setSaveMsg(`Human voice ready (${payload.voice || chosenVoice}).`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not generate human voice.';
+        setTtsError(msg);
+        setSaveMsg('');
+      } finally {
+        setTtsBusy(false);
+      }
+    },
+    [aiPrefs.geminiTtsModel, loadAudio, mood, recording, script, ttsBusy, ttsVoice]
+  );
+
+  const loadTestAudio = useCallback(() => {
+    if (recording || ttsBusy) return;
+    setScript(TEST_DIALOGUE_SCRIPT);
+    setTimelineExpanded(true);
+    void generateVoiceFromScript(TEST_DIALOGUE_SCRIPT, {
+      clipName: 'Test Dialogue',
+      autoPlay: true,
+    });
+  }, [generateVoiceFromScript, recording, ttsBusy]);
 
   const toggleRecord = useCallback(async () => {
     if (recorderRef.current && recorderRef.current.state === 'recording') {
@@ -1022,8 +1340,15 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
       setFaceTestPose((cur) => (cur.active ? DEFAULT_FACE_RIG_TEST_POSE : cur));
     }
     if (!a) return;
-    if (playing) void a.play().catch(() => setPlaying(false));
-    else a.pause();
+    if (playing) {
+      if (a.ended || (Number.isFinite(a.duration) && a.duration > 0 && a.currentTime >= a.duration - 0.02)) {
+        a.currentTime = 0;
+        setTime(0);
+      }
+      void a.play().catch(() => setPlaying(false));
+    } else {
+      a.pause();
+    }
   }, [playing]);
 
   const seek = (t: number) => {
@@ -1350,6 +1675,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const setLibShape = (key: keyof MouthShape, v: number) => {
+    dirtyVoiceStateRef.current.lib = true;
     setTestJawWave(false);
     previewSourceRef.current = 'phoneme';
     setLibrary((lib) =>
@@ -1362,6 +1688,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const setDirectMorphKeys = (keysToSet: string[], v: number) => {
+    dirtyVoiceStateRef.current.lib = true;
     previewSourceRef.current = 'phoneme';
     const clean = Math.round(Math.max(0, Math.min(1.25, v)) * 100) / 100;
     setLibrary((lib) =>
@@ -1385,6 +1712,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const setDirectJawAmount = (v: number) => {
+    dirtyVoiceStateRef.current.lib = true;
     previewSourceRef.current = 'phoneme';
     const clean = Math.round(Math.max(0, Math.min(1.25, v)) * 100) / 100;
     setLibrary((lib) =>
@@ -1409,11 +1737,19 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
       | 'upperTeeth'
       | 'upperTeethDepth'
       | 'upperTeethThickness'
+      | 'upperTeethWidth'
+      | 'upperTeethSize'
       | 'lowerTeeth'
       | 'lowerTeethDepth'
-      | 'lowerTeethThickness',
+      | 'lowerTeethThickness'
+      | 'lowerTeethWidth'
+      | 'lowerTeethSize'
+      | 'tongueRootWidth'
+      | 'tongueTipWidth'
+      | 'tongueSize',
     v: number
   ) => {
+    dirtyVoiceStateRef.current.lib = true;
     previewSourceRef.current = 'phoneme';
     const clean = Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100;
     setLibrary((lib) =>
@@ -1432,6 +1768,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const setMouthSizeSlider = (v: number) => {
+    dirtyVoiceStateRef.current.lib = true;
     previewSourceRef.current = 'phoneme';
     const clean = Math.round(Math.max(-0.65, Math.min(0.55, v)) * 100) / 100;
     setLibrary((lib) =>
@@ -1451,6 +1788,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
 
   const startSculptFromAuto = () => {
     if (!rigReport) return;
+    dirtyVoiceStateRef.current.lib = true;
     previewSourceRef.current = 'phoneme';
     const seeded = seedDirectMorphsFromAutoShape(selShape, rigReport.matchedMouthChannels, mouthIntensity);
     setLibrary((lib) =>
@@ -1473,6 +1811,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const zeroDirectSculpt = () => {
+    dirtyVoiceStateRef.current.lib = true;
     previewSourceRef.current = 'phoneme';
     setLibrary((lib) =>
       lib.map((p) =>
@@ -1491,9 +1830,16 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                 upperTeeth: 0,
                 upperTeethDepth: 0,
                 upperTeethThickness: 0,
+                upperTeethWidth: 0,
+                upperTeethSize: 0,
                 lowerTeeth: 0,
                 lowerTeethDepth: 0,
                 lowerTeethThickness: 0,
+                lowerTeethWidth: 0,
+                lowerTeethSize: 0,
+                tongueRootWidth: 0,
+                tongueTipWidth: 0,
+                tongueSize: 0,
                 pinOffsets: undefined,
               },
             }
@@ -1503,6 +1849,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const switchVisemeBackToAuto = () => {
+    dirtyVoiceStateRef.current.lib = true;
     previewSourceRef.current = 'phoneme';
     setLibrary((lib) =>
       lib.map((p) =>
@@ -1522,6 +1869,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const resetPhoneme = () => {
+    dirtyVoiceStateRef.current.lib = true;
     previewSourceRef.current = 'phoneme';
     const factory = PHONEME_LIBRARY.find((p) => p.id === activePhonemeId);
     setLibrary((lib) =>
@@ -1532,6 +1880,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   const commitSaveAsCustom = () => {
     const name = customNameDraft.trim();
     if (!name) return;
+    dirtyVoiceStateRef.current.lib = true;
     const id = makeId('cp');
     setLibrary((lib) => [
       ...lib,
@@ -1557,16 +1906,60 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
 
   const deleteCustom = () => {
     if (!activePhoneme?.custom) return;
+    dirtyVoiceStateRef.current.lib = true;
     setLibrary((lib) => lib.filter((p) => p.id !== activePhonemeId));
     setActivePhonemeId('rest');
   };
 
+  const copyActiveVisemePose = () => {
+    const label = activePhoneme?.label ?? activePhonemeId;
+    setCopiedVisemePose({ label, shape: withDefaults(selShape) });
+    setLibMsg(`Copied "${label}" mouth pose — pick another viseme & click Paste.`);
+    window.setTimeout(() => setLibMsg(''), 3000);
+  };
+
+  const pasteToActiveVisemePose = () => {
+    if (!copiedVisemePose) return;
+    dirtyVoiceStateRef.current.lib = true;
+    previewSourceRef.current = 'phoneme';
+    setTestJawWave(false);
+    const cloned = withDefaults(copiedVisemePose.shape);
+    setLibrary((lib) =>
+      lib.map((p) => (p.id === activePhonemeId ? { ...p, shape: cloned } : p))
+    );
+    const targetLabel = activePhoneme?.label ?? activePhonemeId;
+    setLibMsg(`Pasted "${copiedVisemePose.label}" into "${targetLabel}".`);
+    window.setTimeout(() => setLibMsg(''), 2800);
+  };
+
+  const copyExpressionMouthToViseme = () => {
+    const label = activeMoodPreset?.label ?? 'Expression';
+    const cleanMouthPins: FacePinOffsets = {};
+    if (nfLive.pinOffsets) {
+      for (const [k, v] of Object.entries(nfLive.pinOffsets) as [FaceExpressionLandmarkId, [number, number, number]][]) {
+        if (!v || !isLandmarkInSculptGroup(k, 'mouthAndCheek')) continue;
+        cleanMouthPins[k] = [v[0], v[1], v[2]];
+      }
+    }
+    const shape = faceParamsToMouthShape(nfLive, cleanMouthPins);
+    setCopiedVisemePose({ label: `${label} mouth`, shape });
+    setMoodMsg(`Copied "${label}" mouth — switch to Visemes & click Paste on any shape.`);
+    window.setTimeout(() => setMoodMsg(''), 3200);
+  };
+
   const saveDefault = () => {
+    dirtyVoiceStateRef.current.lib = false;
+    dirtyVoiceStateRef.current.intensity = false;
     saveLibraryAsDefault(library, actor?.id, actor?.label);
     saveCharacterMouthIntensity(mouthIntensity, actor?.id, actor?.label);
+    persistVoiceDefaultsBundle({
+      library,
+      mouthIntensity,
+      moodPresets,
+    });
     setLibMsg(
       actor?.label
-        ? `Saved default visemes for ${actor.label} (re-attaches automatically on re-import!)`
+        ? `Saved default visemes for ${actor.label} (saved to character & project!)`
         : 'Saved as your default shapes'
     );
     window.setTimeout(() => setLibMsg(''), 3200);
@@ -1594,6 +1987,9 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
         moodPresets?: MoodPreset[];
       } | Phoneme[];
       const importedLib = Array.isArray(parsed) ? parsed : parsed.library;
+      let nextLibToPersist: Phoneme[] | undefined;
+      let nextIntensityToPersist: number | undefined;
+      let nextMoodsToPersist: MoodPreset[] | undefined;
       if (Array.isArray(importedLib) && importedLib.length > 0) {
         const merged: Phoneme[] = PHONEME_LIBRARY.map((p) => {
           const hit = importedLib.find((s) => s.id === p.id);
@@ -1625,11 +2021,16 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
               custom: true,
             })
           );
+        dirtyVoiceStateRef.current.lib = false;
         setLibrary(merged);
         saveLibraryAsDefault(merged, actor?.id, actor?.label);
+        nextLibToPersist = merged;
       }
       if (!Array.isArray(parsed) && typeof parsed.mouthIntensity === 'number') {
+        dirtyVoiceStateRef.current.intensity = false;
         setMouthIntensity(parsed.mouthIntensity);
+        saveCharacterMouthIntensity(parsed.mouthIntensity, actor?.id, actor?.label);
+        nextIntensityToPersist = parsed.mouthIntensity;
       }
       if (!Array.isArray(parsed) && Array.isArray(parsed.moodPresets) && parsed.moodPresets.length > 0) {
         const nextMoods: MoodPreset[] = MOOD_PRESETS.map((p) => {
@@ -1649,8 +2050,17 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
               custom: true,
             })
           );
+        dirtyVoiceStateRef.current.moods = false;
         setMoodPresets(nextMoods);
         saveMoodPresetsForCharacter(nextMoods, actor?.id, actor?.label);
+        nextMoodsToPersist = nextMoods;
+      }
+      if (nextLibToPersist || nextIntensityToPersist !== undefined || nextMoodsToPersist) {
+        persistVoiceDefaultsBundle({
+          library: nextLibToPersist,
+          mouthIntensity: nextIntensityToPersist,
+          moodPresets: nextMoodsToPersist,
+        });
       }
       setLibMsg(`Loaded poses from ${file.name}`);
       window.setTimeout(() => setLibMsg(''), 3000);
@@ -1695,6 +2105,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   };
 
   const saveCurrentMoodAsDefault = () => {
+    dirtyVoiceStateRef.current.moods = false;
     const cleanFace = normalizeFaceParams(face);
     const cleanHead: Partial<HeadParams> = { ...head };
     const nextPresets = moodPresets.map((p) =>
@@ -1702,6 +2113,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     );
     setMoodPresets(nextPresets);
     saveMoodPresetsForCharacter(nextPresets, actor?.id, actor?.label);
+    persistVoiceDefaultsBundle({ moodPresets: nextPresets });
     const targetLabel = activeMoodPreset?.label ?? 'Expression';
     setMoodMsg(
       actor?.label
@@ -1718,6 +2130,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     setFace(resetFace);
     setHead(resetHead);
     if (factory) {
+      dirtyVoiceStateRef.current.moods = false;
       const nextPresets = moodPresets.map((p) =>
         p.id === mood
           ? { ...p, face: resetFace, head: { ...factory.head } }
@@ -1725,6 +2138,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
       );
       setMoodPresets(nextPresets);
       saveMoodPresetsForCharacter(nextPresets, actor?.id, actor?.label);
+      persistVoiceDefaultsBundle({ moodPresets: nextPresets });
       setMoodMsg(`Reset "${factory.label}" to factory pose.`);
       window.setTimeout(() => setMoodMsg(''), 2500);
     }
@@ -1733,6 +2147,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   const commitSaveAsNewMood = () => {
     const name = moodNameDraft.trim();
     if (!name) return;
+    dirtyVoiceStateRef.current.moods = false;
     const id = makeId('mood');
     const created: MoodPreset = {
       id,
@@ -1744,6 +2159,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     const nextPresets = [...moodPresets, created];
     setMoodPresets(nextPresets);
     saveMoodPresetsForCharacter(nextPresets, actor?.id, actor?.label);
+    persistVoiceDefaultsBundle({ moodPresets: nextPresets });
     setMood(id);
     setMoodNameOpen(false);
     setMoodNameDraft('');
@@ -1753,9 +2169,11 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
 
   const deleteCustomMood = () => {
     if (!activeMoodPreset?.custom) return;
+    dirtyVoiceStateRef.current.moods = false;
     const nextPresets = moodPresets.filter((p) => p.id !== mood);
     setMoodPresets(nextPresets);
     saveMoodPresetsForCharacter(nextPresets, actor?.id, actor?.label);
+    persistVoiceDefaultsBundle({ moodPresets: nextPresets });
     const fallbackId = nextPresets[0]?.id ?? 'neutral';
     applyMood(fallbackId);
     setMoodMsg(`Removed "${activeMoodPreset.label}".`);
@@ -1852,12 +2270,14 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     previewSourceRef.current = 'phoneme';
     const clean = cloneFacePinOffsets(next);
     if (activePinSculptLayer === 'viseme') {
+      dirtyVoiceStateRef.current.lib = true;
       setLibrary((lib) =>
         lib.map((p) =>
           p.id === activePhonemeId ? { ...p, shape: { ...p.shape, pinOffsets: clean } } : p
         )
       );
     } else if (activePinSculptLayer === 'face') {
+      dirtyVoiceStateRef.current.moods = true;
       setFace((cur) => ({
         ...normalizeFaceParams(cur),
         ...(activePinSculptGroup === 'mouthAndCheek' ? { attachMouth: true } : {}),
@@ -1878,12 +2298,14 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
     }
     const clean = cloneFacePinOffsets(kept);
     if (layer === 'viseme') {
+      dirtyVoiceStateRef.current.lib = true;
       setLibrary((lib) =>
         lib.map((p) =>
           p.id === activePhonemeId ? { ...p, shape: { ...p.shape, pinOffsets: clean } } : p
         )
       );
     } else {
+      dirtyVoiceStateRef.current.moods = true;
       setFace((cur) => ({
         ...normalizeFaceParams(cur),
         pinOffsets: clean,
@@ -1997,7 +2419,11 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
             <select
               aria-label="Character"
               value={actor?.id ?? ''}
-              onChange={(e) => setActorId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setActorId(nextId);
+                onSelectActor?.(nextId);
+              }}
               className="rounded-xl bg-[#0e1d18] border border-[#2d584b] px-2.5 py-1.5 text-xs font-black text-[#f3ead3] focus:outline-none focus:border-[#f2b84b]"
             >
               {actors.map((a) => (
@@ -2104,6 +2530,30 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
               onChange={(e) => e.target.files?.[0] && void loadAudio(e.target.files[0])}
             />
           </label>
+          <button
+            type="button"
+            className={`${btn} ${aiPanelState.isOpen ? '!bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]' : ''}`}
+            aria-pressed={aiPanelState.isOpen}
+            onClick={() => toggleContextualAiPanel()}
+            title="Open Voice & Speech AI in the left panel above the timeline"
+          >
+            <Sparkles className="size-3.5" aria-hidden="true" />
+            AI Voice
+          </button>
+          <button
+            type="button"
+            className={btn}
+            disabled={recording || ttsBusy}
+            onClick={loadTestAudio}
+            title="Generate human test dialogue speech, open the timeline with words & phonemes assigned, and play it"
+          >
+            {ttsBusy ? (
+              <Loader2 className="size-3.5 animate-spin text-[#f2b84b]" aria-hidden="true" />
+            ) : (
+              <Volume2 className="size-3.5 text-[#f2b84b]" aria-hidden="true" />
+            )}
+            {ttsBusy ? 'Generating...' : 'Test Audio'}
+          </button>
           {audioUrl && (
             <button
               type="button"
@@ -2210,18 +2660,63 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
           <audio
             ref={audioRef}
             src={audioUrl}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+            onLoadedMetadata={(e) => {
+              const el = e.currentTarget;
+              setDuration(el.duration);
+              if (pendingAutoPlayRef.current) {
+                pendingAutoPlayRef.current = false;
+                el.currentTime = 0;
+                setTime(0);
+                previewSourceRef.current = 'timeline';
+                setPlaying(true);
+                void el.play().catch(() => setPlaying(false));
+              }
+            }}
+            onCanPlay={(e) => {
+              const el = e.currentTarget;
+              if (pendingAutoPlayRef.current) {
+                pendingAutoPlayRef.current = false;
+                el.currentTime = 0;
+                setTime(0);
+                previewSourceRef.current = 'timeline';
+                setPlaying(true);
+                void el.play().catch(() => setPlaying(false));
+              }
+            }}
             onEnded={() => setPlaying(false)}
           />
         )}
       </div>
 
-      {/* Main 3-Column Stage: Left Poses (Speech Shapes | Expressions) | Center 3D Viewport | Right Contextual Inspector */}
+      {/* Main 3-Column Stage: Left AI or Poses (Speech Shapes | Expressions) | Center 3D Viewport | Right Contextual Inspector */}
       <div className="flex min-h-0 flex-1 gap-2">
-        <aside className={`${panel} w-72`} aria-label="Poses and expressions library">
-          {/* Segmented Left Tabs: Speech Shapes vs Expressions */}
-          <div className="p-2.5 border-b border-[#2d584b] shrink-0 space-y-2">
-            <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b]">
+        {aiPanelState.isOpen ? (
+          <aside
+            className="flex flex-col w-80 shrink-0 rounded-2xl border border-[#2d584b] bg-[#141720] overflow-hidden shadow-2xl"
+            aria-label="Voice & Speech AI"
+          >
+            <VoiceSpeechAiPanel
+              script={script}
+              onChangeScript={setScript}
+              voice={ttsVoice}
+              onChangeVoice={setTtsVoice}
+              mood={mood}
+              moodLabel={moodPresets.find((m) => m.id === mood)?.label}
+              actorName={actor?.label}
+              wordCount={words.length}
+              duration={duration}
+              ttsBusy={ttsBusy}
+              ttsError={ttsError}
+              onClearError={() => setTtsError('')}
+              onGenerate={generateVoiceFromScript}
+              onClose={() => setContextualAiPanelOpen(false)}
+            />
+          </aside>
+        ) : (
+          <aside className={`${panel} w-72`} aria-label="Poses and expressions library">
+            {/* Segmented Left Tabs: Speech Shapes vs Expressions */}
+            <div className="p-2.5 border-b border-[#2d584b] shrink-0 space-y-2">
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0e1d18] p-1 border border-[#2d584b]">
               <button
                 type="button"
                 onClick={() => {
@@ -2281,7 +2776,14 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                           (Math.abs(p.shape.openAh - factory.shape.openAh) > 0.01 ||
                             Math.abs(p.shape.close - factory.shape.close) > 0.01 ||
                             Math.abs((p.shape.upperTeeth ?? 0) - (factory.shape.upperTeeth ?? 0)) > 0.01 ||
-                            Math.abs((p.shape.upperTeethDepth ?? 0) - (factory.shape.upperTeethDepth ?? 0)) > 0.01)
+                            Math.abs((p.shape.upperTeethDepth ?? 0) - (factory.shape.upperTeethDepth ?? 0)) > 0.01 ||
+                            Math.abs((p.shape.upperTeethWidth ?? 0) - (factory.shape.upperTeethWidth ?? 0)) > 0.01 ||
+                            Math.abs((p.shape.upperTeethSize ?? 0) - (factory.shape.upperTeethSize ?? 0)) > 0.01 ||
+                            Math.abs((p.shape.lowerTeethWidth ?? 0) - (factory.shape.lowerTeethWidth ?? 0)) > 0.01 ||
+                            Math.abs((p.shape.lowerTeethSize ?? 0) - (factory.shape.lowerTeethSize ?? 0)) > 0.01 ||
+                            Math.abs((p.shape.tongueRootWidth ?? 0) - (factory.shape.tongueRootWidth ?? 0)) > 0.01 ||
+                            Math.abs((p.shape.tongueTipWidth ?? 0) - (factory.shape.tongueTipWidth ?? 0)) > 0.01 ||
+                            Math.abs((p.shape.tongueSize ?? 0) - (factory.shape.tongueSize ?? 0)) > 0.01)
                       );
                     return (
                       <button
@@ -2397,7 +2899,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
               </div>
             )}
           </div>
-        </aside>
+          </aside>
+        )}
 
         <div className="relative min-w-0 flex-1 overflow-hidden rounded-2xl bg-[#0e1d18] border border-[#2d584b]">
           <RigPreviewStage
@@ -3056,6 +3559,34 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                   <button type="button" className={btn} onClick={resetPhoneme} title="Reset this viseme shape">
                     Reset
                   </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={copyActiveVisemePose}
+                    title={`Copy "${activePhoneme?.label ?? 'current'}" mouth pose to paste onto another viseme`}
+                  >
+                    <Copy className="size-3.5 text-[#f2b84b]" aria-hidden="true" />
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    className={`${btn} ${
+                      copiedVisemePose ? '!border-[#4fb59a] !text-[#9be4cb]' : ''
+                    }`}
+                    disabled={!copiedVisemePose}
+                    onClick={pasteToActiveVisemePose}
+                    title={
+                      copiedVisemePose
+                        ? `Paste "${copiedVisemePose.label}" into "${activePhoneme?.label ?? activePhonemeId}"`
+                        : 'Copy a viseme or expression mouth pose first'
+                    }
+                  >
+                    <ClipboardPaste className="size-3.5 text-[#4fb59a]" aria-hidden="true" />
+                    Paste
+                  </button>
                   <button
                     type="button"
                     className={btn}
@@ -3065,7 +3596,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                     }}
                     title="Duplicate into a new custom viseme shape"
                   >
-                    + Copy
+                    + New
                   </button>
                   {activePhoneme?.custom && (
                     <button type="button" className={btn} onClick={deleteCustom}>
@@ -3232,9 +3763,13 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                             onClick={() => {
                               setTeethBoneSlider('upperTeeth', 0);
                               setTeethBoneSlider('upperTeethThickness', 0);
+                              setTeethBoneSlider('upperTeethWidth', 0);
+                              setTeethBoneSlider('upperTeethSize', 0);
                               setTeethBoneSlider('upperTeethDepth', 0);
                               setTeethBoneSlider('lowerTeeth', 0);
                               setTeethBoneSlider('lowerTeethThickness', 0);
+                              setTeethBoneSlider('lowerTeethWidth', 0);
+                              setTeethBoneSlider('lowerTeethSize', 0);
                               setTeethBoneSlider('lowerTeethDepth', 0);
                             }}
                             className="text-[10px] font-bold text-[#f3ead3]/70 hover:text-[#f2b84b]"
@@ -3252,6 +3787,24 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                           onChange={(v) => setTeethBoneSlider('upperTeeth', v)}
                         />
                         <Slider
+                          label="Upper teeth width"
+                          min={-1}
+                          max={1}
+                          lo="Narrow"
+                          hi="Wide"
+                          value={selShape.upperTeethWidth ?? 0}
+                          onChange={(v) => setTeethBoneSlider('upperTeethWidth', v)}
+                        />
+                        <Slider
+                          label="Upper teeth overall size"
+                          min={-1}
+                          max={1}
+                          lo="Small"
+                          hi="Large"
+                          value={selShape.upperTeethSize ?? 0}
+                          onChange={(v) => setTeethBoneSlider('upperTeethSize', v)}
+                        />
+                        <Slider
                           label="Bottom Teeth Down / Up"
                           min={-1}
                           max={1}
@@ -3259,6 +3812,24 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                           hi="Up"
                           value={selShape.lowerTeeth ?? 0}
                           onChange={(v) => setTeethBoneSlider('lowerTeeth', v)}
+                        />
+                        <Slider
+                          label="Lower teeth width"
+                          min={-1}
+                          max={1}
+                          lo="Narrow"
+                          hi="Wide"
+                          value={selShape.lowerTeethWidth ?? 0}
+                          onChange={(v) => setTeethBoneSlider('lowerTeethWidth', v)}
+                        />
+                        <Slider
+                          label="Lower teeth overall size"
+                          min={-1}
+                          max={1}
+                          lo="Small"
+                          hi="Large"
+                          value={selShape.lowerTeethSize ?? 0}
+                          onChange={(v) => setTeethBoneSlider('lowerTeethSize', v)}
                         />
                       </div>
                     )}
@@ -3412,8 +3983,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                           value={mouthIntensity}
                           onChange={(e) => {
                             const next = Number(e.target.value);
+                            dirtyVoiceStateRef.current.intensity = false;
                             setMouthIntensity(next);
                             saveCharacterMouthIntensity(next, actor?.id, actor?.label);
+                            persistVoiceDefaultsBundle({ mouthIntensity: next });
                           }}
                           className="w-full accent-[#f2b84b]"
                         />
@@ -3677,6 +4250,15 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                     title="Restore factory default for this expression"
                   >
                     Reset
+                  </button>
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={copyExpressionMouthToViseme}
+                    title="Copy this expression's mouth shape so you can Paste it onto any Viseme"
+                  >
+                    <Copy className="size-3.5 text-[#4fb59a]" aria-hidden="true" />
+                    Copy Mouth
                   </button>
                   <button
                     type="button"
@@ -4028,10 +4610,26 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                   : 'Record or load audio above to animate speech and expression keys.'}
               </span>
             </div>
-            <button type="button" onClick={() => setTimelineExpanded(true)} className={btn}>
-              <ChevronUp className="size-3.5" aria-hidden="true" />
-              Expand Timeline
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={recording || ttsBusy}
+                onClick={loadTestAudio}
+                className={btn}
+                title="Generate human test dialogue speech, open the timeline with words & phonemes assigned, and play it"
+              >
+                {ttsBusy ? (
+                  <Loader2 className="size-3.5 animate-spin text-[#f2b84b]" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="size-3.5 text-[#f2b84b]" aria-hidden="true" />
+                )}
+                {ttsBusy ? 'Generating...' : 'Test Audio'}
+              </button>
+              <button type="button" onClick={() => setTimelineExpanded(true)} className={btn}>
+                <ChevronUp className="size-3.5" aria-hidden="true" />
+                Expand Timeline
+              </button>
+            </div>
           </div>
         </section>
       ) : (
@@ -4174,12 +4772,35 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
             {playing ? <Pause className="size-3.5" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
             {playing ? 'Pause' : 'Play'}
           </button>
+          <button
+            type="button"
+            className={btn}
+            disabled={recording || ttsBusy}
+            onClick={loadTestAudio}
+            title="Generate human test dialogue speech with words & phonemes assigned and play it"
+          >
+            {ttsBusy ? (
+              <Loader2 className="size-3.5 animate-spin text-[#f2b84b]" aria-hidden="true" />
+            ) : (
+              <Volume2 className="size-3.5 text-[#f2b84b]" aria-hidden="true" />
+            )}
+            {ttsBusy ? 'Generating...' : 'Test Audio'}
+          </button>
           <span className="tabular-nums text-xs font-bold text-[#f2b84b]">
             {fmt(time)} / {fmt(duration)}
           </span>
-          {recError && (
-            <span role="alert" className="text-xs font-bold text-[#f2b84b]">
-              {recError}
+          {(recError || ttsError) && (
+            <span role="alert" className="inline-flex items-center gap-1.5 text-xs font-bold text-[#ffb4a2]">
+              <span>{recError || ttsError}</span>
+              {ttsError && (
+                <button
+                  type="button"
+                  onClick={() => setContextualAiPanelOpen(true)}
+                  className="underline text-[#f2b84b] hover:text-white whitespace-nowrap"
+                >
+                  Open Voice AI
+                </button>
+              )}
             </span>
           )}
           <span className="mx-1 h-5 w-px bg-[#f3ead3]/20" aria-hidden="true" />
@@ -4237,11 +4858,42 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
           <Mic className="size-4 text-[#f2b84b]" aria-hidden="true" />
           <input
             value={script}
-            onChange={(e) => setScript(e.target.value)}
-            placeholder="Type or paste dialogue script to auto-align lip-sync words"
+            onChange={(e) => {
+              setScript(e.target.value);
+              if (ttsError) setTtsError('');
+            }}
+            placeholder="Type any words here and click Generate Voice for human speech + lip-sync"
             aria-label="Dialogue script"
             className="min-w-60 flex-1 rounded-xl bg-[#0e1d18] border border-[#2d584b] px-3 py-1.5 text-xs font-semibold text-[#f3ead3] placeholder:text-[#f3ead3]/45"
           />
+          <select
+            aria-label="Voice speaker"
+            value={ttsVoice}
+            disabled={ttsBusy}
+            onChange={(e) => setTtsVoice(e.target.value as TtsVoiceName)}
+            title="Choose which human voice speaks your typed dialogue"
+            className="rounded-xl bg-[#0e1d18] border border-[#2d584b] px-2.5 py-1.5 text-xs font-bold text-[#f3ead3] focus:outline-none focus:border-[#f2b84b]"
+          >
+            {TTS_VOICE_OPTIONS.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={`${btn} !bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]`}
+            disabled={!script.trim() || recording || ttsBusy}
+            onClick={() => void generateVoiceFromScript()}
+            title="Synthesize real human speech from your typed script, assign phoneme visemes, and play it"
+          >
+            {ttsBusy ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="size-3.5" aria-hidden="true" />
+            )}
+            {ttsBusy ? 'Generating...' : 'Generate Voice'}
+          </button>
           <button type="button" className={btn} disabled={!script.trim() && !env} onClick={autoTime}>
             <Wand2 className="size-3.5" aria-hidden="true" />
             Break into words

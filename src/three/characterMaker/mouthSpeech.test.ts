@@ -23,7 +23,8 @@ import {
   inspectModelSkeleton,
 } from '../animation/proceduralRigAnimator';
 import { computeCharacterMakerRigSettings } from './rigSettings';
-import { PHONEME_LIBRARY, guessPhonemes } from '../animation/voiceDirector';
+import { PHONEME_LIBRARY, extractSpokenScriptForAlignment, guessPhonemes } from '../animation/voiceDirector';
+import { sanitizeAiPreferences } from '../../ai/aiPreferences';
 
 test('inferVoiceArchetype maps character roles, presets, and names to expected archetypes', () => {
   assert.equal(
@@ -275,8 +276,8 @@ test('3D sculpted mouth generates all localized relative morph targets and synch
     `Lower teeth should drop with lower jaw during 'ah' (${targets.lowerTeeth!.position.y} < ${restLowerY})`,
   );
   assert.ok(
-    targets.tongue!.position.y < restTongueY - 0.001,
-    `Tongue should drop with lower jaw during 'ah' (${targets.tongue!.position.y} < ${restTongueY})`,
+    Math.abs(targets.tongue!.position.y - restTongueY) < 1e-6,
+    `Tongue should remain still during 'ah' (${targets.tongue!.position.y} === ${restTongueY})`,
   );
 
   // Return to silent rest state
@@ -653,3 +654,99 @@ test('Lower teeth build by default on all preset characters and R viseme is sepa
   );
   assert.deepEqual(guessPhonemes('run'), ['r', 'u', 'cdg']);
 });
+
+test('mouthAnimator scales upper/lower teeth width & overall size and deforms tongue root/tip width & overall size', () => {
+  const doc = createCharacterPresetDoc('standardHumanoid');
+  doc.mouthRecessEnabled = true;
+  if (doc.mouthRecess) doc.mouthRecess.enabled = true;
+  const built = buildCharacterRigAndMesh(doc);
+  const targets = collectMouthAnimTargets(built.root);
+  assert.ok(targets.upperTeeth && targets.lowerTeeth && targets.tongue);
+
+  const step = (patch: Partial<ReturnType<typeof createNeutralSpeechVisemeFrame>>) => {
+    const frame = { ...createNeutralSpeechVisemeFrame(), isSpeaking: true, ...patch };
+    for (let i = 0; i < 20; i++) applySpeechVisemeToMouth(targets, frame, 1 / 30);
+  };
+
+  step({});
+  const baseUpper = targets.upperTeeth!.scale.clone();
+  const baseLower = targets.lowerTeeth!.scale.clone();
+  const baseTongueScale = targets.tongue!.scale.clone();
+
+  const tongueMesh = targets.tongue as THREE.Mesh;
+  const tPos = tongueMesh.geometry.attributes.position as THREE.BufferAttribute;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < tPos.count; i++) {
+    const z = tPos.getZ(i);
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  const spanZ = Math.max(1e-6, maxZ - minZ);
+  const sampleRootTipX = () => {
+    let rootX = 0;
+    let tipX = 0;
+    for (let i = 0; i < tPos.count; i++) {
+      const u = (tPos.getZ(i) - minZ) / spanZ;
+      const ax = Math.abs(tPos.getX(i));
+      if (u <= 0.16 && ax > rootX) rootX = ax;
+      if (u >= 0.80 && ax > tipX) tipX = ax;
+    }
+    return { rootX, tipX };
+  };
+  const baseRootTip = sampleRootTipX();
+
+  step({ upperTeethWidth: 0.75 });
+  assert.ok(targets.upperTeeth!.scale.x > baseUpper.x * 1.35);
+  assert.ok(Math.abs(targets.upperTeeth!.scale.y - baseUpper.y) < 1e-3);
+
+  step({ upperTeethSize: 0.75 });
+  assert.ok(
+    targets.upperTeeth!.scale.x > baseUpper.x * 1.35 &&
+      targets.upperTeeth!.scale.y > baseUpper.y * 1.35 &&
+      targets.upperTeeth!.scale.z > baseUpper.z * 1.35,
+  );
+
+  step({ lowerTeethWidth: 0.75, lowerTeethSize: -0.5 });
+  assert.ok(targets.lowerTeeth!.scale.x > baseLower.x * 0.95);
+  assert.ok(targets.lowerTeeth!.scale.y < baseLower.y * 0.75);
+  assert.ok(targets.lowerTeeth!.scale.z < baseLower.z * 0.75);
+
+  step({ tongueRootWidth: 0.9, tongueTipWidth: 0, tongueSize: 0.65 });
+  const afterRoot = sampleRootTipX();
+  assert.ok(afterRoot.rootX > baseRootTip.rootX * 1.4, 'Native tongue root should widen');
+  assert.ok(Math.abs(afterRoot.tipX - baseRootTip.tipX) < baseRootTip.tipX * 0.08, 'Tip should stay narrow');
+  assert.ok(
+    targets.tongue!.scale.x > baseTongueScale.x * 1.3 &&
+      targets.tongue!.scale.y > baseTongueScale.y * 1.3 &&
+      targets.tongue!.scale.z > baseTongueScale.z * 1.3,
+  );
+
+  step({ tongueRootWidth: 0, tongueTipWidth: 0.9, tongueSize: 0 });
+  const afterTip = sampleRootTipX();
+  assert.ok(afterTip.tipX > baseRootTip.tipX * 1.45, 'Native tongue tip should widen');
+  assert.ok(Math.abs(afterTip.rootX - baseRootTip.rootX) < baseRootTip.rootX * 0.08, 'Root should return to neutral');
+});
+
+test('extractSpokenScriptForAlignment strips multi-speaker labels and vocal tags cleanly', () => {
+  const raw = 'Alex: Hey there! <gasp>\nSam: |yeah| Hold on <chuckle> — we are ready!';
+  assert.equal(
+    extractSpokenScriptForAlignment(raw, true),
+    'Hey there! yeah Hold on — we are ready!',
+  );
+  assert.equal(
+    extractSpokenScriptForAlignment('Note: check <laugh> mic |mhm| now.', false),
+    'Note: check mic mhm now.',
+  );
+
+  const litePrefs = sanitizeAiPreferences({ geminiTtsModel: 'gemini-3.8-flash-lite-tts' });
+  const proPrefs = sanitizeAiPreferences({ geminiTtsModel: 'gemini-3.8-flash-tts' });
+  const fallbackPrefs = sanitizeAiPreferences({ geminiTtsModel: 'invalid-model' });
+  const keyPrefs = sanitizeAiPreferences({ geminiApiKey: '  AIzaSyTestKey123  ' });
+  assert.equal(litePrefs.geminiTtsModel, 'gemini-3.8-flash-lite-tts');
+  assert.equal(proPrefs.geminiTtsModel, 'gemini-3.8-flash-tts');
+  assert.equal(fallbackPrefs.geminiTtsModel, 'gemini-3.8-flash-lite-tts');
+  assert.equal(keyPrefs.geminiApiKey, 'AIzaSyTestKey123');
+});
+
+

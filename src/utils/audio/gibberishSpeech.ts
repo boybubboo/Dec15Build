@@ -42,7 +42,14 @@ export interface SpeechVisemeFrame {
   lowerTeethPitch?: number;
   upperTeethThickness?: number;
   lowerTeethThickness?: number;
+  upperTeethWidth?: number;
+  lowerTeethWidth?: number;
+  upperTeethSize?: number;
+  lowerTeethSize?: number;
   tongueWidth?: number;
+  tongueRootWidth?: number;
+  tongueTipWidth?: number;
+  tongueSize?: number;
   tongueOut?: number;
   tongueLift?: number;
   tongueTip?: number;
@@ -87,6 +94,14 @@ export function createNeutralSpeechVisemeFrame(): SpeechVisemeFrame {
     cheekPuff: 0,
     upperTeethPitch: 0,
     lowerTeethPitch: 0,
+    upperTeethWidth: 0,
+    lowerTeethWidth: 0,
+    upperTeethSize: 0,
+    lowerTeethSize: 0,
+    tongueWidth: 0,
+    tongueRootWidth: 0,
+    tongueTipWidth: 0,
+    tongueSize: 0,
     energy: 0,
     headBob: 0,
     headTilt: 0,
@@ -1088,6 +1103,14 @@ class SpeechVisemeBusImpl {
       out.cheekPuff = 0;
       out.upperTeethPitch = 0;
       out.lowerTeethPitch = 0;
+      out.upperTeethWidth = 0;
+      out.lowerTeethWidth = 0;
+      out.upperTeethSize = 0;
+      out.lowerTeethSize = 0;
+      out.tongueWidth = 0;
+      out.tongueRootWidth = 0;
+      out.tongueTipWidth = 0;
+      out.tongueSize = 0;
       out.pinOffsets = undefined;
       out.energy = 0;
       out.headBob = 0;
@@ -1134,6 +1157,14 @@ class SpeechVisemeBusImpl {
       out.cheekPuff = 0;
       out.upperTeethPitch = 0;
       out.lowerTeethPitch = 0;
+      out.upperTeethWidth = 0;
+      out.lowerTeethWidth = 0;
+      out.upperTeethSize = 0;
+      out.lowerTeethSize = 0;
+      out.tongueWidth = 0;
+      out.tongueRootWidth = 0;
+      out.tongueTipWidth = 0;
+      out.tongueSize = 0;
       applyMoodCorners(track.mood, expr, out);
       out.energy = energy;
       out.headBob = energy * Math.sin(t * 6.5) * 0.7 * expr;
@@ -1174,6 +1205,14 @@ class SpeechVisemeBusImpl {
       out.cheekPuff = 0;
       out.upperTeethPitch = 0;
       out.lowerTeethPitch = 0;
+      out.upperTeethWidth = 0;
+      out.lowerTeethWidth = 0;
+      out.upperTeethSize = 0;
+      out.lowerTeethSize = 0;
+      out.tongueWidth = 0;
+      out.tongueRootWidth = 0;
+      out.tongueTipWidth = 0;
+      out.tongueSize = 0;
       out.energy = 0;
       out.headBob = 0;
       out.headTilt = 0;
@@ -1217,6 +1256,14 @@ class SpeechVisemeBusImpl {
       out.cheekPuff = 0;
       out.upperTeethPitch = 0;
       out.lowerTeethPitch = 0;
+      out.upperTeethWidth = 0;
+      out.lowerTeethWidth = 0;
+      out.upperTeethSize = 0;
+      out.lowerTeethSize = 0;
+      out.tongueWidth = 0;
+      out.tongueRootWidth = 0;
+      out.tongueTipWidth = 0;
+      out.tongueSize = 0;
       out.energy = 0.08;
       out.headBob = 0;
       out.headTilt = Math.sin(elapsed * 2.6) * 0.18 * expr;
@@ -1249,6 +1296,14 @@ class SpeechVisemeBusImpl {
     out.cheekPuff = 0;
     out.upperTeethPitch = 0;
     out.lowerTeethPitch = 0;
+    out.upperTeethWidth = 0;
+    out.lowerTeethWidth = 0;
+    out.upperTeethSize = 0;
+    out.lowerTeethSize = 0;
+    out.tongueWidth = 0;
+    out.tongueRootWidth = 0;
+    out.tongueTipWidth = 0;
+    out.tongueSize = 0;
 
     if (active.vowel === 'ah') {
       out.openAh = openStrength;

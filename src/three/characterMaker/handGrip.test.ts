@@ -15,14 +15,17 @@ import {
   inspectModelSkeleton,
   sampleMotionHandPosesAtTime,
 } from '../animation/proceduralRigAnimator';
-import type { CustomModelInstance } from '../rendering/gltfAssetManager';
+import { resolveRigSettings, type CachedGLTF, type CustomModelInstance } from '../rendering/gltfAssetManager';
 import {
   applySculptedHandGripPose,
+  cloneHandGesturePresets,
   collectSculptedHandTargets,
   computeForearmWristPull,
   detectHandGesturePreset,
   FOREARM_WRIST_TIP_SCALE,
   getHandGesturePresetPose,
+  HAND_BEND_MIN,
+  normalizeHandPoseState,
 } from './handBuilder';
 import type { CustomMotionPreset } from '../../types/motion';
 import { computeCharacterMakerRigSettings } from './rigSettings';
@@ -1502,6 +1505,472 @@ test('fingertipPuff creates gentle cartoon spherical bulbs with smooth slope whi
     `Expected wrist to remain seamless with zero cuff/bevel (normal=${normalJoin.maxAbsY.toFixed(4)}, puffed=${puffedJoin.maxAbsY.toFixed(4)})`
   );
 });
+
+test('Individual 5-finger control curls each finger independently on sculpted hands, interpolates across keyframes, and drives skeletal GLB finger bones in Bind Pose', () => {
+  // 1. Sculpted hand: Peace / V sign (index=0, middle=0, ring=1, pinky=1, thumb=0.85)
+  const doc = createCharacterPresetDoc('standardHumanoid');
+  doc.handStyle = 'fingers5';
+  const built = buildCharacterRigAndMesh(doc, 22, false);
+  const targets = collectSculptedHandTargets(built.root);
+  const right = targets.right!;
+  assert.ok(right && right.fingersProximals.length === 4 && right.fingersDistals.length === 4);
+
+  applySculptedHandGripPose(
+    targets,
+    {
+      fingerBend: 0.5,
+      thumbBend: 0.85,
+      indexBend: 0,
+      middleBend: 0,
+      ringBend: 1,
+      pinkyBend: 1,
+    },
+    getHandGesturePresetPose('open')
+  );
+  // Index (0) and Middle (1) straight; Ring (2) and Pinky (3) tightly curled
+  assert.ok(
+    Math.abs(right.fingersDistals[0].rotation.y) < 0.05 &&
+      Math.abs(right.fingersDistals[1].rotation.y) < 0.05,
+    `Expected index and middle distals straight, got ${right.fingersDistals[0].rotation.y.toFixed(2)}, ${right.fingersDistals[1].rotation.y.toFixed(2)}`
+  );
+  assert.ok(
+    -right.fingersDistals[2].rotation.y > 1.1 && -right.fingersDistals[3].rotation.y > 1.1,
+    `Expected ring and pinky distals tightly curled (>1.1 rad), got ${(-right.fingersDistals[2].rotation.y).toFixed(2)}, ${(-right.fingersDistals[3].rotation.y).toFixed(2)}`
+  );
+
+  // 2. Keyframe interpolation preserves all 5 individual finger channels
+  const fingerPreset: CustomMotionPreset = {
+    id: 'individual-finger-test',
+    name: 'Individual Fingers',
+    slot: 'idle',
+    duration: 1,
+    loop: false,
+    easing: 'linear',
+    updatedAt: '2026-12-16T00:00:00Z',
+    keyframes: [
+      {
+        id: 'k0',
+        time: 0,
+        bones: {},
+        handPoses: {
+          right: {
+            fingerBend: 0,
+            thumbBend: 0,
+            indexBend: 0,
+            middleBend: 0,
+            ringBend: 0,
+            pinkyBend: 0,
+          },
+        },
+      },
+      {
+        id: 'k1',
+        time: 1,
+        bones: {},
+        handPoses: {
+          right: {
+            fingerBend: 0.5,
+            thumbBend: 0.2,
+            indexBend: 0.4,
+            middleBend: 0.6,
+            ringBend: 0.8,
+            pinkyBend: 1.0,
+          },
+        },
+      },
+    ],
+  };
+  const mid = sampleMotionHandPosesAtTime(fingerPreset, 0.5);
+  assert.ok(mid?.right, 'Expected sampled right hand pose at t=0.5');
+  assert.ok(Math.abs(mid.right.thumbBend - 0.1) < 0.02);
+  assert.ok(Math.abs((mid.right.indexBend ?? 0) - 0.2) < 0.02);
+  assert.ok(Math.abs((mid.right.middleBend ?? 0) - 0.3) < 0.02);
+  assert.ok(Math.abs((mid.right.ringBend ?? 0) - 0.4) < 0.02);
+  assert.ok(Math.abs((mid.right.pinkyBend ?? 0) - 0.5) < 0.02);
+
+  // 3. Imported GLB skeletal finger bones (Mixamo-style right hand in T-pose) curl inward toward palm (-Y)
+  const charRoot = new THREE.Group();
+  const modelRoot = new THREE.Group();
+  charRoot.add(modelRoot);
+  const hips = new THREE.Bone();
+  hips.name = 'mixamorigHips';
+  hips.position.set(0, 1.0, 0);
+  modelRoot.add(hips);
+  const rightHand = new THREE.Bone();
+  rightHand.name = 'mixamorigRightHand';
+  rightHand.position.set(-0.6, 0.3, 0);
+  hips.add(rightHand);
+
+  const buildChain = (prefix: string, offsetZ: number) => {
+    const b1 = new THREE.Bone();
+    b1.name = `${prefix}1`;
+    b1.position.set(-0.08, 0, offsetZ);
+    const b2 = new THREE.Bone();
+    b2.name = `${prefix}2`;
+    b2.position.set(-0.04, 0, 0);
+    const b3 = new THREE.Bone();
+    b3.name = `${prefix}3`;
+    b3.position.set(-0.03, 0, 0);
+    rightHand.add(b1);
+    b1.add(b2);
+    b2.add(b3);
+    return [b1, b2, b3];
+  };
+
+  const thumb = buildChain('mixamorigRightHandThumb', 0.04);
+  const index = buildChain('mixamorigRightHandIndex', 0.03);
+  const middle = buildChain('mixamorigRightHandMiddle', 0.01);
+  const ring = buildChain('mixamorigRightHandRing', -0.01);
+  const pinky = buildChain('mixamorigRightHandPinky', -0.03);
+
+  const skelInfo = inspectModelSkeleton(modelRoot);
+  const skelRig = createDefaultRigSettings(skelInfo, false);
+  const skelCtrl = new ProceduralRigController(charRoot, modelRoot, skelRig);
+
+  // Curl ONLY Pinky while keeping Index straight during Bind Pose test
+  skelCtrl.resetToRestPose();
+  skelCtrl.setHandTestOverride({
+    right: {
+      fingerBend: 0.25,
+      thumbBend: 0,
+      indexBend: 0,
+      middleBend: 0,
+      ringBend: 0,
+      pinkyBend: 1,
+    },
+  });
+  skelCtrl.applyBindPoseHandTest();
+  charRoot.updateMatrixWorld(true);
+
+  const indexTipPos = new THREE.Vector3();
+  const pinkyTipPos = new THREE.Vector3();
+  index[2].getWorldPosition(indexTipPos);
+  pinky[2].getWorldPosition(pinkyTipPos);
+  assert.ok(
+    pinkyTipPos.y < indexTipPos.y - 0.025,
+    `Expected curled skeletal pinky tip (${pinkyTipPos.y.toFixed(4)}) to curl downward into palm below straight index tip (${indexTipPos.y.toFixed(4)})`
+  );
+  assert.ok(
+    thumb[0].quaternion.angleTo(new THREE.Quaternion()) < 0.2,
+    'Expected open thumb to stay near rest pose when only pinky is curled'
+  );
+});
+
+test('saved hand gesture preset overrides overwrite existing presets, persist through resolveRigSettings, and drive ProceduralRigController slots', () => {
+  const customGrip = {
+    fingerBend: 0.45,
+    thumbBend: 0.15,
+    indexBend: 0.05, // Trigger-style extended index even while holding a prop
+    middleBend: 0.9,
+    ringBend: 0.9,
+    pinkyBend: 0.9,
+    preset: 'grip' as const,
+  };
+  const customRelaxed = {
+    fingerBend: 0.65,
+    thumbBend: 0.4,
+    indexBend: 0.2,
+    middleBend: 0.8,
+    ringBend: 0.85,
+    pinkyBend: 0.9,
+    preset: 'relaxed' as const,
+  };
+
+  const customFist = {
+    fingerBend: 0.95,
+    thumbBend: 0.1,
+    indexBend: 0.95,
+    middleBend: 0.95,
+    ringBend: 0.95,
+    pinkyBend: 0.12,
+    preset: 'fist' as const,
+  };
+
+  const overrides = cloneHandGesturePresets({
+    grip: customGrip,
+    relaxed: customRelaxed,
+    fist: customFist,
+  });
+  assert.ok(overrides?.grip && overrides?.relaxed && overrides?.fist);
+
+  // 1. UI helpers honor overwritten presets instead of reverting to hardcoded defaults
+  const loadedGrip = getHandGesturePresetPose('grip', overrides);
+  assert.ok(Math.abs((loadedGrip.indexBend ?? 1) - 0.05) < 0.001);
+  assert.ok(Math.abs((loadedGrip.pinkyBend ?? 0) - 0.9) < 0.001);
+  assert.equal(detectHandGesturePreset(loadedGrip, overrides), 'grip');
+
+  // 2. Preserved through computeCharacterMakerRigSettings and resolveRigSettings
+  const doc = createCharacterPresetDoc('standardHumanoid');
+  doc.handStyle = 'fingers5';
+  const built = buildCharacterRigAndMesh(doc, 22, false);
+  const holder = new THREE.Group();
+  holder.add(built.root);
+  const info = inspectModelSkeleton(built.root);
+  const defaultRig = createDefaultRigSettings(info, false);
+  const syncedRig = computeCharacterMakerRigSettings(
+    doc,
+    defaultRig,
+    { ...defaultRig, handGesturePresets: overrides },
+    false
+  );
+  assert.ok(Math.abs((syncedRig.handGesturePresets?.grip?.indexBend ?? 1) - 0.05) < 0.001);
+
+  const mockCached = { defaultRigSettings: defaultRig } as unknown as CachedGLTF;
+  const resolved = resolveRigSettings(mockCached, {
+    id: 'test-char',
+    name: 'Test Char',
+    category: 'character',
+    fileName: 'test.glb',
+    byteSize: 100,
+    hasSkeleton: true,
+    boneNames: info.boneNames,
+    animationClips: [],
+    clipMap: {},
+    groundOffset: 0,
+    defaultScale: 1,
+    animSpeed: 1,
+    createdAt: new Date().toISOString(),
+    customAnimations: [],
+    defaultSlotPresets: {},
+    rigSettings: syncedRig,
+    characterRecipe: doc,
+  });
+  assert.ok(Math.abs((resolved.handGesturePresets?.grip?.indexBend ?? 1) - 0.05) < 0.001);
+  assert.ok(Math.abs((resolved.handGesturePresets?.relaxed?.pinkyBend ?? 0) - 0.9) < 0.001);
+
+  // 3. ProceduralRigController drives real animations using the saved preset overrides
+  const rigCtrl = new ProceduralRigController(holder, built.root, resolved);
+  const rightIndexProx = built.root.getObjectByName('RightFingerProx_0')!;
+  const rightPinkyProx = built.root.getObjectByName('RightFingerProx_3')!;
+
+  // In idle (no held prop), saved 'relaxed' preset keeps index much straighter than pinky
+  for (let i = 0; i < 30; i++) rigCtrl.update(1 / 30, 'idle', 1);
+  const idleIdxCurl = -rightIndexProx.rotation.y;
+  const idlePinkyCurl = -rightPinkyProx.rotation.y;
+  assert.ok(
+    idlePinkyCurl > idleIdxCurl + 0.55,
+    `Expected overwritten relaxed preset in idle (index=${idleIdxCurl.toFixed(2)}, pinky=${idlePinkyCurl.toFixed(2)})`
+  );
+
+  // Holding an object or playing 'hold' engages overwritten 'grip' preset (index=0.05, pinky=0.90)
+  for (let i = 0; i < 30; i++) rigCtrl.update(1 / 30, 'hold', 1);
+  const holdIdxCurl = -rightIndexProx.rotation.y;
+  const holdPinkyCurl = -rightPinkyProx.rotation.y;
+  assert.ok(
+    holdIdxCurl < 0.25 && holdPinkyCurl > holdIdxCurl + 0.65,
+    `Expected overwritten grip preset in hold slot (index=${holdIdxCurl.toFixed(2)}, pinky=${holdPinkyCurl.toFixed(2)})`
+  );
+
+  // With held prop collision clearance active, pinky still wraps tightly while overwritten index remains uncurled
+  rigCtrl.setHeldHand('right');
+  for (let i = 0; i < 30; i++) rigCtrl.update(1 / 30, 'hold', 1);
+  const propIdxCurl = -rightIndexProx.rotation.y;
+  const propPinkyCurl = -rightPinkyProx.rotation.y;
+  assert.ok(
+    propIdxCurl < 0.25 && propPinkyCurl > propIdxCurl + 0.65,
+    `Expected overwritten grip preset when holding prop (index=${propIdxCurl.toFixed(2)}, pinky=${propPinkyCurl.toFixed(2)})`
+  );
+
+  // Punch engages overwritten 'fist' preset (index=0.95 curled, pinky=0.12 extended)
+  rigCtrl.setHeldHand('none');
+  for (let i = 0; i < 30; i++) rigCtrl.update(1 / 30, 'punch', 1);
+  const punchIdxCurl = -rightIndexProx.rotation.y;
+  const punchPinkyCurl = -rightPinkyProx.rotation.y;
+  assert.ok(
+    punchIdxCurl > punchPinkyCurl + 0.65,
+    `Expected overwritten fist preset in punch slot (index=${punchIdxCurl.toFixed(2)}, pinky=${punchPinkyCurl.toFixed(2)})`
+  );
+});
+
+test('negative wide-open hand leeway (-0.5) opens palm, splays fingers wider, abducts thumb past bind pose, and drives GLB skeletal hands', () => {
+  // 1. normalizeHandPoseState accepts -0.5 and clamps below HAND_BEND_MIN
+  const wideNorm = normalizeHandPoseState(-0.5);
+  assert.equal(wideNorm.fingerBend, HAND_BEND_MIN);
+  assert.equal(wideNorm.thumbBend, HAND_BEND_MIN);
+  assert.equal(wideNorm.indexBend, HAND_BEND_MIN);
+  assert.equal(wideNorm.pinkyBend, HAND_BEND_MIN);
+  const overClamped = normalizeHandPoseState(-2.0);
+  assert.equal(overClamped.fingerBend, HAND_BEND_MIN);
+
+  // 2. Sculpted 5-finger hand: compare bind (0) vs wide-open (-0.5)
+  const doc = createCharacterPresetDoc('standardHumanoid');
+  doc.handStyle = 'fingers5';
+  const built = buildCharacterRigAndMesh(doc, 22, false);
+  const targets = collectSculptedHandTargets(built.root);
+  const right = targets.right!;
+  assert.ok(right && right.thumbDistal && right.fingersProximals.length === 4 && right.fingersDistals.length === 4);
+
+  applySculptedHandGripPose(targets, 0, 0);
+  built.root.updateMatrixWorld(true);
+  const bindIndexTip = getWorldTipOfLocalEnd(right.fingersDistals[0], 0.035);
+  const bindPinkyTip = getWorldTipOfLocalEnd(right.fingersDistals[3], 0.035);
+  const bindThumbTip = getWorldTipOfLocalEnd(right.thumbDistal, 0.032);
+  const bindWebSpan = bindIndexTip.distanceTo(bindThumbTip);
+  const bindPalmSpan = bindIndexTip.distanceTo(bindPinkyTip);
+
+  applySculptedHandGripPose(targets, -0.5, -0.5);
+  built.root.updateMatrixWorld(true);
+  const wideIndexTip = getWorldTipOfLocalEnd(right.fingersDistals[0], 0.035);
+  const widePinkyTip = getWorldTipOfLocalEnd(right.fingersDistals[3], 0.035);
+  const wideThumbTip = getWorldTipOfLocalEnd(right.thumbDistal, 0.032);
+  const wideWebSpan = wideIndexTip.distanceTo(wideThumbTip);
+  const widePalmSpan = wideIndexTip.distanceTo(widePinkyTip);
+
+  // Dorsal hyper-extension backward (positive Y rotation, opposite negative curl) on proximals & distals
+  const totalIdxProxY = right.fingers!.rotation.y + right.fingersProximals[0].rotation.y;
+  assert.ok(
+    totalIdxProxY > 0.35 && right.fingersDistals[0].rotation.y > 0.2,
+    `Expected dorsal hyper-extension at -0.5, got prox=${totalIdxProxY.toFixed(3)}, dist=${right.fingersDistals[0].rotation.y.toFixed(3)}`
+  );
+  // Wider palm fan & thumb abduction web space compared to bind pose (0)
+  assert.ok(
+    widePalmSpan > bindPalmSpan + 0.015,
+    `Expected wide-open fingers to fan noticeably wider than bind pose (${bindPalmSpan.toFixed(4)}m -> ${widePalmSpan.toFixed(4)}m)`
+  );
+  assert.ok(
+    wideWebSpan > bindWebSpan + 0.01,
+    `Expected wide-open thumb-to-index web span to exceed bind pose (${bindWebSpan.toFixed(4)}m -> ${wideWebSpan.toFixed(4)}m)`
+  );
+
+  // 3. Individual finger negative extension alongside curled siblings (index=-0.5, middle=1.0)
+  applySculptedHandGripPose(
+    targets,
+    {
+      fingerBend: 0.2,
+      thumbBend: -0.5,
+      indexBend: -0.5,
+      middleBend: 1.0,
+      ringBend: 0.5,
+      pinkyBend: -0.5,
+    },
+    0
+  );
+  const indIdxProxY = right.fingers!.rotation.y + right.fingersProximals[0].rotation.y;
+  const indMidProxY = right.fingers!.rotation.y + right.fingersProximals[1].rotation.y;
+  const indPinkyProxY = right.fingers!.rotation.y + right.fingersProximals[3].rotation.y;
+  assert.ok(indIdxProxY > 0.35, `Expected independent wide-open index proximal, got ${indIdxProxY.toFixed(3)}`);
+  assert.ok(-indMidProxY > 0.9, `Expected curled middle proximal, got ${(-indMidProxY).toFixed(3)}`);
+  assert.ok(indPinkyProxY > 0.35, `Expected independent wide-open pinky proximal, got ${indPinkyProxY.toFixed(3)}`);
+
+  // 4. Keyframe interpolation preserves negative values smoothly across -0.5 .. +0.5
+  const negPreset: CustomMotionPreset = {
+    id: 'wide-open-interp',
+    name: 'Wide Open',
+    slot: 'idle',
+    duration: 1,
+    loop: false,
+    easing: 'linear',
+    updatedAt: '2026-12-16T00:00:00Z',
+    keyframes: [
+      {
+        id: 'k0',
+        time: 0,
+        bones: {},
+        handPoses: {
+          right: {
+            fingerBend: -0.5,
+            thumbBend: -0.5,
+            indexBend: -0.5,
+            middleBend: -0.5,
+            ringBend: -0.5,
+            pinkyBend: -0.5,
+          },
+        },
+      },
+      {
+        id: 'k1',
+        time: 1,
+        bones: {},
+        handPoses: {
+          right: {
+            fingerBend: 0.5,
+            thumbBend: 0.5,
+            indexBend: 0.5,
+            middleBend: 0.5,
+            ringBend: 0.5,
+            pinkyBend: 0.5,
+          },
+        },
+      },
+    ],
+  };
+  const atQuarter = sampleMotionHandPosesAtTime(negPreset, 0.25);
+  assert.ok(atQuarter?.right);
+  assert.ok(Math.abs(atQuarter.right.fingerBend - -0.25) < 0.02);
+  assert.ok(Math.abs((atQuarter.right.pinkyBend ?? 0) - -0.25) < 0.02);
+
+  // 5. Imported GLB skeletal hand extends dorsally (+Y in T-pose) & widens palm fan at -0.5
+  const charRoot = new THREE.Group();
+  const modelRoot = new THREE.Group();
+  charRoot.add(modelRoot);
+  const hips = new THREE.Bone();
+  hips.name = 'mixamorigHips';
+  modelRoot.add(hips);
+  const rightHand = new THREE.Bone();
+  rightHand.name = 'mixamorigRightHand';
+  rightHand.position.set(-0.6, 1.3, 0);
+  hips.add(rightHand);
+
+  const buildChain = (prefix: string, offsetZ: number) => {
+    const b1 = new THREE.Bone();
+    b1.name = `${prefix}1`;
+    b1.position.set(-0.08, 0, offsetZ);
+    const b2 = new THREE.Bone();
+    b2.name = `${prefix}2`;
+    b2.position.set(-0.04, 0, 0);
+    const b3 = new THREE.Bone();
+    b3.name = `${prefix}3`;
+    b3.position.set(-0.03, 0, 0);
+    rightHand.add(b1);
+    b1.add(b2);
+    b2.add(b3);
+    return [b1, b2, b3];
+  };
+  const skThumb = buildChain('mixamorigRightHandThumb', 0.04);
+  const skIndex = buildChain('mixamorigRightHandIndex', 0.03);
+  buildChain('mixamorigRightHandMiddle', 0.01);
+  buildChain('mixamorigRightHandRing', -0.01);
+  const skPinky = buildChain('mixamorigRightHandPinky', -0.03);
+
+  const skelCtrl = new ProceduralRigController(
+    charRoot,
+    modelRoot,
+    createDefaultRigSettings(inspectModelSkeleton(modelRoot), false)
+  );
+
+  skelCtrl.resetToRestPose();
+  skelCtrl.setHandTestOverride({ right: normalizeHandPoseState(0) });
+  skelCtrl.applyBindPoseHandTest();
+  charRoot.updateMatrixWorld(true);
+  const skBindIdxPos = skIndex[2].getWorldPosition(new THREE.Vector3());
+  const skBindPinkyPos = skPinky[2].getWorldPosition(new THREE.Vector3());
+  const skBindThumbPos = skThumb[2].getWorldPosition(new THREE.Vector3());
+  const skBindPalmSpan = skBindIdxPos.distanceTo(skBindPinkyPos);
+
+  skelCtrl.resetToRestPose();
+  skelCtrl.setHandTestOverride({ right: normalizeHandPoseState(-0.5) });
+  skelCtrl.applyBindPoseHandTest();
+  charRoot.updateMatrixWorld(true);
+  const skWideIdxPos = skIndex[2].getWorldPosition(new THREE.Vector3());
+  const skWidePinkyPos = skPinky[2].getWorldPosition(new THREE.Vector3());
+  const skWideThumbPos = skThumb[2].getWorldPosition(new THREE.Vector3());
+  const skWidePalmSpan = skWideIdxPos.distanceTo(skWidePinkyPos);
+
+  assert.ok(
+    skWideIdxPos.y > skBindIdxPos.y + 0.015,
+    `Expected GLB index tip to extend dorsally (+Y) at -0.5 (${skBindIdxPos.y.toFixed(4)} -> ${skWideIdxPos.y.toFixed(4)})`
+  );
+  assert.ok(
+    skWideThumbPos.y > skBindThumbPos.y + 0.012,
+    `Expected GLB thumb tip to extend/open upward at -0.5 (${skBindThumbPos.y.toFixed(4)} -> ${skWideThumbPos.y.toFixed(4)})`
+  );
+  assert.ok(
+    skWidePalmSpan > skBindPalmSpan + 0.015,
+    `Expected GLB index-to-pinky palm span to widen at -0.5 (${skBindPalmSpan.toFixed(4)} -> ${skWidePalmSpan.toFixed(4)})`
+  );
+});
+
+
 
 
 

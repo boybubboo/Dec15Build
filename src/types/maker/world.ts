@@ -3,6 +3,8 @@ import type {
   CreatureBodyId,
   CustomClipSlot,
   CustomMotionPreset,
+  HandGesturePresetId,
+  HandPoseState,
   MotionSequencePreset,
   SavedPosePreset,
 } from '../motion';
@@ -1973,6 +1975,9 @@ export interface GameProject {
   heroMotionSlots?: Partial<Record<CustomClipSlot, string>>;
   heroMotionBindings?: Partial<Record<CustomClipSlot, string>>;
   heroPropGrips?: Partial<Record<CustomClipSlot, PropGripTransform & { itemId?: string }>>;
+  heroHandGesturePresets?: Partial<Record<HandGesturePresetId, HandPoseState>>;
+  /** Persisted viseme libraries, mouth intensity & expression presets keyed by studio actor ID */
+  actorVoiceDefaults?: Record<string, import('../motion').ActorVoiceDefaultsBundle>;
   npcMotionSlots?: Partial<Record<CustomClipSlot, string>>;
   buddyMotionSlots?: Partial<Record<CustomClipSlot, string>>;
   buddyMotionSlotsByCreature?: Partial<Record<CreatureBodyId, Partial<Record<CustomClipSlot, string>>>>;

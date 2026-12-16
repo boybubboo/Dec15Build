@@ -46,6 +46,7 @@ import {
   buildCharacterRigAndMesh,
   computeCharacterMakerRigSettings,
 } from '../characterMakerBuilder';
+import { cloneHandGesturePresets } from '../characterMaker/handBuilder';
 import {
   buildStorybookFullMotionLibrary,
   isStorybookAnimalMeta,
@@ -925,6 +926,13 @@ export async function registerGeneratedGlbAsset(opts: {
             opts.rigSettings.boneMap && Object.keys(opts.rigSettings.boneMap).length > 0
               ? { ...opts.rigSettings.boneMap }
               : { ...cached.defaultRigSettings.boneMap },
+          visemeLibrary:
+            opts.rigSettings.visemeLibrary ?? opts.existingMeta?.rigSettings?.visemeLibrary,
+          visemeMouthIntensity:
+            opts.rigSettings.visemeMouthIntensity ??
+            opts.existingMeta?.rigSettings?.visemeMouthIntensity,
+          voiceMoodPresets:
+            opts.rigSettings.voiceMoodPresets ?? opts.existingMeta?.rigSettings?.voiceMoodPresets,
         }
       : opts.characterRecipe
         ? computeCharacterMakerRigSettings(
@@ -1050,6 +1058,10 @@ export function resolveRigSettings(
           ? { ...saved.boneMap }
           : { ...defaults.boneMap },
       invertedRoles: saved.invertedRoles ? { ...saved.invertedRoles } : undefined,
+      handGesturePresets: cloneHandGesturePresets(saved.handGesturePresets),
+      ...(saved.visemeLibrary ? { visemeLibrary: saved.visemeLibrary } : {}),
+      ...(typeof saved.visemeMouthIntensity === 'number' ? { visemeMouthIntensity: saved.visemeMouthIntensity } : {}),
+      ...(saved.voiceMoodPresets ? { voiceMoodPresets: saved.voiceMoodPresets } : {}),
       slotTuning: saved.slotTuning ? { ...saved.slotTuning } : undefined,
     };
   }
@@ -1090,6 +1102,12 @@ export function resolveRigSettings(
     motionStrength: saved.motionStrength ?? defaults.motionStrength,
     headMotion: saved.headMotion ?? defaults.headMotion,
     facingOffsetDeg: saved.facingOffsetDeg ?? defaults.facingOffsetDeg,
+    handGesturePresets: cloneHandGesturePresets(saved.handGesturePresets ?? defaults.handGesturePresets),
+    ...(saved.visemeLibrary ?? defaults.visemeLibrary ? { visemeLibrary: saved.visemeLibrary ?? defaults.visemeLibrary } : {}),
+    ...(typeof (saved.visemeMouthIntensity ?? defaults.visemeMouthIntensity) === 'number'
+      ? { visemeMouthIntensity: saved.visemeMouthIntensity ?? defaults.visemeMouthIntensity }
+      : {}),
+    ...(saved.voiceMoodPresets ?? defaults.voiceMoodPresets ? { voiceMoodPresets: saved.voiceMoodPresets ?? defaults.voiceMoodPresets } : {}),
     slotTuning: saved.slotTuning ? { ...saved.slotTuning } : undefined,
   };
 }
@@ -1637,6 +1655,10 @@ function instantiateFromCached(
         invertedRoles: next.invertedRoles ? { ...next.invertedRoles } : undefined,
         meshJawRig: next.meshJawRig ? { ...next.meshJawRig } : undefined,
         proceduralFaceRig: cloneProceduralFaceRigSettings(next.proceduralFaceRig),
+        handGesturePresets: cloneHandGesturePresets(next.handGesturePresets),
+        visemeLibrary: next.visemeLibrary,
+        visemeMouthIntensity: next.visemeMouthIntensity,
+        voiceMoodPresets: next.voiceMoodPresets,
         slotTuning: next.slotTuning ? { ...next.slotTuning } : undefined,
       };
       if (facingChanged) {

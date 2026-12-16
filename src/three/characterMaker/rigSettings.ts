@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CharacterMakerDoc, CustomRigSettings } from '../../types/maker';
 import { resolveCharacterExtras } from './defaults';
+import { cloneHandGesturePresets } from './handBuilder';
 
 export function computeCharacterMakerArmSpreadAngles(
   doc: CharacterMakerDoc,
@@ -123,5 +124,13 @@ export function computeCharacterMakerRigSettings(
       ? armAngles.armSpreadAngle
       : (existingRig.armSpreadAngle ?? 0),
     defaultHandGrip: resolvedHandGrip,
+    ...(existingRig.handGesturePresets
+      ? { handGesturePresets: cloneHandGesturePresets(existingRig.handGesturePresets) }
+      : {}),
+    ...(existingRig.visemeLibrary ? { visemeLibrary: existingRig.visemeLibrary } : {}),
+    ...(typeof existingRig.visemeMouthIntensity === 'number'
+      ? { visemeMouthIntensity: existingRig.visemeMouthIntensity }
+      : {}),
+    ...(existingRig.voiceMoodPresets ? { voiceMoodPresets: existingRig.voiceMoodPresets } : {}),
   };
 }

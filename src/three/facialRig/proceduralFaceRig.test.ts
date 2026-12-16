@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
+  DEFAULT_FACE_RIG_TEST_POSE,
   ProceduralFaceRigController,
   applySavedClosedMouthPose,
   captureClosedMouthPose,
@@ -22,10 +23,25 @@ import {
   DEFAULT_FACE,
   DEFAULT_HEAD,
   MOOD_PRESETS,
+  PHONEME_LIBRARY,
+  TTS_VOICE_OPTIONS,
+  buildTestDialogueSample,
+  decodeBase64ToUint8Array,
+  faceParamsToMouthShape,
+  hydrateMoodPresetList,
+  hydratePhonemeLibrary,
   isMoodPresetCustomized,
+  loadCharacterMouthIntensity,
+  loadSavedLibrary,
   loadSavedMoodPresets,
+  moodToSpeechStyle,
+  resolveMouthAt,
   sampleKeys,
+  saveCharacterMouthIntensity,
+  saveLibraryAsDefault,
   saveMoodPresetsForCharacter,
+  serializeMoodPresetList,
+  serializePhonemeLibrary,
 } from '../animation/voiceDirector';
 import type { SpeechVisemeFrame } from '../../utils/audio/gibberishSpeech';
 
@@ -315,6 +331,37 @@ test('ProceduralFaceRigController injects Upper_Jaw & Lower_Jaw bones, normalize
     return best;
   };
   const tongueTipY_AA = maxTongueTipY();
+  const aaSnap = Float32Array.from(tonguePos.array as Float32Array);
+  for (let i = 0; i < 20; i++) {
+    ctrl.update(1 / 60, aaViseme, DEFAULT_FACE);
+  }
+  const aaSnapLater = tonguePos.array as Float32Array;
+  let maxSpeechWaveDelta = 0;
+  for (let i = 0; i < aaSnap.length; i++) {
+    maxSpeechWaveDelta = Math.max(maxSpeechWaveDelta, Math.abs(aaSnap[i] - aaSnapLater[i]));
+  }
+  assert.ok(
+    maxSpeechWaveDelta < 1e-6,
+    `Tongue should stay still during ongoing speech without wave animation (delta=${maxSpeechWaveDelta})`
+  );
+
+  // Verify talkWave test mode keeps tongue still too
+  ctrl.setTestPose({ ...DEFAULT_FACE_RIG_TEST_POSE, active: true, talkWave: true });
+  ctrl.update(1 / 60, null, DEFAULT_FACE);
+  const talkSnapA = Float32Array.from(tonguePos.array as Float32Array);
+  for (let i = 0; i < 18; i++) {
+    ctrl.update(1 / 60, null, DEFAULT_FACE);
+  }
+  const talkSnapB = tonguePos.array as Float32Array;
+  let maxTalkTongueDelta = 0;
+  for (let i = 0; i < talkSnapA.length; i++) {
+    maxTalkTongueDelta = Math.max(maxTalkTongueDelta, Math.abs(talkSnapA[i] - talkSnapB[i]));
+  }
+  assert.ok(
+    maxTalkTongueDelta < 1e-6,
+    `Tongue should stay still during talkWave test (delta=${maxTalkTongueDelta})`
+  );
+  ctrl.setTestPose(null);
 
   const ltdViseme: SpeechVisemeFrame = {
     openAh: 0.35,
@@ -338,7 +385,7 @@ test('ProceduralFaceRigController injects Upper_Jaw & Lower_Jaw bones, normalize
   const tongueTipY_LTD = maxTongueTipY();
   assert.ok(
     tongueTipY_LTD > tongueTipY_AA + 0.004,
-    `Tongue tip should lift for L/T/D sounds (AA=${tongueTipY_AA.toFixed(4)}, LTD=${tongueTipY_LTD.toFixed(4)})`
+    `Explicit manual tongueTip/tongueLift sliders should still move tongue tip (AA=${tongueTipY_AA.toFixed(4)}, LTD=${tongueTipY_LTD.toFixed(4)})`
   );
 
   // Verify gaze clamping stays within ±28° yaw and ±18° pitch even with extreme target
@@ -2401,7 +2448,343 @@ test('Eye Socket Fill uses convex skull curvature and Auto-Tuck Behind Skin hand
   deepWallGeo.dispose();
 });
 
+test('Viseme controls drive upper/lower teeth width & overall size and tongue root/tip width & overall size', () => {
+  const { root } = buildSyntheticTripoCharacter();
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings({
+    ...createDefaultProceduralFaceRigSettings(),
+    enabled: true,
+    showMouthInternals: true,
+    autoBlink: false,
+  });
 
+  const stepViseme = (patch: Partial<ReturnType<typeof createNeutralSpeechVisemeFrameForRig>>) => {
+    const frame = { ...createNeutralSpeechVisemeFrameForRig(), ...patch };
+    for (let i = 0; i < 18; i++) ctrl.update(1 / 30, frame, null);
+  };
 
+  const upperTeeth = root.getObjectByName('Procedural_Upper_Teeth') as THREE.Group;
+  const lowerTeeth = root.getObjectByName('Procedural_Lower_Teeth') as THREE.Group;
+  const tongue = root.getObjectByName('Procedural_Tongue') as THREE.Mesh;
+  assert.ok(upperTeeth && lowerTeeth && tongue, 'Mouth internals must exist');
+
+  // Neutral baseline
+  stepViseme({});
+  const baseUpperScale = upperTeeth.scale.clone();
+  const baseLowerScale = lowerTeeth.scale.clone();
+  const baseTongueScale = tongue.scale.clone();
+
+  const measureRootAndTipHalfWidth = (mesh: THREE.Mesh) => {
+    const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const z = pos.getZ(i);
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    const spanZ = Math.max(1e-6, maxZ - minZ);
+    let rootMaxX = 0;
+    let tipMaxX = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const u = (pos.getZ(i) - minZ) / spanZ;
+      const ax = Math.abs(pos.getX(i));
+      if (u <= 0.16 && ax > rootMaxX) rootMaxX = ax;
+      if (u >= 0.80 && ax > tipMaxX) tipMaxX = ax;
+    }
+    return { rootMaxX, tipMaxX };
+  };
+  const baseTongueDims = measureRootAndTipHalfWidth(tongue);
+
+  // 1. Upper teeth width only changes X, while overall size changes X/Y/Z
+  stepViseme({ upperTeethWidth: 0.8 });
+  assert.ok(upperTeeth.scale.x > baseUpperScale.x * 1.4, 'upperTeethWidth should widen upper teeth X');
+  assert.ok(Math.abs(upperTeeth.scale.y - baseUpperScale.y) < 1e-3, 'upperTeethWidth must not alter Y');
+  assert.ok(Math.abs(upperTeeth.scale.z - baseUpperScale.z) < 1e-3, 'upperTeethWidth must not alter Z');
+
+  stepViseme({ upperTeethSize: 0.7 });
+  assert.ok(
+    upperTeeth.scale.x > baseUpperScale.x * 1.35 &&
+      upperTeeth.scale.y > baseUpperScale.y * 1.35 &&
+      upperTeeth.scale.z > baseUpperScale.z * 1.35,
+    'upperTeethSize should uniformly scale upper teeth X/Y/Z'
+  );
+
+  // 2. Lower teeth width & overall size
+  stepViseme({ lowerTeethWidth: -0.6 });
+  assert.ok(lowerTeeth.scale.x < baseLowerScale.x * 0.7, 'Negative lowerTeethWidth should narrow lower teeth X');
+  assert.ok(Math.abs(lowerTeeth.scale.y - baseLowerScale.y) < 1e-3, 'lowerTeethWidth must not alter Y');
+
+  stepViseme({ lowerTeethSize: -0.6 });
+  assert.ok(
+    lowerTeeth.scale.x < baseLowerScale.x * 0.7 &&
+      lowerTeeth.scale.y < baseLowerScale.y * 0.7 &&
+      lowerTeeth.scale.z < baseLowerScale.z * 0.7,
+    'Negative lowerTeethSize should shrink lower teeth X/Y/Z'
+  );
+
+  // 3. Tongue root width vs tip width vs overall size
+  stepViseme({ tongueRootWidth: 0.9, tongueTipWidth: 0 });
+  const wideRootDims = measureRootAndTipHalfWidth(tongue);
+  assert.ok(
+    wideRootDims.rootMaxX > baseTongueDims.rootMaxX * 1.45,
+    `tongueRootWidth should widen tongue root (base=${baseTongueDims.rootMaxX}, wide=${wideRootDims.rootMaxX})`
+  );
+  assert.ok(
+    Math.abs(wideRootDims.tipMaxX - baseTongueDims.tipMaxX) < baseTongueDims.tipMaxX * 0.08,
+    'tongueRootWidth should leave the tip nearly unchanged'
+  );
+
+  stepViseme({ tongueRootWidth: 0, tongueTipWidth: 0.9 });
+  const wideTipDims = measureRootAndTipHalfWidth(tongue);
+  assert.ok(
+    wideTipDims.tipMaxX > baseTongueDims.tipMaxX * 1.5,
+    `tongueTipWidth should widen tongue tip (base=${baseTongueDims.tipMaxX}, wide=${wideTipDims.tipMaxX})`
+  );
+  assert.ok(
+    Math.abs(wideTipDims.rootMaxX - baseTongueDims.rootMaxX) < baseTongueDims.rootMaxX * 0.08,
+    'tongueTipWidth should leave the root nearly unchanged'
+  );
+
+  stepViseme({ tongueSize: 0.75 });
+  assert.ok(
+    tongue.scale.x > baseTongueScale.x * 1.35 &&
+      tongue.scale.y > baseTongueScale.y * 1.35 &&
+      tongue.scale.z > baseTongueScale.z * 1.35,
+    'tongueSize should uniformly scale tongue X/Y/Z'
+  );
+
+  ctrl.dispose();
+});
+
+function createNeutralSpeechVisemeFrameForRig() {
+  return {
+    mouthIntensity: 1,
+    openAh: 0,
+    roundOo: 0,
+    wideEe: 0,
+    close: 0,
+    smile: 0,
+    snarl: 0,
+    upperMouthCurve: 0,
+    upperTeethCurve: 0,
+    lowerTeethCurve: 0,
+    mouthSize: 0,
+    jawForward: 0,
+    lipFlatten: 0,
+    upperLipPurse: 0,
+    lowerLipPurse: 0,
+    mouthFunnelO: 0,
+    upperLipRoll: 0,
+    lowerLipRoll: 0,
+    upperLipRaise: 0,
+    lowerLipRaise: 0,
+    cheekPuff: 0,
+    teeth: 0,
+    pursed: 0,
+    upperTeeth: 0,
+    lowerTeeth: 0,
+    upperTeethDepth: 0,
+    lowerTeethDepth: 0,
+    upperTeethPitch: 0,
+    lowerTeethPitch: 0,
+    upperTeethThickness: 0,
+    lowerTeethThickness: 0,
+    upperTeethWidth: 0,
+    lowerTeethWidth: 0,
+    upperTeethSize: 0,
+    lowerTeethSize: 0,
+    tongueWidth: 0,
+    tongueRootWidth: 0,
+    tongueTipWidth: 0,
+    tongueSize: 0,
+    tongueOut: 0,
+    tongueLift: 0,
+    tongueTip: 0,
+    energy: 0,
+    isSpeaking: true,
+    headBob: 0,
+    headTilt: 0,
+    mood: 'whimsical' as const,
+  };
+}
+
+test('viseme library, mouth open strength, and moods persist via ActorVoiceDefaultsBundle even when localStorage is empty or full, and strip studio role suffixes', () => {
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const mem = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: mockLocalStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    // 1. Canonical suffix stripping: saving while "(Equipped Hero)" matches base label later
+    const edited = PHONEME_LIBRARY.map((p) =>
+      p.id === 'ai'
+        ? {
+            ...p,
+            shape: {
+              ...p.shape,
+              upperTeethWidth: 0.44,
+              lowerTeethSize: -0.25,
+              tongueTipWidth: 0.35,
+              tongueSize: 0.2,
+            },
+          }
+        : p
+    );
+    assert.equal(
+      saveLibraryAsDefault(edited, 'customAsset:hero-1', 'Nigel (Equipped Hero)'),
+      true
+    );
+    assert.equal(
+      saveCharacterMouthIntensity(1.25, 'customAsset:hero-1', 'Nigel (Equipped Hero)'),
+      true
+    );
+
+    const reloadedByBaseName = loadSavedLibrary('customAsset:reimported-2', 'Nigel');
+    const aiReloaded = reloadedByBaseName.find((p) => p.id === 'ai');
+    assert.ok(aiReloaded, 'ai viseme should exist');
+    assert.equal(aiReloaded.shape.upperTeethWidth, 0.44);
+    assert.equal(aiReloaded.shape.lowerTeethSize, -0.25);
+    assert.equal(aiReloaded.shape.tongueTipWidth, 0.35);
+    assert.equal(aiReloaded.shape.tongueSize, 0.2);
+    assert.equal(
+      loadCharacterMouthIntensity('customAsset:reimported-2', 'Nigel', true),
+      1.25
+    );
+
+    // 2. Round-trip bundle into asset.rigSettings / project.actorVoiceDefaults
+    const bundle = {
+      visemeLibrary: serializePhonemeLibrary(edited),
+      visemeMouthIntensity: 1.25,
+      voiceMoodPresets: serializeMoodPresetList(
+        MOOD_PRESETS.map((m) =>
+          m.id === 'happy' ? { ...m, face: { ...m.face, smile: 0.88 } } : m
+        )
+      ),
+    };
+
+    // Simulate cleared browser storage / quota exceeded on localStorage
+    mem.clear();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('QuotaExceededError');
+        },
+        removeItem: () => {},
+      },
+      configurable: true,
+      writable: true,
+    });
+    assert.equal(saveLibraryAsDefault(edited, 'customAsset:hero-1', 'Nigel'), false);
+
+    // Hydrating from persisted ActorVoiceDefaultsBundle still recovers exact values!
+    const fromBundleLib = loadSavedLibrary('customAsset:hero-1', 'Nigel', bundle);
+    const aiFromBundle = fromBundleLib.find((p) => p.id === 'ai');
+    assert.equal(aiFromBundle?.shape.upperTeethWidth, 0.44);
+    assert.equal(aiFromBundle?.shape.lowerTeethSize, -0.25);
+    assert.equal(aiFromBundle?.shape.tongueTipWidth, 0.35);
+    assert.equal(aiFromBundle?.shape.tongueSize, 0.2);
+    assert.equal(
+      loadCharacterMouthIntensity('customAsset:hero-1', 'Nigel', true, bundle),
+      1.25
+    );
+    const fromBundleMoods = loadSavedMoodPresets('customAsset:hero-1', 'Nigel', bundle);
+    assert.equal(fromBundleMoods.find((m) => m.id === 'happy')?.face.smile, 0.88);
+    assert.equal(
+      hydratePhonemeLibrary(bundle.visemeLibrary).find((p) => p.id === 'ai')?.shape.tongueSize,
+      0.2
+    );
+    assert.equal(
+      hydrateMoodPresetList(bundle.voiceMoodPresets).find((m) => m.id === 'happy')?.face.smile,
+      0.88
+    );
+  } finally {
+    if (prevStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: prevStorage,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+});
+
+test('faceParamsToMouthShape copies expression mouth/teeth tweaks & mouth pins while omitting brow pins', () => {
+  const shape = faceParamsToMouthShape({
+    ...DEFAULT_FACE,
+    mouthCornerY: 0.75,
+    mouthWidth: 0.5,
+    upperLipLift: 0.3,
+    lowerLipDrop: 0.6,
+    mouthClose: 0,
+    upperTeethSlide: -0.25,
+    lowerTeethDepth: 0.4,
+    pinOffsets: {
+      browMidL: [0, 0.02, 0],
+      upperLipBackL: [0.005, 0.01, 0],
+    },
+  });
+  assert.ok(shape.smile >= 0.75);
+  assert.equal(shape.wideEe, 0.5);
+  assert.equal(shape.openAh, 0.6);
+  assert.equal(shape.upperLipRaise, 0.3);
+  assert.equal(shape.upperTeeth, -0.25);
+  assert.equal(shape.lowerTeethDepth, 0.4);
+  assert.ok(shape.pinOffsets?.upperLipBackL, 'mouth pin offset should copy');
+  assert.equal(shape.pinOffsets?.browMidL, undefined, 'brow pin offset must not copy into viseme mouth');
+});
+
+test('buildTestDialogueSample provides a valid WAV, script, voiced envelope, and aligned phoneme words', () => {
+  const sample = buildTestDialogueSample();
+  assert.ok(sample.script.length > 10, 'script should be pre-populated');
+  assert.equal(
+    sample.words.map((w) => w.text).join(' '),
+    sample.script,
+    'aligned words should match the written script text'
+  );
+  assert.ok(sample.duration > 3 && sample.env.length > 100);
+  const view = new DataView(sample.wavBuffer);
+  const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  assert.equal(riff, 'RIFF', 'wavBuffer must start with valid RIFF header');
+  let maxEnv = 0;
+  for (let i = 0; i < sample.env.length; i++) {
+    if (sample.env[i] > maxEnv) maxEnv = sample.env[i];
+  }
+  assert.ok(maxEnv > 0.1, `waveform envelope must be visibly active (max=${maxEnv})`);
+  for (const w of sample.words) {
+    assert.ok(w.start >= 0 && w.end <= sample.duration && w.end > w.start);
+    assert.ok(w.chips.length > 0, `word "${w.text}" must have assigned phoneme chips`);
+    const mid = resolveMouthAt(sample.words, (w.start + w.end) * 0.5);
+    assert.equal(mid.speaking, true);
+  }
+});
+
+test('TTS helpers expose Gemini voices, mood styles, and cleanly decode base64 WAV bytes', () => {
+  const voiceIds = TTS_VOICE_OPTIONS.map((v) => v.id);
+  assert.deepEqual(voiceIds, ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+  assert.notEqual(moodToSpeechStyle('happy'), moodToSpeechStyle('sad'));
+  assert.ok(moodToSpeechStyle('neutral').length > 10);
+
+  const sampleBytes = new Uint8Array([82, 73, 70, 70, 36, 0, 0, 0]);
+  const b64 = Buffer.from(sampleBytes).toString('base64');
+  const decoded = decodeBase64ToUint8Array(`data:audio/wav;base64,${b64}`);
+  assert.deepEqual(Array.from(decoded), Array.from(sampleBytes));
+  assert.equal(decodeBase64ToUint8Array('').byteLength, 0);
+});
 
 

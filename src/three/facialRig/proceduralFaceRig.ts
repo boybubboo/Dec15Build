@@ -2300,6 +2300,7 @@ export class ProceduralFaceRigController {
   private lowerTeethRestScale = new THREE.Vector3(1, 1, 1);
   private lowerTeethRestQuat = new THREE.Quaternion();
   private tongueHandle: TongueMeshHandle | null = null;
+  private tongueRestScale = new THREE.Vector3(1, 1, 1);
   private mouthMaterials: THREE.Material[] = [];
   private builtMouthScales: {
     cavity: [number, number, number];
@@ -2376,14 +2377,22 @@ export class ProceduralFaceRigController {
   private smoothTongueLift = 0;
   private smoothTongueOut = 0;
   private smoothTongueFlatten = 0;
+  private smoothTongueWidth = 0;
+  private smoothTongueRootWidth = 0;
+  private smoothTongueTipWidth = 0;
+  private smoothTongueSize = 0;
   private smoothSpeechEnergy = 0;
   private smoothUpperTeethSlide = 0;
   private smoothUpperTeethDepth = 0;
   private smoothUpperTeethHeight = 0;
+  private smoothUpperTeethWidth = 0;
+  private smoothUpperTeethSize = 0;
   private smoothUpperTeethPitch = 0;
   private smoothLowerTeethSlide = 0;
   private smoothLowerTeethDepth = 0;
   private smoothLowerTeethHeight = 0;
+  private smoothLowerTeethWidth = 0;
+  private smoothLowerTeethSize = 0;
   private smoothLowerTeethPitch = 0;
 
   private cameraWorldPos = new THREE.Vector3(0, 1.5, 2.2);
@@ -2552,6 +2561,7 @@ export class ProceduralFaceRigController {
     this.lowerTeethRestPos.set(0, 0, 0);
     this.lowerTeethRestScale.set(1, 1, 1);
     this.lowerTeethRestQuat.identity();
+    this.tongueRestScale.set(1, 1, 1);
     this.builtMouthScales = null;
     this.stats.mouthInternalsSpawned = false;
   }
@@ -3765,6 +3775,7 @@ export class ProceduralFaceRigController {
     applyAnchorRotation(tongue.mesh, parts.tongue.rotationDeg);
     lowerJawBone.add(tongue.mesh);
     this.tongueHandle = tongue;
+    this.tongueRestScale.copy(tongue.mesh.scale);
 
     this.builtMouthScales = {
       cavity: [...cavScale] as [number, number, number],
@@ -5037,6 +5048,7 @@ export class ProceduralFaceRigController {
           mouthParts.tongue.scale[2] / Math.max(0.005, built.tongue[2])
         );
       }
+      this.tongueRestScale.copy(this.tongueHandle.mesh.scale);
     }
   }
 
@@ -5130,6 +5142,10 @@ export class ProceduralFaceRigController {
     let targetTongueLift = 0;
     let targetTongueOut = 0;
     let targetTongueFlatten = 0;
+    let targetTongueWidth = 0;
+    let targetTongueRootWidth = 0;
+    let targetTongueTipWidth = 0;
+    let targetTongueSize = 0;
     let speechEnergy = 0;
 
     let manualYaw = THREE.MathUtils.clamp((extra?.lookYaw ?? 0) + (face?.eyeYaw ?? 0), -1, 1);
@@ -5181,9 +5197,9 @@ export class ProceduralFaceRigController {
         const waveClose = syll < 0.14 ? (1 - syll / 0.14) * 0.92 : 0;
         const restYield = 1 - THREE.MathUtils.clamp(targetLowerNorm * 3.5, 0, 1);
         targetMouthClose = Math.max(waveClose, closeRest * restYield);
-        targetTongueTip = Math.sin(t * 5.2) > 0.35 ? 0.85 : 0;
-        targetTongueOut = Math.sin(t * 3.1) * 0.45;
-        targetTongueFlatten = targetLowerNorm * 0.65;
+        targetTongueTip = 0;
+        targetTongueOut = 0;
+        targetTongueFlatten = 0;
         speechEnergy = targetLowerNorm;
       } else {
         targetLowerNorm = THREE.MathUtils.clamp(tp.lowerJawOpen, 0, 1.3);
@@ -5253,26 +5269,15 @@ export class ProceduralFaceRigController {
           : 0;
       targetMouthClose = Math.max(visClose, idleClose, faceClose);
 
-      // Phoneme-driven procedural tongue motion blended with explicit tongue sliders:
-      // - L/T/D/N/TH-like mid-open + teeth/wide -> lift tongue tip toward upper ridge
-      // - O/U/R rounded vowels -> pull tongue back (-tongueOut) and lift back slightly
-      // - AA/AH wide open vowels -> flatten tongue down into lower jaw
-      const autoTip = THREE.MathUtils.clamp(
-        teeth * 0.75 + (openAh > 0.2 && openAh < 0.55 && wideEe > 0.15 && roundOo < 0.2 ? 0.65 : 0),
-        0,
-        1
-      );
-      const autoPullBack = THREE.MathUtils.clamp(roundOo * 0.85, 0, 1);
-      const autoFlatten = THREE.MathUtils.clamp(Math.max(0, openAh - 0.45) * 1.15, 0, 1);
-
-      targetTongueTip = THREE.MathUtils.clamp((viseme.tongueTip ?? 0) + autoTip * 0.85, -1, 1);
-      targetTongueOut = THREE.MathUtils.clamp((viseme.tongueOut ?? 0) - autoPullBack * 0.75, -1, 1);
-      targetTongueLift = THREE.MathUtils.clamp(
-        (viseme.tongueLift ?? 0) + autoPullBack * 0.22 - autoFlatten * 0.45,
-        -1,
-        1
-      );
-      targetTongueFlatten = autoFlatten;
+      // Keep tongue still during automatic speech; only apply explicit manual pose/shape sliders
+      targetTongueTip = THREE.MathUtils.clamp(viseme.tongueTip ?? 0, -1, 1);
+      targetTongueOut = THREE.MathUtils.clamp(viseme.tongueOut ?? 0, -1, 1);
+      targetTongueLift = THREE.MathUtils.clamp(viseme.tongueLift ?? 0, -1, 1);
+      targetTongueFlatten = 0;
+      targetTongueWidth = THREE.MathUtils.clamp(viseme.tongueWidth ?? 0, -1, 1);
+      targetTongueRootWidth = THREE.MathUtils.clamp(viseme.tongueRootWidth ?? 0, -1, 1);
+      targetTongueTipWidth = THREE.MathUtils.clamp(viseme.tongueTipWidth ?? 0, -1, 1);
+      targetTongueSize = THREE.MathUtils.clamp(viseme.tongueSize ?? 0, -1, 1);
       speechEnergy = viseme.isSpeaking ? Math.max(energy, targetLowerNorm) : 0;
     } else {
       const faceClose =
@@ -5367,10 +5372,14 @@ export class ProceduralFaceRigController {
     const visUpperTeeth = !useTestPose && viseme ? (viseme.upperTeeth ?? 0) : 0;
     const visUpperDepth = !useTestPose && viseme ? (viseme.upperTeethDepth ?? 0) : 0;
     const visUpperHeight = !useTestPose && viseme ? (viseme.upperTeethThickness ?? 0) : 0;
+    const visUpperWidth = !useTestPose && viseme ? (viseme.upperTeethWidth ?? 0) : 0;
+    const visUpperSize = !useTestPose && viseme ? (viseme.upperTeethSize ?? 0) : 0;
     const visUpperPitch = !useTestPose && viseme ? (viseme.upperTeethPitch ?? 0) : 0;
     const visLowerTeeth = !useTestPose && viseme ? (viseme.lowerTeeth ?? 0) : 0;
     const visLowerDepth = !useTestPose && viseme ? (viseme.lowerTeethDepth ?? 0) : 0;
     const visLowerHeight = !useTestPose && viseme ? (viseme.lowerTeethThickness ?? 0) : 0;
+    const visLowerWidth = !useTestPose && viseme ? (viseme.lowerTeethWidth ?? 0) : 0;
+    const visLowerSize = !useTestPose && viseme ? (viseme.lowerTeethSize ?? 0) : 0;
     const visLowerPitch = !useTestPose && viseme ? (viseme.lowerTeethPitch ?? 0) : 0;
 
     const exprUpperTeeth = useTestPose
@@ -5403,20 +5412,28 @@ export class ProceduralFaceRigController {
       1.2
     );
     const tgtUpperTeethHeight = THREE.MathUtils.clamp(visUpperHeight + exprUpperHeight, -1, 1);
+    const tgtUpperTeethWidth = THREE.MathUtils.clamp(visUpperWidth, -1, 1);
+    const tgtUpperTeethSize = THREE.MathUtils.clamp(visUpperSize, -1, 1);
     const tgtUpperTeethPitch = THREE.MathUtils.clamp(visUpperPitch, -1, 1);
 
     const tgtLowerTeethSlide = THREE.MathUtils.clamp(visLowerTeeth + exprLowerTeeth, -1.25, 1.25);
     const tgtLowerTeethDepth = THREE.MathUtils.clamp(visLowerDepth + exprLowerDepth, -1.2, 1.2);
     const tgtLowerTeethHeight = THREE.MathUtils.clamp(visLowerHeight + exprLowerHeight, -1, 1);
+    const tgtLowerTeethWidth = THREE.MathUtils.clamp(visLowerWidth, -1, 1);
+    const tgtLowerTeethSize = THREE.MathUtils.clamp(visLowerSize, -1, 1);
     const tgtLowerTeethPitch = THREE.MathUtils.clamp(visLowerPitch, -1, 1);
 
     this.smoothUpperTeethSlide = THREE.MathUtils.damp(this.smoothUpperTeethSlide, tgtUpperTeethSlide, 18, safeDt);
     this.smoothUpperTeethDepth = THREE.MathUtils.damp(this.smoothUpperTeethDepth, tgtUpperTeethDepth, 18, safeDt);
     this.smoothUpperTeethHeight = THREE.MathUtils.damp(this.smoothUpperTeethHeight, tgtUpperTeethHeight, 18, safeDt);
+    this.smoothUpperTeethWidth = THREE.MathUtils.damp(this.smoothUpperTeethWidth, tgtUpperTeethWidth, 18, safeDt);
+    this.smoothUpperTeethSize = THREE.MathUtils.damp(this.smoothUpperTeethSize, tgtUpperTeethSize, 18, safeDt);
     this.smoothUpperTeethPitch = THREE.MathUtils.damp(this.smoothUpperTeethPitch, tgtUpperTeethPitch, 18, safeDt);
     this.smoothLowerTeethSlide = THREE.MathUtils.damp(this.smoothLowerTeethSlide, tgtLowerTeethSlide, 18, safeDt);
     this.smoothLowerTeethDepth = THREE.MathUtils.damp(this.smoothLowerTeethDepth, tgtLowerTeethDepth, 18, safeDt);
     this.smoothLowerTeethHeight = THREE.MathUtils.damp(this.smoothLowerTeethHeight, tgtLowerTeethHeight, 18, safeDt);
+    this.smoothLowerTeethWidth = THREE.MathUtils.damp(this.smoothLowerTeethWidth, tgtLowerTeethWidth, 18, safeDt);
+    this.smoothLowerTeethSize = THREE.MathUtils.damp(this.smoothLowerTeethSize, tgtLowerTeethSize, 18, safeDt);
     this.smoothLowerTeethPitch = THREE.MathUtils.damp(this.smoothLowerTeethPitch, tgtLowerTeethPitch, 18, safeDt);
 
     if (this.upperTeethGroup || this.lowerTeethGroup) {
@@ -5431,10 +5448,13 @@ export class ProceduralFaceRigController {
           this.upperTeethRestPos.y - this.smoothUpperTeethSlide * uSpanY,
           this.upperTeethRestPos.z + this.smoothUpperTeethDepth * uSpanZ
         );
+        const uSizeScale = Math.max(0.25, 1 + this.smoothUpperTeethSize * 0.6);
+        const uWidthScale = Math.max(0.25, 1 + this.smoothUpperTeethWidth * 0.6);
+        const uHeightScale = Math.max(0.25, 1 + this.smoothUpperTeethHeight * 0.55);
         this.upperTeethGroup.scale.set(
-          this.upperTeethRestScale.x,
-          this.upperTeethRestScale.y * Math.max(0.25, 1 + this.smoothUpperTeethHeight * 0.55),
-          this.upperTeethRestScale.z
+          this.upperTeethRestScale.x * uSizeScale * uWidthScale,
+          this.upperTeethRestScale.y * uSizeScale * uHeightScale,
+          this.upperTeethRestScale.z * uSizeScale
         );
         _qTmp.setFromAxisAngle(_axisX, -this.smoothUpperTeethPitch * maxTeethPitchRad);
         this.upperTeethGroup.quaternion.copy(this.upperTeethRestQuat).multiply(_qTmp);
@@ -5448,10 +5468,13 @@ export class ProceduralFaceRigController {
           this.lowerTeethRestPos.y + this.smoothLowerTeethSlide * lSpanY,
           this.lowerTeethRestPos.z + this.smoothLowerTeethDepth * lSpanZ
         );
+        const lSizeScale = Math.max(0.25, 1 + this.smoothLowerTeethSize * 0.6);
+        const lWidthScale = Math.max(0.25, 1 + this.smoothLowerTeethWidth * 0.6);
+        const lHeightScale = Math.max(0.25, 1 + this.smoothLowerTeethHeight * 0.55);
         this.lowerTeethGroup.scale.set(
-          this.lowerTeethRestScale.x,
-          this.lowerTeethRestScale.y * Math.max(0.25, 1 + this.smoothLowerTeethHeight * 0.55),
-          this.lowerTeethRestScale.z
+          this.lowerTeethRestScale.x * lSizeScale * lWidthScale,
+          this.lowerTeethRestScale.y * lSizeScale * lHeightScale,
+          this.lowerTeethRestScale.z * lSizeScale
         );
         _qTmp.setFromAxisAngle(_axisX, this.smoothLowerTeethPitch * maxTeethPitchRad);
         this.lowerTeethGroup.quaternion.copy(this.lowerTeethRestQuat).multiply(_qTmp);
@@ -5543,7 +5566,7 @@ export class ProceduralFaceRigController {
       eye.lowerLid.rotation.x = this.smoothLowerLidRad;
     }
 
-    // 4. Procedural Tongue Vertex-Wave Deformation
+    // 4. Procedural Tongue Vertex-Wave Deformation & Overall Size
     this.smoothTongueTip = THREE.MathUtils.damp(this.smoothTongueTip, targetTongueTip, 16, safeDt);
     this.smoothTongueLift = THREE.MathUtils.damp(this.smoothTongueLift, targetTongueLift, 14, safeDt);
     this.smoothTongueOut = THREE.MathUtils.damp(this.smoothTongueOut, targetTongueOut, 14, safeDt);
@@ -5553,9 +5576,15 @@ export class ProceduralFaceRigController {
       14,
       safeDt
     );
+    this.smoothTongueWidth = THREE.MathUtils.damp(this.smoothTongueWidth, targetTongueWidth, 16, safeDt);
+    this.smoothTongueRootWidth = THREE.MathUtils.damp(this.smoothTongueRootWidth, targetTongueRootWidth, 16, safeDt);
+    this.smoothTongueTipWidth = THREE.MathUtils.damp(this.smoothTongueTipWidth, targetTongueTipWidth, 16, safeDt);
+    this.smoothTongueSize = THREE.MathUtils.damp(this.smoothTongueSize, targetTongueSize, 16, safeDt);
     this.smoothSpeechEnergy = THREE.MathUtils.damp(this.smoothSpeechEnergy, speechEnergy, 12, safeDt);
 
     if (this.tongueHandle) {
+      const tSizeScale = Math.max(0.25, 1 + this.smoothTongueSize * 0.6);
+      this.tongueHandle.mesh.scale.copy(this.tongueRestScale).multiplyScalar(tSizeScale);
       this.updateTongueVertices(this.tongueHandle);
     }
 
@@ -5822,8 +5851,7 @@ export class ProceduralFaceRigController {
   }
 
   private updateTongueVertices(handle: TongueMeshHandle) {
-    const wavePhase = this.smoothSpeechEnergy > 0.04 ? Math.round(this.elapsed * 30) : 0;
-    const sig = `${Math.round(this.smoothTongueTip * 100)}|${Math.round(this.smoothTongueLift * 100)}|${Math.round(this.smoothTongueOut * 100)}|${Math.round(this.smoothTongueFlatten * 100)}|${wavePhase}`;
+    const sig = `${Math.round(this.smoothTongueTip * 100)}|${Math.round(this.smoothTongueLift * 100)}|${Math.round(this.smoothTongueOut * 100)}|${Math.round(this.smoothTongueFlatten * 100)}|${Math.round(this.smoothTongueWidth * 100)}|${Math.round(this.smoothTongueRootWidth * 100)}|${Math.round(this.smoothTongueTipWidth * 100)}`;
     if (sig === handle.lastSig) return;
     handle.lastSig = sig;
 
@@ -5840,8 +5868,9 @@ export class ProceduralFaceRigController {
     const lift = this.smoothTongueLift;
     const out = this.smoothTongueOut;
     const flat = this.smoothTongueFlatten;
-    const waveAmp = this.smoothSpeechEnergy * hgt * 0.28;
-    const t = this.elapsed;
+    const tWidth = this.smoothTongueWidth;
+    const rootW = this.smoothTongueRootWidth;
+    const tipW = this.smoothTongueTipWidth;
 
     const count = posAttr.count;
     for (let i = 0; i < count; i++) {
@@ -5852,25 +5881,30 @@ export class ProceduralFaceRigController {
       const u = uArr[i];
       const v = vArr[i];
 
-      // Tip curl (L / T / D / N / TH): lifts front half sharply upward toward alveolar ridge
+      // Tip curl (only when explicitly set via manual sliders)
       const tipMask = smoothstep(0.32, 1.0, u);
       const tipDy = tip * tipMask * tipMask * hgt * 1.85;
       const tipDz = -Math.max(0, tip) * tipMask * tipMask * len * 0.14;
 
-      // Body lift / flatten (AA flattens down & widens slightly)
+      // Body lift / flatten
       const bodyMask = Math.sin(u * Math.PI);
       const liftDy = lift * bodyMask * hgt * 0.85 - flat * bodyMask * hgt * 0.65;
       const flatDx = v * flat * bodyMask * wid * 0.12;
 
-      // Protrude / pull back (O / U pulls back along -Z and bunches back upward)
+      // Viseme tongue width + independent root/back width + tip/front width
+      const rootWMask = 1 - smoothstep(0.05, 0.85, u);
+      const tipWMask = smoothstep(0.20, 0.95, u);
+      const rootMult = Math.max(0.2, 1 + rootW * 0.65 * rootWMask);
+      const tipMult = Math.max(0.15, 1 + tipW * 0.75 * tipWMask);
+      const bodyWMult = Math.max(0.25, 1 + tWidth * 0.45);
+      const bodyYMult = Math.max(0.35, 1 + tWidth * 0.25);
+
+      // Protrude / pull back (only when explicitly set via manual sliders)
       const outDz = out * u * len * 0.36;
       const backBunchDy = Math.max(0, -out) * Math.sin(Math.min(1, u * 1.4) * Math.PI) * hgt * 0.65;
 
-      // Organic subtle traveling speech wave
-      const waveDy = waveAmp > 1e-5 ? Math.sin(t * 11.5 - u * 4.4) * waveAmp * u : 0;
-
-      arr[i3] = rx + flatDx;
-      arr[i3 + 1] = ry + tipDy + liftDy + backBunchDy + waveDy;
+      arr[i3] = rx * rootMult * tipMult * bodyWMult + flatDx;
+      arr[i3 + 1] = ry * bodyYMult + tipDy + liftDy + backBunchDy;
       arr[i3 + 2] = rz + outDz + tipDz;
     }
 
@@ -5929,11 +5963,23 @@ export class ProceduralFaceRigController {
     this.smoothUpperTeethSlide = 0;
     this.smoothUpperTeethDepth = 0;
     this.smoothUpperTeethHeight = 0;
+    this.smoothUpperTeethWidth = 0;
+    this.smoothUpperTeethSize = 0;
     this.smoothUpperTeethPitch = 0;
     this.smoothLowerTeethSlide = 0;
     this.smoothLowerTeethDepth = 0;
     this.smoothLowerTeethHeight = 0;
+    this.smoothLowerTeethWidth = 0;
+    this.smoothLowerTeethSize = 0;
     this.smoothLowerTeethPitch = 0;
+    this.smoothTongueTip = 0;
+    this.smoothTongueLift = 0;
+    this.smoothTongueOut = 0;
+    this.smoothTongueFlatten = 0;
+    this.smoothTongueWidth = 0;
+    this.smoothTongueRootWidth = 0;
+    this.smoothTongueTipWidth = 0;
+    this.smoothTongueSize = 0;
 
     this.gizmosGroup = null;
     this.guideCurveLines = null;

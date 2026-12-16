@@ -12,6 +12,7 @@ import {
   computeCharacterMakerRigSettings,
   createCharacterPresetDoc,
 } from '../characterMakerBuilder';
+import { cloneHandGesturePresets } from '../characterMaker/handBuilder';
 import {
   buildQuadrupedMonsterMesh,
   createDefaultMonsterBlueprint,
@@ -528,6 +529,10 @@ function createVirtualInstanceWrapper(opts: {
       rigSettings.motionStrength = next.motionStrength;
       rigSettings.headMotion = next.headMotion;
       rigSettings.facingOffsetDeg = next.facingOffsetDeg;
+      rigSettings.handGesturePresets = cloneHandGesturePresets(next.handGesturePresets);
+      rigSettings.visemeLibrary = next.visemeLibrary;
+      rigSettings.visemeMouthIntensity = next.visemeMouthIntensity;
+      rigSettings.voiceMoodPresets = next.voiceMoodPresets;
       rigSettings.slotTuning = next.slotTuning ? { ...next.slotTuning } : undefined;
       controller.updateSettings(rigSettings);
     },
@@ -802,7 +807,12 @@ export function instantiateStudioActor(
     rootGroup.updateMatrixWorld(true);
     const skelInfo = inspectModelSkeleton(modelNode);
     const baseDefaults = createDefaultRigSettings(skelInfo, false);
-    rigSettingsOverride = computeCharacterMakerRigSettings(humanoidDoc, baseDefaults, undefined, true);
+    rigSettingsOverride = {
+      ...computeCharacterMakerRigSettings(humanoidDoc, baseDefaults, undefined, true),
+      ...(project?.heroHandGesturePresets
+        ? { handGesturePresets: cloneHandGesturePresets(project.heroHandGesturePresets) }
+        : {}),
+    };
   } else if (target.kind === 'builtInHero') {
     const style = project?.heroColors ?? {
       tunic: '#2D9CDB',
@@ -815,6 +825,14 @@ export function instantiateStudioActor(
     rootGroup = heroRig.group;
     modelNode = heroRig.group;
     shadowDisc = heroRig.shadowDisc;
+    if (project?.heroHandGesturePresets) {
+      const skelInfo = inspectModelSkeleton(modelNode);
+      rigSettingsOverride = {
+        ...createDefaultRigSettings(skelInfo, false),
+        armRelaxAngle: 0,
+        handGesturePresets: cloneHandGesturePresets(project.heroHandGesturePresets),
+      };
+    }
   } else if (target.kind === 'proceduralNpc') {
     heroRig = buildProceduralNpcRig(resolved.entity?.styleTint, resolved.entity?.name);
     rootGroup = heroRig.group;

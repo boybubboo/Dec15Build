@@ -11,9 +11,13 @@ export interface SavedAiProfile {
   model: string;
 }
 
+export type GeminiTtsModelId = 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts';
+
 export interface AiPreferences {
   provider: AiProviderKind;
   geminiModel: string;
+  geminiTtsModel: GeminiTtsModelId;
+  geminiApiKey: string;
   localBaseUrl: string;
   localModel: string;
   openaiBaseUrl: string;
@@ -57,6 +61,8 @@ export const DEFAULT_SAVED_PROFILES: SavedAiProfile[] = [
 export const DEFAULT_AI_PREFERENCES: AiPreferences = {
   provider: 'openaiCompat',
   geminiModel: 'gemini-4-hydrogen',
+  geminiTtsModel: 'gemini-3.8-flash-lite-tts',
+  geminiApiKey: '',
   localBaseUrl: 'http://127.0.0.1:1234/v1',
   localModel: 'qwen/qwen3.8-27b:2',
   openaiBaseUrl: DEFAULT_CHEAPER_INFERENCE_BASE_URL,
@@ -98,6 +104,10 @@ export function sanitizeAiPreferences(raw: unknown): AiPreferences {
     parsed.provider === 'openaiCompat'
       ? parsed.provider
       : DEFAULT_AI_PREFERENCES.provider;
+  const geminiTtsModel: GeminiTtsModelId =
+    parsed.geminiTtsModel === 'gemini-3.8-flash-tts'
+      ? 'gemini-3.8-flash-tts'
+      : 'gemini-3.8-flash-lite-tts';
   const temp =
     typeof parsed.temperature === 'number' && Number.isFinite(parsed.temperature)
       ? Math.max(0, Math.min(1.2, parsed.temperature))
@@ -109,6 +119,11 @@ export function sanitizeAiPreferences(raw: unknown): AiPreferences {
       typeof parsed.geminiModel === 'string' && parsed.geminiModel.trim()
         ? parsed.geminiModel.trim()
         : DEFAULT_AI_PREFERENCES.geminiModel,
+    geminiTtsModel,
+    geminiApiKey:
+      typeof parsed.geminiApiKey === 'string'
+        ? parsed.geminiApiKey.trim()
+        : DEFAULT_AI_PREFERENCES.geminiApiKey,
     localBaseUrl:
       typeof parsed.localBaseUrl === 'string' && parsed.localBaseUrl.trim()
         ? parsed.localBaseUrl.trim()
@@ -207,7 +222,11 @@ export async function saveAiPreferencesToServer(
   const sanitized = sanitizeAiPreferences(prefs);
   saveAiPreferences(sanitized);
   try {
-    const { openaiApiKey: localOverrideKey, ...serverSafePrefs } = sanitized;
+    const {
+      openaiApiKey: localOverrideKey,
+      geminiApiKey: localGeminiKey,
+      ...serverSafePrefs
+    } = sanitized;
     const res = await fetch('/api/ai/preferences', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -221,6 +240,7 @@ export async function saveAiPreferencesToServer(
         const confirmed = sanitizeAiPreferences({
           ...(json.preferences as Record<string, unknown>),
           openaiApiKey: localOverrideKey,
+          geminiApiKey: localGeminiKey,
         });
         saveAiPreferences(confirmed);
         return confirmed;
@@ -257,6 +277,7 @@ export async function hydrateAiPreferencesFromServer(): Promise<AiPreferences | 
       const merged = sanitizeAiPreferences({
         ...(json.preferences as Record<string, unknown>),
         openaiApiKey: existingLocal.openaiApiKey,
+        geminiApiKey: existingLocal.geminiApiKey,
       });
       saveAiPreferences(merged);
       listeners.forEach((cb) => cb());
@@ -434,6 +455,9 @@ export async function parseAiPreferencesConfigFile(
     if (typeof rec.apiKey === 'string' && !rec.openaiApiKey) {
       candidate.openaiApiKey = rec.apiKey;
     }
+    if (typeof rec.geminiApiKey === 'string') {
+      candidate.geminiApiKey = rec.geminiApiKey;
+    }
     if (typeof rec.baseUrl === 'string' && !rec.openaiBaseUrl) {
       candidate.openaiBaseUrl = rec.baseUrl;
     }
@@ -463,19 +487,21 @@ export async function parseAiPreferencesConfigFile(
 
   const envApiKey =
     envMap.CHEAPER_INFERENCE_API_KEY || envMap.OPENAI_COMPAT_API_KEY || '';
+  const envGeminiKey = envMap.GEMINI_API_KEY || '';
   const envBaseUrl = envMap.OPENAI_COMPAT_BASE_URL || '';
   const envModel = envMap.OPENAI_COMPAT_MODEL || '';
 
-  if (!envApiKey && !envBaseUrl && !envModel) {
+  if (!envApiKey && !envBaseUrl && !envModel && !envGeminiKey) {
     throw new Error(
-      'File did not contain Maker AI config JSON or CHEAPER_INFERENCE_API_KEY entries.'
+      'File did not contain Maker AI config JSON or CHEAPER_INFERENCE_API_KEY / GEMINI_API_KEY entries.'
     );
   }
 
   return sanitizeAiPreferences({
     ...currentPrefs,
-    provider: 'openaiCompat',
+    ...(envApiKey || envBaseUrl || envModel ? { provider: 'openaiCompat' } : {}),
     ...(envApiKey ? { openaiApiKey: envApiKey } : {}),
+    ...(envGeminiKey ? { geminiApiKey: envGeminiKey } : {}),
     ...(envBaseUrl ? { openaiBaseUrl: envBaseUrl } : {}),
     ...(envModel ? { openaiModel: envModel } : {}),
   });
@@ -842,7 +868,12 @@ export async function runContextualAiGeneration(params: {
       provider: prefs.provider,
       model: prefs.provider === 'gemini' ? prefs.geminiModel : prefs.openaiModel,
       customBaseUrl: prefs.provider === 'openaiCompat' ? prefs.openaiBaseUrl : undefined,
-      apiKey: prefs.provider === 'openaiCompat' ? prefs.openaiApiKey : undefined,
+      apiKey:
+        prefs.provider === 'openaiCompat'
+          ? prefs.openaiApiKey || undefined
+          : prefs.provider === 'gemini'
+          ? prefs.geminiApiKey || undefined
+          : undefined,
       systemPrompt,
       userPrompt,
       temperature: prefs.temperature,

@@ -19,6 +19,54 @@ const ALLOWED_GEMINI_MODELS = new Set([
   'gemini-2.5-pro',
 ]);
 
+const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const ALLOWED_TTS_MODELS = new Set([
+  'gemini-3.8-flash-lite-tts',
+  'gemini-3.8-flash-tts',
+]);
+const ALLOWED_TTS_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+
+function getGeminiApiKey(candidateKey?: unknown): string {
+  if (typeof candidateKey === 'string' && candidateKey.trim()) {
+    return candidateKey.trim();
+  }
+  let key = process.env.GEMINI_API_KEY?.trim() || '';
+  if (!key) {
+    try {
+      const envPath = path.resolve(__dirname, '.env');
+      if (fs.existsSync(envPath)) {
+        const content = fs.readFileSync(envPath, 'utf-8');
+        const match = content.match(/^GEMINI_API_KEY\s*=\s*(.+)$/m);
+        if (match && match[1].trim()) {
+          key = match[1].trim().replace(/^['"]|['"]$/g, '');
+          process.env.GEMINI_API_KEY = key;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return key;
+}
+
+// Audio transcription and TTS require v1beta (@google/genai >= 3.0.0 defaults to v1).
+let audioAiClient: GoogleGenAI | null = null;
+let audioAiKey = '';
+
+function getAudioAi(candidateKey?: unknown): GoogleGenAI | null {
+  const apiKey = getGeminiApiKey(candidateKey);
+  if (!apiKey) return null;
+  if (!audioAiClient || audioAiKey !== apiKey) {
+    audioAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    audioAiKey = apiKey;
+  }
+  return audioAiClient;
+}
+
 function isDisallowedHostname(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;
@@ -325,6 +373,10 @@ async function startServer(): Promise<void> {
         typeof rec.geminiModel === 'string' && rec.geminiModel.trim()
           ? rec.geminiModel.trim().slice(0, 120)
           : 'gemini-4-hydrogen',
+      geminiTtsModel:
+        rec.geminiTtsModel === 'gemini-3.8-flash-tts'
+          ? 'gemini-3.8-flash-tts'
+          : 'gemini-3.8-flash-lite-tts',
       localBaseUrl:
         typeof rec.localBaseUrl === 'string' && rec.localBaseUrl.trim()
           ? rec.localBaseUrl.trim().slice(0, 300)
@@ -460,7 +512,7 @@ async function startServer(): Promise<void> {
       process.env.OPENAI_COMPAT_MODEL?.trim() || DEFAULT_OPENAI_COMPAT_MODEL;
 
     res.json({
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      geminiConfigured: Boolean(getGeminiApiKey()),
       openaiCompatConfigured: Boolean(getOpenAiCompatApiKey()),
       defaultOpenAiBaseUrl,
       defaultOpenAiModel,
@@ -487,12 +539,12 @@ async function startServer(): Promise<void> {
     }
 
     if (provider === 'gemini') {
-      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      const apiKey = getGeminiApiKey(body.apiKey);
       if (!apiKey) {
         // Note: Use 422 instead of 503 because Nginx proxy_intercept_errors rewrites 502/503/504 to 200 /warmup.html
         res.status(422).json({
           error:
-            'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets or switch to Local AI (Ollama/LM Studio).',
+            'GEMINI_API_KEY is not configured on the server. Enter an override key in AI Preferences (Gemini Voice TTS / Text) or add it in Settings > Secrets.',
         });
         return;
       }
@@ -671,6 +723,244 @@ async function startServer(): Promise<void> {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'OpenAI-compatible request failed.';
       res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/tts', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      text?: unknown;
+      voice?: unknown;
+      style?: unknown;
+      model?: unknown;
+      language?: unknown;
+      mode?: unknown;
+      speakers?: unknown;
+      mimeType?: unknown;
+      sampleRate?: unknown;
+      bitRate?: unknown;
+      temperature?: unknown;
+      seed?: unknown;
+      apiKey?: unknown;
+    };
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 2400) : '';
+    if (!text) {
+      res.status(400).json({ error: 'Dialogue text is required to generate human speech.' });
+      return;
+    }
+
+    const audioAi = getAudioAi(body.apiKey);
+    if (!audioAi) {
+      // Note: Use 422 instead of 503 because Nginx proxy_intercept_errors rewrites 502/503/504 to 200 /warmup.html
+      res.status(422).json({
+        error:
+          'GEMINI_API_KEY is not configured on the server. Paste your Gemini key in AI Preferences (Gemini Voice TTS) or add it in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const requestedVoice = typeof body.voice === 'string' ? body.voice.trim() : '';
+    const voice = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : 'Kore';
+    const style = typeof body.style === 'string' ? body.style.trim().slice(0, 400) : '';
+    const language =
+      typeof body.language === 'string' && /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(body.language.trim())
+        ? body.language.trim()
+        : 'en-US';
+
+    const rawSpeakers = Array.isArray(body.speakers) ? body.speakers : [];
+    const normalizedSpeakers = rawSpeakers
+      .slice(0, 4)
+      .map((item, idx) => {
+        const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const spkName =
+          typeof rec.speaker === 'string' && rec.speaker.trim()
+            ? rec.speaker.trim().slice(0, 40)
+            : `Speaker ${idx + 1}`;
+        const spkVoice =
+          typeof rec.voice === 'string' && ALLOWED_TTS_VOICES.has(rec.voice.trim())
+            ? rec.voice.trim()
+            : idx % 2 === 0
+            ? 'Puck'
+            : 'Kore';
+        const spkStyle = typeof rec.style === 'string' ? rec.style.trim().slice(0, 240) : '';
+        const spkLang =
+          typeof rec.language === 'string' &&
+          /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(rec.language.trim())
+            ? rec.language.trim()
+            : language;
+        return { speaker: spkName, voice: spkVoice, style: spkStyle, language: spkLang };
+      })
+      .filter((s, idx, arr) => arr.findIndex((x) => x.speaker.toLowerCase() === s.speaker.toLowerCase()) === idx);
+
+    const isMultiSpeaker = body.mode === 'multi' && normalizedSpeakers.length >= 2;
+    const hasExpressiveMarkup =
+      /<(?:laugh|gasp|breath|sigh|chuckle|groan|cough|yawn)>|\|[a-z]+\|/i.test(text);
+    const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
+    const model =
+      isMultiSpeaker || hasExpressiveMarkup
+        ? 'gemini-3.8-flash-tts'
+        : ALLOWED_TTS_MODELS.has(requestedModel)
+        ? requestedModel
+        : DEFAULT_TTS_MODEL;
+
+    const ALLOWED_AUDIO_MIMES = new Set(['audio/wav', 'audio/mp3', 'audio/ogg_opus']);
+    const reqMime = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'audio/wav';
+    const targetMime = ALLOWED_AUDIO_MIMES.has(reqMime) ? reqMime : 'audio/wav';
+    const ALLOWED_SAMPLE_RATES = new Set([8000, 16000, 24000]);
+    const reqSampleRate =
+      typeof body.sampleRate === 'number' && ALLOWED_SAMPLE_RATES.has(body.sampleRate)
+        ? body.sampleRate
+        : undefined;
+    const reqBitRate =
+      typeof body.bitRate === 'number' && Number.isFinite(body.bitRate)
+        ? Math.max(24000, Math.min(320000, Math.round(body.bitRate)))
+        : undefined;
+
+    const useCustomResponseFormat =
+      targetMime !== 'audio/wav' || (reqSampleRate !== undefined && reqSampleRate !== 24000);
+    const responseFormat: {
+      type: 'audio';
+      mime_type?: string;
+      sample_rate?: number;
+      bit_rate?: number;
+    } = useCustomResponseFormat
+      ? {
+          type: 'audio',
+          mime_type: targetMime,
+          ...(reqSampleRate ? { sample_rate: reqSampleRate } : {}),
+          ...(reqBitRate && targetMime !== 'audio/wav' ? { bit_rate: reqBitRate } : {}),
+        }
+      : { type: 'audio' };
+
+    const temperature =
+      typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+        ? Math.max(0, Math.min(1.5, body.temperature))
+        : undefined;
+    const seed =
+      typeof body.seed === 'number' && Number.isInteger(body.seed) && body.seed >= 0
+        ? Math.min(2147483647, body.seed)
+        : undefined;
+
+    const inputBlocks = (() => {
+      if (!isMultiSpeaker) {
+        return [
+          {
+            type: 'text' as const,
+            text,
+            ...(style
+              ? {
+                  annotations: [
+                    {
+                      type: 'speech_metadata' as const,
+                      style,
+                    },
+                  ],
+                }
+              : {}),
+          },
+        ];
+      }
+
+      const rawLines = text
+        .split(/\r?\n+/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const blocks: Array<{
+        type: 'text';
+        text: string;
+        annotations: Array<{ type: 'speech_metadata'; speaker: string; style?: string }>;
+      }> = [];
+      let fallbackIdx = 0;
+
+      for (const line of rawLines.length > 0 ? rawLines : [text]) {
+        const prefixMatch = line.match(/^([^:]{1,40}):\s*(.+)$/);
+        let matchedSpeaker = normalizedSpeakers[fallbackIdx % normalizedSpeakers.length];
+        let spokenLine = line;
+        if (prefixMatch) {
+          const prefixLower = prefixMatch[1].trim().toLowerCase();
+          const exact = normalizedSpeakers.find(
+            (s) => s.speaker.toLowerCase() === prefixLower
+          );
+          if (exact) {
+            matchedSpeaker = exact;
+            spokenLine = `${exact.speaker}: ${prefixMatch[2].trim()}`;
+          } else {
+            spokenLine = `${matchedSpeaker.speaker}: ${prefixMatch[2].trim()}`;
+          }
+        } else {
+          spokenLine = `${matchedSpeaker.speaker}: ${line}`;
+        }
+        const effectiveStyle = matchedSpeaker.style || style;
+        blocks.push({
+          type: 'text',
+          text: spokenLine,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              speaker: matchedSpeaker.speaker,
+              ...(effectiveStyle ? { style: effectiveStyle } : {}),
+            },
+          ],
+        });
+        fallbackIdx += 1;
+      }
+      return blocks;
+    })();
+
+    const speechConfig = isMultiSpeaker
+      ? {
+          speakers: normalizedSpeakers.map((s) => ({
+            speaker: s.speaker,
+            voice: s.voice,
+            language: s.language,
+          })),
+        }
+      : [
+          {
+            language,
+            voice,
+          },
+        ];
+
+    try {
+      const interaction = await audioAi.interactions.create({
+        model,
+        input: inputBlocks,
+        response_format: responseFormat,
+        generation_config: {
+          speech_config: speechConfig,
+          ...(temperature !== undefined ? { temperature } : {}),
+          ...(seed !== undefined ? { seed } : {}),
+        },
+        store: false,
+      });
+
+      const audio = interaction.output_audio;
+      if (!audio?.data) {
+        res.status(422).json({
+          error: 'Gemini TTS did not return audio data for this script. Try revising the text.',
+        });
+        return;
+      }
+
+      res.json({
+        audioBase64: audio.data,
+        mimeType: audio.mime_type || targetMime || 'audio/wav',
+        voice: isMultiSpeaker
+          ? normalizedSpeakers.map((s) => `${s.speaker} (${s.voice})`).join(' & ')
+          : voice,
+        model,
+      });
+    } catch (err) {
+      const statusRaw =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 500;
+      const safeStatus =
+        statusRaw === 502 || statusRaw === 503 || statusRaw === 504 || statusRaw < 400 || statusRaw > 599
+          ? 500
+          : statusRaw;
+      const msg = err instanceof Error ? err.message : 'Gemini TTS request failed.';
+      res.status(safeStatus).json({ error: msg });
     }
   });
 

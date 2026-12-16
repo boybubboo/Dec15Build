@@ -105,6 +105,8 @@ import type {
   CustomRigSettings,
   FaceAnchorId,
   FaceRigTestPose,
+  HandGesturePresetId,
+  HandPoseState,
   HeldHandKind,
   KeyframeHandPoses,
   LogicChainStep,
@@ -145,7 +147,9 @@ import { PropPlacementPanel } from '../logic/PropPlacementPanel';
 import { HandPoseControlsCard, type HandEditTarget } from '../motion/HandPoseControlsCard';
 import {
   HAND_GESTURE_PRESETS,
+  cloneHandGesturePresets,
   getHandGesturePresetPose,
+  normalizeHandPoseState,
 } from '../../three/characterMaker/handBuilder';
 import {
   RigPreviewStage,
@@ -798,6 +802,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [rigPaused, setRigPaused] = useState<boolean>(false);
   const [rigPreviewSlot, setRigPreviewSlot] = useState<CustomClipSlot>('idle');
   const [rigBindPose, setRigBindPose] = useState<boolean>(false);
+  const [rigHandTestPoses, setRigHandTestPoses] = useState<KeyframeHandPoses>({});
   const [rigSubTab, setRigSubTab] = useState<'body' | 'facial'>('body');
   const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId | null>('eyeL');
   const [selectedFaceAnchors, setSelectedFaceAnchors] = useState<FaceAnchorId[]>(['eyeL']);
@@ -849,7 +854,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [showViewPopover, setShowViewPopover] = useState(false);
   const [showGizmoPopover, setShowGizmoPopover] = useState(false);
   const [showTimelineProTools, setShowTimelineProTools] = useState(false);
-  const [showHandProSection, setShowHandProSection] = useState(false);
+  const [showHandProSection, setShowHandProSection] = useState(true);
   const [showSlotsProSection, setShowSlotsProSection] = useState(false);
 
   // Chained Logic Motions Inspector state
@@ -1052,7 +1057,15 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       if (cachedInfo) return resolveRigSettings(cachedInfo, selectedAsset);
       if (selectedAsset.rigSettings) return selectedAsset.rigSettings;
     }
-    if (runtimeInfo?.rigSettings) return runtimeInfo.rigSettings;
+    const heroPresetOverrides = store.currentProject?.heroHandGesturePresets;
+    if (runtimeInfo?.rigSettings) {
+      return heroPresetOverrides
+        ? {
+            ...runtimeInfo.rigSettings,
+            handGesturePresets: cloneHandGesturePresets(heroPresetOverrides),
+          }
+        : runtimeInfo.rigSettings;
+    }
     return {
       mode: 'procedural',
       boneMap: {},
@@ -1065,8 +1078,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       motionStrength: 1,
       headMotion: 1,
       facingOffsetDeg: 0,
+      ...(heroPresetOverrides
+        ? { handGesturePresets: cloneHandGesturePresets(heroPresetOverrides) }
+        : {}),
     };
-  }, [selectedAsset, cachedInfo, runtimeInfo]);
+  }, [selectedAsset, cachedInfo, runtimeInfo, store.currentProject?.heroHandGesturePresets]);
 
   useEffect(() => {
     if (studioMode !== 'rig') {
@@ -2221,6 +2237,99 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       flashToast(`${sideLabel} reset to automatic grip`);
     },
     [cloneHandPosesOpt, flashToast]
+  );
+
+  const handleSaveHandGesturePreset = useCallback(
+    (presetId: HandGesturePresetId, pose: HandPoseState) => {
+      const n = normalizeHandPoseState(pose);
+      const cleanPose: HandPoseState = {
+        fingerBend: n.fingerBend,
+        thumbBend: n.thumbBend,
+        indexBend: n.indexBend,
+        middleBend: n.middleBend,
+        ringBend: n.ringBend,
+        pinkyBend: n.pinkyBend,
+        preset: presetId,
+      };
+      const label = HAND_GESTURE_PRESETS.find((p) => p.id === presetId)?.label ?? presetId;
+      if (selectedAsset) {
+        const baseRig = effectiveRig ?? selectedAsset.rigSettings;
+        const nextPresets = cloneHandGesturePresets({
+          ...(baseRig?.handGesturePresets ?? {}),
+          [presetId]: cleanPose,
+        });
+        const nextRig: CustomRigSettings = {
+          ...(baseRig ?? {
+            mode: 'procedural',
+            boneMap: {},
+            limbSwingAxis: 'auto',
+            armRelaxAngle: 0,
+            armSpreadAngle: 0,
+            idleArmSpreadAngle: 0,
+            mirrorArmRelax: true,
+            mirrorLimbSwing: false,
+            motionStrength: 1,
+            headMotion: 1,
+            facingOffsetDeg: 0,
+          }),
+          handGesturePresets: nextPresets,
+        };
+        setGaitRigDraft((prev) =>
+          prev ? { ...prev, handGesturePresets: nextPresets } : null
+        );
+        void store.updateCustomAssetMeta({
+          ...selectedAsset,
+          rigSettings: nextRig,
+        });
+        flashToast(`Saved over "${label}" preset for ${selectedAsset.name}`);
+      } else if (store.currentProject) {
+        const nextPresets = cloneHandGesturePresets({
+          ...(store.currentProject.heroHandGesturePresets ?? {}),
+          [presetId]: cleanPose,
+        });
+        store.updateProject('save hand gesture preset', (p) => ({
+          ...p,
+          heroHandGesturePresets: nextPresets,
+        }));
+        flashToast(`Saved over "${label}" preset`);
+      }
+    },
+    [selectedAsset, effectiveRig, store, flashToast]
+  );
+
+  const handleResetHandGesturePreset = useCallback(
+    (presetId: HandGesturePresetId) => {
+      const label = HAND_GESTURE_PRESETS.find((p) => p.id === presetId)?.label ?? presetId;
+      if (selectedAsset) {
+        const baseRig = effectiveRig ?? selectedAsset.rigSettings;
+        if (!baseRig?.handGesturePresets?.[presetId]) return;
+        const nextMap = { ...baseRig.handGesturePresets };
+        delete nextMap[presetId];
+        const nextPresets = cloneHandGesturePresets(nextMap);
+        const nextRig: CustomRigSettings = {
+          ...baseRig,
+          handGesturePresets: nextPresets,
+        };
+        setGaitRigDraft((prev) =>
+          prev ? { ...prev, handGesturePresets: nextPresets } : null
+        );
+        void store.updateCustomAssetMeta({
+          ...selectedAsset,
+          rigSettings: nextRig,
+        });
+        flashToast(`Restored default "${label}" preset`);
+      } else if (store.currentProject?.heroHandGesturePresets?.[presetId]) {
+        const nextMap = { ...store.currentProject.heroHandGesturePresets };
+        delete nextMap[presetId];
+        const nextPresets = cloneHandGesturePresets(nextMap);
+        store.updateProject('reset hand gesture preset', (p) => ({
+          ...p,
+          heroHandGesturePresets: nextPresets,
+        }));
+        flashToast(`Restored default "${label}" preset`);
+      }
+    },
+    [selectedAsset, effectiveRig, store, flashToast]
   );
 
   const handleScrub = useCallback(
@@ -3678,6 +3787,14 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           store={store}
           initialActorId={selectedActor?.id}
           openFaceSetupNonce={openFaceSetupNonce}
+          onSelectActor={(nextId) => {
+            const found = studioActors.find((a) => a.id === nextId);
+            if (!found) return;
+            setSelectedActorId(found.id);
+            setCategoryFilter((cur) => (cur !== 'all' && cur !== found.category ? found.category : cur));
+            store.setMotionActorTarget(found.target);
+            store.setMotionAssetId(found.target.kind === 'customAsset' ? found.target.assetId : null);
+          }}
           onOpenFacialRigSetup={() => {
             setRigTestOverride(null);
             setIsPlaying(false);
@@ -4409,6 +4526,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 }
                 holdBodyStill={isFacialRigActive}
                 bindPose={studioMode === 'rig' && !isFacialRigActive && !rigTestOverride && rigBindPose}
+                handTestPoses={
+                  studioMode === 'rig' && !isFacialRigActive && (rigHandTestPoses.right || rigHandTestPoses.left)
+                    ? rigHandTestPoses
+                    : null
+                }
                 suppressEmbeddedClips={isFacialRigActive}
                 showSkeleton={showSkeleton && !isFacialRigActive}
                 cameraPreset={cameraPreset}
@@ -5256,6 +5378,10 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 setRigBindPose(false);
                 setRigPreviewSlot(slot);
               }}
+              handTestPoses={rigHandTestPoses}
+              onChangeHandTestPoses={setRigHandTestPoses}
+              onSaveHandGesturePreset={handleSaveHandGesturePreset}
+              onResetHandGesturePreset={handleResetHandGesturePreset}
               onEnableSkeletonView={() => setShowSkeleton(true)}
               onProceedToAnimate={() => {
                 setRigTestOverride(null);
@@ -6059,6 +6185,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     <div className="p-2.5 pt-0">
                       <HandPoseControlsCard
                         handPoses={workingHandPoses}
+                        presetOverrides={effectiveRig?.handGesturePresets}
                         hasHeldProp={Boolean(canPlaceActiveProp)}
                         hasActiveKeyframe={Boolean(activeKeyframe)}
                         playheadPct={Math.round(playhead * 100)}
@@ -6068,6 +6195,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                           ).length
                         }
                         onChangeHandPoses={handleChangeWorkingHandPoses}
+                        onSavePreset={handleSaveHandGesturePreset}
+                        onResetPreset={handleResetHandGesturePreset}
                         onKeyHandAtPlayhead={handleKeyHandAtPlayhead}
                         onApplyHandToWholeMove={handleApplyHandToWholeMove}
                         onClearHandKeysInMove={handleClearHandKeysInMove}

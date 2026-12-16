@@ -72,6 +72,8 @@ interface ExternalBoneRigPart {
   forwardAxisParent: THREE.Vector3;
   /** Character-space +Y (up) axis expressed in bone local coordinates (unit vector) for vertical height scaling. */
   upAxisBoneLocal: THREE.Vector3;
+  /** Character-space +X (right/left width) axis expressed in bone local coordinates (unit vector) for horizontal width scaling. */
+  rightAxisBoneLocal: THREE.Vector3;
   /** Scale-compensated character-space +Y (up) displacement vector in bone.parent local units for slider=1.0. */
   upTravelParent: THREE.Vector3;
   /** Scale-compensated character-space +Z (forward) displacement vector in bone.parent local units for slider=1.0. */
@@ -188,9 +190,16 @@ export interface MouthAnimTargets {
   curLowerTeethDepth: number;
   curUpperTeethThickness: number;
   curLowerTeethThickness: number;
+  curUpperTeethWidth: number;
+  curLowerTeethWidth: number;
+  curUpperTeethSize: number;
+  curLowerTeethSize: number;
   upperTeethRootY: number;
   lowerTeethRootY: number;
   curTongueWidth: number;
+  curTongueRootWidth: number;
+  curTongueTipWidth: number;
+  curTongueSize: number;
   curTongueOut: number;
   curTongueLift: number;
   curTongueTip: number;
@@ -245,6 +254,65 @@ function teethBoundY(obj: THREE.Object3D | null, edge: 'min' | 'max'): number {
   if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
   const box = mesh.geometry.boundingBox;
   return box ? box[edge].y : 0;
+}
+
+function smoothstepRange(edge0: number, edge1: number, x: number): number {
+  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+interface NativeTongueWidthCache {
+  restPositions: Float32Array;
+  uCoords: Float32Array;
+  lastSig: string;
+}
+
+function deformNativeTongueWidth(obj: THREE.Object3D, rootW: number, tipW: number) {
+  const mesh = obj as THREE.Mesh;
+  const geo = mesh.geometry as THREE.BufferGeometry | undefined;
+  if (!geo) return;
+  const posAttr = geo.attributes.position as THREE.BufferAttribute | undefined;
+  if (!posAttr) return;
+
+  let cache = geo.userData._nativeTongueWidthCache as NativeTongueWidthCache | undefined;
+  if (!cache) {
+    if (Math.abs(rootW) < 1e-4 && Math.abs(tipW) < 1e-4) return;
+    const count = posAttr.count;
+    const arr = posAttr.array as Float32Array;
+    const restPositions = new Float32Array(arr);
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const z = restPositions[i * 3 + 2];
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    const spanZ = Math.max(1e-5, maxZ - minZ);
+    const uCoords = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      uCoords[i] = THREE.MathUtils.clamp((restPositions[i * 3 + 2] - minZ) / spanZ, 0, 1);
+    }
+    cache = { restPositions, uCoords, lastSig: '0|0' };
+    geo.userData._nativeTongueWidthCache = cache;
+  }
+
+  const sig = `${Math.round(rootW * 200)}|${Math.round(tipW * 200)}`;
+  if (sig === cache.lastSig) return;
+  cache.lastSig = sig;
+
+  const arr = posAttr.array as Float32Array;
+  const rest = cache.restPositions;
+  const uCoords = cache.uCoords;
+  const count = posAttr.count;
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3;
+    const u = uCoords[i];
+    const rootMask = 1 - smoothstepRange(0.05, 0.85, u);
+    const tipMask = smoothstepRange(0.20, 0.95, u);
+    const mult = Math.max(0.2, 1 + rootW * 0.65 * rootMask) * Math.max(0.15, 1 + tipW * 0.75 * tipMask);
+    arr[i3] = rest[i3] * mult;
+  }
+  posAttr.needsUpdate = true;
 }
 
 /**
@@ -624,6 +692,7 @@ function captureExternalBoneRigPart(
   bone.getWorldQuaternion(_tmpQuatC); // bone -> world
   _tmpQuatC.invert().multiply(_tmpQuatA); // charRoot -> bone local
   const upAxisBoneLocal = _charY.clone().applyQuaternion(_tmpQuatC).normalize();
+  const rightAxisBoneLocal = _charX.clone().applyQuaternion(_tmpQuatC).normalize();
   if (bone.parent) {
     bone.parent.getWorldQuaternion(_tmpQuatB); // parent -> world
     bone.parent.getWorldScale(_tmpParentScale);
@@ -668,6 +737,7 @@ function captureExternalBoneRigPart(
     localZAxisParent,
     forwardAxisParent,
     upAxisBoneLocal,
+    rightAxisBoneLocal,
     upTravelParent,
     forwardTravelParent,
   };
@@ -1375,9 +1445,16 @@ export function collectMouthAnimTargets(
     curLowerTeethDepth: 0,
     curUpperTeethThickness: 0,
     curLowerTeethThickness: 0,
+    curUpperTeethWidth: 0,
+    curLowerTeethWidth: 0,
+    curUpperTeethSize: 0,
+    curLowerTeethSize: 0,
     upperTeethRootY: teethBoundY(upperTeeth, 'max'),
     lowerTeethRootY: teethBoundY(lowerTeeth, 'min'),
     curTongueWidth: 0,
+    curTongueRootWidth: 0,
+    curTongueTipWidth: 0,
+    curTongueSize: 0,
     curTongueOut: 0,
     curTongueLift: 0,
     curTongueTip: 0,
@@ -1455,9 +1532,16 @@ export function applySpeechVisemeToMouth(
   const tgtLowerTeethDepth = frame.isSpeaking ? THREE.MathUtils.clamp(frame.lowerTeethDepth ?? 0, -1, 1) : 0;
   const tgtUpperTeethThickness = frame.isSpeaking ? THREE.MathUtils.clamp(frame.upperTeethThickness ?? 0, -1, 1) : 0;
   const tgtLowerTeethThickness = frame.isSpeaking ? THREE.MathUtils.clamp(frame.lowerTeethThickness ?? 0, -1, 1) : 0;
+  const tgtUpperTeethWidth = frame.isSpeaking ? THREE.MathUtils.clamp(frame.upperTeethWidth ?? 0, -1, 1) : 0;
+  const tgtLowerTeethWidth = frame.isSpeaking ? THREE.MathUtils.clamp(frame.lowerTeethWidth ?? 0, -1, 1) : 0;
+  const tgtUpperTeethSize = frame.isSpeaking ? THREE.MathUtils.clamp(frame.upperTeethSize ?? 0, -1, 1) : 0;
+  const tgtLowerTeethSize = frame.isSpeaking ? THREE.MathUtils.clamp(frame.lowerTeethSize ?? 0, -1, 1) : 0;
   const tgtUpperTeethPitch = frame.isSpeaking ? THREE.MathUtils.clamp(frame.upperTeethPitch ?? 0, -1, 1) : 0;
   const tgtLowerTeethPitch = frame.isSpeaking ? THREE.MathUtils.clamp(frame.lowerTeethPitch ?? 0, -1, 1) : 0;
   const tgtTongueWidth = frame.isSpeaking ? THREE.MathUtils.clamp(frame.tongueWidth ?? 0, -1, 1) : 0;
+  const tgtTongueRootWidth = frame.isSpeaking ? THREE.MathUtils.clamp(frame.tongueRootWidth ?? 0, -1, 1) : 0;
+  const tgtTongueTipWidth = frame.isSpeaking ? THREE.MathUtils.clamp(frame.tongueTipWidth ?? 0, -1, 1) : 0;
+  const tgtTongueSize = frame.isSpeaking ? THREE.MathUtils.clamp(frame.tongueSize ?? 0, -1, 1) : 0;
   const tgtTongueOut = frame.isSpeaking ? THREE.MathUtils.clamp(frame.tongueOut ?? 0, -1, 1) : 0;
   const tgtTongueLift = frame.isSpeaking ? THREE.MathUtils.clamp(frame.tongueLift ?? 0, -1, 1) : 0;
   const tgtTongueTip = frame.isSpeaking ? THREE.MathUtils.clamp(frame.tongueTip ?? 0, -1, 1) : 0;
@@ -1504,9 +1588,16 @@ export function applySpeechVisemeToMouth(
   targets.curLowerTeethDepth = THREE.MathUtils.damp(targets.curLowerTeethDepth, tgtLowerTeethDepth, 60, safeDt);
   targets.curUpperTeethThickness = THREE.MathUtils.damp(targets.curUpperTeethThickness, tgtUpperTeethThickness, 60, safeDt);
   targets.curLowerTeethThickness = THREE.MathUtils.damp(targets.curLowerTeethThickness, tgtLowerTeethThickness, 60, safeDt);
+  targets.curUpperTeethWidth = THREE.MathUtils.damp(targets.curUpperTeethWidth, tgtUpperTeethWidth, 60, safeDt);
+  targets.curLowerTeethWidth = THREE.MathUtils.damp(targets.curLowerTeethWidth, tgtLowerTeethWidth, 60, safeDt);
+  targets.curUpperTeethSize = THREE.MathUtils.damp(targets.curUpperTeethSize, tgtUpperTeethSize, 60, safeDt);
+  targets.curLowerTeethSize = THREE.MathUtils.damp(targets.curLowerTeethSize, tgtLowerTeethSize, 60, safeDt);
   targets.curUpperTeethPitch = THREE.MathUtils.damp(targets.curUpperTeethPitch, tgtUpperTeethPitch, 60, safeDt);
   targets.curLowerTeethPitch = THREE.MathUtils.damp(targets.curLowerTeethPitch, tgtLowerTeethPitch, 60, safeDt);
   targets.curTongueWidth = THREE.MathUtils.damp(targets.curTongueWidth, tgtTongueWidth, 60, safeDt);
+  targets.curTongueRootWidth = THREE.MathUtils.damp(targets.curTongueRootWidth, tgtTongueRootWidth, 60, safeDt);
+  targets.curTongueTipWidth = THREE.MathUtils.damp(targets.curTongueTipWidth, tgtTongueTipWidth, 60, safeDt);
+  targets.curTongueSize = THREE.MathUtils.damp(targets.curTongueSize, tgtTongueSize, 60, safeDt);
   targets.curTongueOut = THREE.MathUtils.damp(targets.curTongueOut, tgtTongueOut, 60, safeDt);
   targets.curTongueLift = THREE.MathUtils.damp(targets.curTongueLift, tgtTongueLift, 60, safeDt);
   targets.curTongueTip = THREE.MathUtils.damp(targets.curTongueTip, tgtTongueTip, 60, safeDt);
@@ -1541,9 +1632,16 @@ export function applySpeechVisemeToMouth(
     if (Math.abs(targets.curLowerTeethDepth) < 1e-4) targets.curLowerTeethDepth = 0;
     if (Math.abs(targets.curUpperTeethThickness) < 1e-4) targets.curUpperTeethThickness = 0;
     if (Math.abs(targets.curLowerTeethThickness) < 1e-4) targets.curLowerTeethThickness = 0;
+    if (Math.abs(targets.curUpperTeethWidth) < 1e-4) targets.curUpperTeethWidth = 0;
+    if (Math.abs(targets.curLowerTeethWidth) < 1e-4) targets.curLowerTeethWidth = 0;
+    if (Math.abs(targets.curUpperTeethSize) < 1e-4) targets.curUpperTeethSize = 0;
+    if (Math.abs(targets.curLowerTeethSize) < 1e-4) targets.curLowerTeethSize = 0;
     if (Math.abs(targets.curUpperTeethPitch) < 1e-4) targets.curUpperTeethPitch = 0;
     if (Math.abs(targets.curLowerTeethPitch) < 1e-4) targets.curLowerTeethPitch = 0;
     if (Math.abs(targets.curTongueWidth) < 1e-4) targets.curTongueWidth = 0;
+    if (Math.abs(targets.curTongueRootWidth) < 1e-4) targets.curTongueRootWidth = 0;
+    if (Math.abs(targets.curTongueTipWidth) < 1e-4) targets.curTongueTipWidth = 0;
+    if (Math.abs(targets.curTongueSize) < 1e-4) targets.curTongueSize = 0;
     if (Math.abs(targets.curTongueOut) < 1e-4) targets.curTongueOut = 0;
     if (Math.abs(targets.curTongueLift) < 1e-4) targets.curTongueLift = 0;
     if (Math.abs(targets.curTongueTip) < 1e-4) targets.curTongueTip = 0;
@@ -1603,6 +1701,19 @@ export function applySpeechVisemeToMouth(
     if (!inf) continue;
 
     if (b.hasNative) {
+      // Keep Character Maker 3D tongue still during speech (only scale with explicit mouthSize)
+      if (b.mesh.name === 'Mouth3DTongue') {
+        if (b.indices.mouthScale >= 0) inf[b.indices.mouthScale] = effScale - 1;
+        if (b.indices.mouthClose >= 0) inf[b.indices.mouthClose] = 0;
+        if (b.indices.mouthOpenAh >= 0) inf[b.indices.mouthOpenAh] = 0;
+        if (b.indices.mouthRoundOo >= 0) inf[b.indices.mouthRoundOo] = 0;
+        if (b.indices.mouthWideEe >= 0) inf[b.indices.mouthWideEe] = 0;
+        if (b.indices.mouthSmile >= 0) inf[b.indices.mouthSmile] = 0;
+        if (b.indices.mouthSnarl >= 0) inf[b.indices.mouthSnarl] = 0;
+        if (b.indices.mouthUpperCurve >= 0) inf[b.indices.mouthUpperCurve] = 0;
+        if (b.mouthLowerCurveIdx >= 0) inf[b.mouthLowerCurveIdx] = 0;
+        continue;
+      }
       // Exact proportional scaling around mouth center:
       // P_scaled - C = effScale * (P_rest - C + sum w_i * d_i) = (P_rest - C) + (effScale - 1) * (P_rest - C) + sum (effScale * w_i) * d_i
       if (b.indices.mouthScale >= 0) inf[b.indices.mouthScale] = effScale - 1;
@@ -1615,7 +1726,7 @@ export function applySpeechVisemeToMouth(
       if (b.indices.mouthUpperCurve >= 0) {
         if (b.mesh.name === 'Mouth3DUpperTeeth') {
           inf[b.indices.mouthUpperCurve] = targets.curUpperTeethCurve * effScale;
-        } else if (b.mesh.name === 'Mouth3DLowerTeeth' || b.mesh.name === 'Mouth3DTongue') {
+        } else if (b.mesh.name === 'Mouth3DLowerTeeth') {
           inf[b.indices.mouthUpperCurve] = 0;
         } else {
           inf[b.indices.mouthUpperCurve] = targets.curUpperMouthCurve * effScale;
@@ -1876,9 +1987,18 @@ export function applySpeechVisemeToMouth(
         targets.curTeeth * (openTravel * 0.12) -
         targets.curClose * (dropHeight * 0.05)) *
       effScale;
-    const upperScaleY = Math.max(0.1, 1 + targets.curUpperTeethThickness * 0.9);
+    const upperSizeScale = Math.max(0.2, 1 + targets.curUpperTeethSize * 0.6);
+    const upperWidthScale = Math.max(0.2, 1 + targets.curUpperTeethWidth * 0.6);
+    const upperHeightScale = Math.max(0.1, 1 + targets.curUpperTeethThickness * 0.9);
+    const upperScaleX = upperSizeScale * upperWidthScale;
+    const upperScaleY = upperSizeScale * upperHeightScale;
+    const upperScaleZ = upperSizeScale;
     const upperMorphedRootY = vMouthCenter + effScale * (targets.upperTeethRootY - vMouthCenter);
-    targets.upperTeeth.scale.y = targets.upperTeethRestScale.y * upperScaleY;
+    targets.upperTeeth.scale.set(
+      targets.upperTeethRestScale.x * upperScaleX,
+      targets.upperTeethRestScale.y * upperScaleY,
+      targets.upperTeethRestScale.z * upperScaleZ
+    );
     targets.upperTeeth.position.set(
       targets.upperTeethRestPos.x,
       targets.upperTeethRestPos.y +
@@ -1898,9 +2018,18 @@ export function applySpeechVisemeToMouth(
   const netLowerRigidY = (lowerRigidRiseClose - lowerRigidDropY) * effScale;
 
   if (targets.lowerTeeth) {
-    const lowerScaleY = Math.max(0.1, 1 + targets.curLowerTeethThickness * 0.9);
+    const lowerSizeScale = Math.max(0.2, 1 + targets.curLowerTeethSize * 0.6);
+    const lowerWidthScale = Math.max(0.2, 1 + targets.curLowerTeethWidth * 0.6);
+    const lowerHeightScale = Math.max(0.1, 1 + targets.curLowerTeethThickness * 0.9);
+    const lowerScaleX = lowerSizeScale * lowerWidthScale;
+    const lowerScaleY = lowerSizeScale * lowerHeightScale;
+    const lowerScaleZ = lowerSizeScale;
     const lowerMorphedRootY = vMouthCenter + effScale * (targets.lowerTeethRootY - vMouthCenter);
-    targets.lowerTeeth.scale.y = targets.lowerTeethRestScale.y * lowerScaleY;
+    targets.lowerTeeth.scale.set(
+      targets.lowerTeethRestScale.x * lowerScaleX,
+      targets.lowerTeethRestScale.y * lowerScaleY,
+      targets.lowerTeethRestScale.z * lowerScaleZ
+    );
     targets.lowerTeeth.position.set(
       targets.lowerTeethRestPos.x,
       targets.lowerTeethRestPos.y +
@@ -1917,38 +2046,23 @@ export function applySpeechVisemeToMouth(
   }
 
   if (targets.tongue) {
-    const fullJawDrop =
-      targets.curOpenAh * openTravel * 0.72 +
-      targets.curRoundOo * openTravel * 0.22 +
-      targets.curSnarl * openTravel * 0.14;
-    const fullJawRise = targets.curClose * Math.min(closeTravel * 0.36, dropHeight * 0.35);
-    const tongueArticulateLift = targets.curWideEe * 0.0022 + targets.curRoundOo * 0.0012;
-    const tongueY = ((fullJawRise - fullJawDrop) * 0.65 + tongueArticulateLift) * effScale;
-    const tongueZ =
-      targets.curOpenAh * 0.0018 +
-      targets.curWideEe * 0.0015 -
-      targets.curClose * 0.003 -
-      targets.curRoundOo * 0.0016;
     targets.tongue.position.set(
       targets.tongueRestPos.x,
-      targets.tongueRestPos.y + tongueY + targets.curTongueLift * dropHeight * 0.5 * effScale,
-      targets.tongueRestPos.z + tongueZ + targets.curTongueOut * openTravel * 0.9
+      targets.tongueRestPos.y + targets.curTongueLift * dropHeight * 0.5 * effScale,
+      targets.tongueRestPos.z + targets.curTongueOut * openTravel * 0.9
     );
-    targets.tongue.rotation.x =
-      targets.tongueRestRotX +
-      targets.curOpenAh * 0.12 -
-      targets.curWideEe * 0.1 -
-      targets.curClose * 0.06 -
-      targets.curTongueTip * 0.5;
+    targets.tongue.rotation.x = targets.tongueRestRotX - targets.curTongueTip * 0.5;
     const restScale = targets.tongue.userData._mouthAnimRestScale as THREE.Vector3 | undefined;
     if (restScale) {
-      const wide = 1 + targets.curTongueWidth * 0.45;
+      const wide = Math.max(0.25, 1 + targets.curTongueWidth * 0.45);
+      const sizeScale = Math.max(0.25, 1 + targets.curTongueSize * 0.6);
       targets.tongue.scale.set(
-        restScale.x * wide,
-        restScale.y * (1 + targets.curTongueWidth * 0.3),
-        restScale.z
+        restScale.x * wide * sizeScale,
+        restScale.y * Math.max(0.25, 1 + targets.curTongueWidth * 0.3) * sizeScale,
+        restScale.z * sizeScale
       );
     }
+    deformNativeTongueWidth(targets.tongue, targets.curTongueRootWidth, targets.curTongueTipWidth);
   }
 
   // 3. Fallback for legacy non-recessed flat/open mouths (only when no sculpted morph targets exist)
@@ -2021,17 +2135,21 @@ export function applySpeechVisemeToMouth(
     // upperTeeth: -1 = up (tucked/hidden), +1 = down (dropped)
     // upperTeethDepth: -1 = back, +1 = forward
     // upperTeethThickness: -1 = short, +1 = tall
+    // upperTeethWidth: -1 = narrow, +1 = wide
+    // upperTeethSize: -1 = small, +1 = large
     // upperTeethPitch: -1 = tilt in, +1 = tilt out
     _tmpAxis.copy(uRig.upTravelParent).multiplyScalar(-targets.curUpperTeeth);
     _tmpAxisB.copy(uRig.forwardTravelParent).multiplyScalar(targets.curUpperTeethDepth);
     uRig.bone.position.copy(uRig.restPos).add(_tmpAxis).add(_tmpAxisB);
     _tmpQuatDelta.setFromAxisAngle(uRig.openAxisParent, -targets.curUpperTeethPitch * 0.42);
     uRig.bone.quaternion.copy(_tmpQuatDelta).multiply(uRig.restQuat);
+    const upperSizeScale = Math.max(0.25, 1 + targets.curUpperTeethSize * 0.6);
+    const upperWidthDelta = Math.max(0.25, 1 + targets.curUpperTeethWidth * 0.6) - 1;
     const upperHeightDelta = Math.max(0.15, 1 + targets.curUpperTeethThickness * 0.85) - 1;
     uRig.bone.scale.set(
-      uRig.restScale.x * (1 + upperHeightDelta * Math.abs(uRig.upAxisBoneLocal.x)),
-      uRig.restScale.y * (1 + upperHeightDelta * Math.abs(uRig.upAxisBoneLocal.y)),
-      uRig.restScale.z * (1 + upperHeightDelta * Math.abs(uRig.upAxisBoneLocal.z))
+      uRig.restScale.x * upperSizeScale * (1 + upperHeightDelta * Math.abs(uRig.upAxisBoneLocal.x) + upperWidthDelta * Math.abs(uRig.rightAxisBoneLocal.x)),
+      uRig.restScale.y * upperSizeScale * (1 + upperHeightDelta * Math.abs(uRig.upAxisBoneLocal.y) + upperWidthDelta * Math.abs(uRig.rightAxisBoneLocal.y)),
+      uRig.restScale.z * upperSizeScale * (1 + upperHeightDelta * Math.abs(uRig.upAxisBoneLocal.z) + upperWidthDelta * Math.abs(uRig.rightAxisBoneLocal.z))
     );
   }
   if (targets.lowerTeethBoneRig) {
@@ -2039,17 +2157,21 @@ export function applySpeechVisemeToMouth(
     // lowerTeeth: -1 = down (tucked/hidden), +1 = up (raised)
     // lowerTeethDepth: -1 = back, +1 = forward
     // lowerTeethThickness: -1 = short, +1 = tall
+    // lowerTeethWidth: -1 = narrow, +1 = wide
+    // lowerTeethSize: -1 = small, +1 = large
     // lowerTeethPitch: -1 = tilt in, +1 = tilt out
     _tmpAxis.copy(lRig.upTravelParent).multiplyScalar(targets.curLowerTeeth);
     _tmpAxisB.copy(lRig.forwardTravelParent).multiplyScalar(targets.curLowerTeethDepth);
     lRig.bone.position.copy(lRig.restPos).add(_tmpAxis).add(_tmpAxisB);
     _tmpQuatDelta.setFromAxisAngle(lRig.openAxisParent, targets.curLowerTeethPitch * 0.42);
     lRig.bone.quaternion.copy(_tmpQuatDelta).multiply(lRig.restQuat);
+    const lowerSizeScale = Math.max(0.25, 1 + targets.curLowerTeethSize * 0.6);
+    const lowerWidthDelta = Math.max(0.25, 1 + targets.curLowerTeethWidth * 0.6) - 1;
     const lowerHeightDelta = Math.max(0.15, 1 + targets.curLowerTeethThickness * 0.85) - 1;
     lRig.bone.scale.set(
-      lRig.restScale.x * (1 + lowerHeightDelta * Math.abs(lRig.upAxisBoneLocal.x)),
-      lRig.restScale.y * (1 + lowerHeightDelta * Math.abs(lRig.upAxisBoneLocal.y)),
-      lRig.restScale.z * (1 + lowerHeightDelta * Math.abs(lRig.upAxisBoneLocal.z))
+      lRig.restScale.x * lowerSizeScale * (1 + lowerHeightDelta * Math.abs(lRig.upAxisBoneLocal.x) + lowerWidthDelta * Math.abs(lRig.rightAxisBoneLocal.x)),
+      lRig.restScale.y * lowerSizeScale * (1 + lowerHeightDelta * Math.abs(lRig.upAxisBoneLocal.y) + lowerWidthDelta * Math.abs(lRig.rightAxisBoneLocal.y)),
+      lRig.restScale.z * lowerSizeScale * (1 + lowerHeightDelta * Math.abs(lRig.upAxisBoneLocal.z) + lowerWidthDelta * Math.abs(lRig.rightAxisBoneLocal.z))
     );
   }
 
@@ -2057,17 +2179,32 @@ export function applySpeechVisemeToMouth(
   if (targets.tongueBones.length > 0 && !targets.tongue) {
     const dir = targets.flipJawAxis ? -1 : 1;
     const rootBone = targets.tongueBones[0];
-    const liftAngle = dir * (-targets.curTongueLift * 0.32 + targets.curOpenAh * 0.06);
+    const liftAngle = dir * (-targets.curTongueLift * 0.32);
     _tmpQuatDelta.setFromAxisAngle(rootBone.openAxisParent, liftAngle);
     rootBone.bone.quaternion.copy(_tmpQuatDelta).multiply(rootBone.restQuat);
     _tmpAxis.copy(rootBone.forwardTravelParent).multiplyScalar(targets.curTongueOut);
     rootBone.bone.position.copy(rootBone.restPos).add(_tmpAxis);
+    const tongueSizeScale = Math.max(0.25, 1 + targets.curTongueSize * 0.6);
+    const rootOnlyFactor = Math.max(0.2, 1 + targets.curTongueRootWidth * 0.65);
+    const singleBoneTipFactor = targets.tongueBones.length === 1 ? Math.max(0.15, 1 + targets.curTongueTipWidth * 0.75) : 1;
+    const rootWidthDelta = Math.max(0.2, (1 + targets.curTongueWidth * 0.45) * rootOnlyFactor * singleBoneTipFactor) - 1;
+    rootBone.bone.scale.set(
+      rootBone.restScale.x * tongueSizeScale * (1 + rootWidthDelta * Math.abs(rootBone.rightAxisBoneLocal.x)),
+      rootBone.restScale.y * tongueSizeScale * (1 + rootWidthDelta * Math.abs(rootBone.rightAxisBoneLocal.y)),
+      rootBone.restScale.z * tongueSizeScale * (1 + rootWidthDelta * Math.abs(rootBone.rightAxisBoneLocal.z))
+    );
 
     if (targets.tongueBones.length > 1) {
       const tipBone = targets.tongueBones[targets.tongueBones.length - 1];
       const tipAngle = dir * (-targets.curTongueTip * 0.45);
       _tmpQuatDelta.setFromAxisAngle(tipBone.openAxisParent, tipAngle);
       tipBone.bone.quaternion.copy(_tmpQuatDelta).multiply(tipBone.restQuat);
+      const tipWidthDelta = Math.max(0.15, 1 + targets.curTongueTipWidth * 0.75) - 1;
+      tipBone.bone.scale.set(
+        tipBone.restScale.x * (1 + tipWidthDelta * Math.abs(tipBone.rightAxisBoneLocal.x)),
+        tipBone.restScale.y * (1 + tipWidthDelta * Math.abs(tipBone.rightAxisBoneLocal.y)),
+        tipBone.restScale.z * (1 + tipWidthDelta * Math.abs(tipBone.rightAxisBoneLocal.z))
+      );
     }
   }
 }

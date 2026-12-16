@@ -16,89 +16,214 @@ export const HAND_GESTURE_PRESETS: HandGesturePresetDef[] = [
     label: 'Open Palm',
     shortLabel: 'Open',
     description: 'Straight open hand — also releases held props',
-    pose: { fingerBend: 0, thumbBend: 0, indexBend: 0, preset: 'open' },
+    pose: {
+      fingerBend: 0,
+      thumbBend: 0,
+      indexBend: 0,
+      middleBend: 0,
+      ringBend: 0,
+      pinkyBend: 0,
+      preset: 'open',
+    },
   },
   {
     id: 'relaxed',
     label: 'Relaxed',
     shortLabel: 'Relaxed',
     description: 'Natural gentle rest curve for idle and walking',
-    pose: { fingerBend: 0.2, thumbBend: 0.22, indexBend: 0.2, preset: 'relaxed' },
+    pose: {
+      fingerBend: 0.2,
+      thumbBend: 0.22,
+      indexBend: 0.2,
+      middleBend: 0.2,
+      ringBend: 0.2,
+      pinkyBend: 0.2,
+      preset: 'relaxed',
+    },
   },
   {
     id: 'grip',
     label: 'Grip Prop',
     shortLabel: 'Grip',
     description: 'Wrap fingers and opposable thumb around a held object',
-    pose: { fingerBend: 0.78, thumbBend: 0.78, indexBend: 0.78, preset: 'grip' },
+    pose: {
+      fingerBend: 0.78,
+      thumbBend: 0.78,
+      indexBend: 0.78,
+      middleBend: 0.78,
+      ringBend: 0.78,
+      pinkyBend: 0.78,
+      preset: 'grip',
+    },
   },
   {
     id: 'fist',
     label: 'Fist',
     shortLabel: 'Fist',
     description: 'Tight fighting fist with thumb locked across the fingers',
-    pose: { fingerBend: 1, thumbBend: 1, indexBend: 1, preset: 'fist' },
+    pose: {
+      fingerBend: 1,
+      thumbBend: 1,
+      indexBend: 1,
+      middleBend: 1,
+      ringBend: 1,
+      pinkyBend: 1,
+      preset: 'fist',
+    },
   },
   {
     id: 'thumbsUp',
     label: 'Thumbs Up',
     shortLabel: 'Thumbs Up',
     description: 'Curled fingers with thumb extended cleanly outward',
-    pose: { fingerBend: 1, thumbBend: 0, indexBend: 1, preset: 'thumbsUp' },
+    pose: {
+      fingerBend: 1,
+      thumbBend: 0,
+      indexBend: 1,
+      middleBend: 1,
+      ringBend: 1,
+      pinkyBend: 1,
+      preset: 'thumbsUp',
+    },
   },
   {
     id: 'point',
     label: 'Point',
     shortLabel: 'Point',
     description: 'Pointer finger straight out while remaining fingers curl in',
-    pose: { fingerBend: 0.98, thumbBend: 0.74, indexBend: 0, preset: 'point' },
+    pose: {
+      fingerBend: 0.98,
+      thumbBend: 0.74,
+      indexBend: 0,
+      middleBend: 0.98,
+      ringBend: 0.98,
+      pinkyBend: 0.98,
+      preset: 'point',
+    },
   },
 ];
 
-export function getHandGesturePresetPose(id: HandGesturePresetId): HandPoseState {
+export function cloneHandGesturePresets(
+  presets?: Partial<Record<HandGesturePresetId, HandPoseState>>
+): Partial<Record<HandGesturePresetId, HandPoseState>> | undefined {
+  if (!presets) return undefined;
+  const out: Partial<Record<HandGesturePresetId, HandPoseState>> = {};
+  let count = 0;
+  for (const def of HAND_GESTURE_PRESETS) {
+    const raw = presets[def.id];
+    if (!raw) continue;
+    const n = normalizeHandPoseState(raw);
+    out[def.id] = {
+      fingerBend: n.fingerBend,
+      thumbBend: n.thumbBend,
+      indexBend: n.indexBend,
+      middleBend: n.middleBend,
+      ringBend: n.ringBend,
+      pinkyBend: n.pinkyBend,
+      preset: def.id,
+    };
+    count++;
+  }
+  return count > 0 ? out : undefined;
+}
+
+export function getHandGesturePresetPose(
+  id: HandGesturePresetId,
+  overrides?: Partial<Record<HandGesturePresetId, HandPoseState>>
+): HandPoseState {
+  const override = overrides?.[id];
+  if (override) {
+    const n = normalizeHandPoseState(override);
+    return {
+      fingerBend: n.fingerBend,
+      thumbBend: n.thumbBend,
+      indexBend: n.indexBend,
+      middleBend: n.middleBend,
+      ringBend: n.ringBend,
+      pinkyBend: n.pinkyBend,
+      preset: id,
+    };
+  }
   const found = HAND_GESTURE_PRESETS.find((p) => p.id === id);
   if (found) return { ...found.pose };
-  return { fingerBend: 0.2, thumbBend: 0.22, indexBend: 0.2, preset: 'relaxed' };
+  return {
+    fingerBend: 0.2,
+    thumbBend: 0.22,
+    indexBend: 0.2,
+    middleBend: 0.2,
+    ringBend: 0.2,
+    pinkyBend: 0.2,
+    preset: 'relaxed',
+  };
 }
+
+export type NormalizedHandPoseState = Required<
+  Pick<HandPoseState, 'fingerBend' | 'thumbBend' | 'indexBend' | 'middleBend' | 'ringBend' | 'pinkyBend'>
+> & {
+  preset?: HandGesturePresetId;
+};
+
+export const HAND_BEND_MIN = -0.5;
+export const HAND_BEND_MAX = 1.0;
 
 export function normalizeHandPoseState(
   input: number | HandPoseState
-): Required<Pick<HandPoseState, 'fingerBend' | 'thumbBend' | 'indexBend'>> & {
-  preset?: HandGesturePresetId;
-} {
+): NormalizedHandPoseState {
   if (typeof input === 'number') {
-    const g = THREE.MathUtils.clamp(Number.isFinite(input) ? input : 0, 0, 1);
-    return { fingerBend: g, thumbBend: g, indexBend: g };
+    const g = THREE.MathUtils.clamp(
+      Number.isFinite(input) ? input : 0,
+      HAND_BEND_MIN,
+      HAND_BEND_MAX
+    );
+    return {
+      fingerBend: g,
+      thumbBend: g,
+      indexBend: g,
+      middleBend: g,
+      ringBend: g,
+      pinkyBend: g,
+    };
   }
   const fingerBend = THREE.MathUtils.clamp(
     Number.isFinite(input.fingerBend) ? input.fingerBend : 0,
-    0,
-    1
+    HAND_BEND_MIN,
+    HAND_BEND_MAX
   );
   const thumbBend = THREE.MathUtils.clamp(
     Number.isFinite(input.thumbBend) ? input.thumbBend : fingerBend,
-    0,
-    1
+    HAND_BEND_MIN,
+    HAND_BEND_MAX
   );
-  const indexBend = THREE.MathUtils.clamp(
-    typeof input.indexBend === 'number' && Number.isFinite(input.indexBend)
-      ? input.indexBend
-      : fingerBend,
-    0,
-    1
-  );
-  return { fingerBend, thumbBend, indexBend, preset: input.preset };
+  const resolveFinger = (val: number | undefined): number =>
+    THREE.MathUtils.clamp(
+      typeof val === 'number' && Number.isFinite(val) ? val : fingerBend,
+      HAND_BEND_MIN,
+      HAND_BEND_MAX
+    );
+  return {
+    fingerBend,
+    thumbBend,
+    indexBend: resolveFinger(input.indexBend),
+    middleBend: resolveFinger(input.middleBend),
+    ringBend: resolveFinger(input.ringBend),
+    pinkyBend: resolveFinger(input.pinkyBend),
+    preset: input.preset,
+  };
 }
 
-export function detectHandGesturePreset(pose: HandPoseState): HandGesturePresetId | undefined {
+export function detectHandGesturePreset(
+  pose: HandPoseState,
+  overrides?: Partial<Record<HandGesturePresetId, HandPoseState>>
+): HandGesturePresetId | undefined {
   const n = normalizeHandPoseState(pose);
   for (const def of HAND_GESTURE_PRESETS) {
-    const p = def.pose;
-    const pIdx = p.indexBend ?? p.fingerBend;
+    const p = normalizeHandPoseState(getHandGesturePresetPose(def.id, overrides));
     if (
-      Math.abs(n.fingerBend - p.fingerBend) < 0.04 &&
       Math.abs(n.thumbBend - p.thumbBend) < 0.04 &&
-      Math.abs(n.indexBend - pIdx) < 0.04
+      Math.abs(n.indexBend - p.indexBend) < 0.04 &&
+      Math.abs(n.middleBend - p.middleBend) < 0.04 &&
+      Math.abs(n.ringBend - p.ringBend) < 0.04 &&
+      Math.abs(n.pinkyBend - p.pinkyBend) < 0.04
     ) {
       return def.id;
     }
@@ -2525,8 +2650,6 @@ export function applySideHandGrip(
   const pose = normalizeHandPoseState(rawGripOrPose);
   const fBend = pose.fingerBend;
   const tBend = pose.thumbBend;
-  const iBend = pose.indexBend;
-  const hasSeparateIndex = Math.abs(iBend - fBend) > 0.005;
   const thumbSign = side.sideSign === 1 ? 1 : -1;
   const meta = side.gripMeta;
   const hasObject = Boolean(meta && heldObjectRadius > 1e-4);
@@ -2543,15 +2666,47 @@ export function applySideHandGrip(
     side.gripPocket.position.set(meta.pocketX, 0, meta.defaultPocketZ);
   }
 
-  const rawProxCurl = evalPiecewiseScalar(fBend, 0.0, 0.22, 1.08, 1.44);
-  const rawDistCurl = evalPiecewiseScalar(fBend, 0.0, 0.26, 1.24, 1.56);
+  const fingerCount = Math.max(side.fingersProximals.length, side.fingersDistals.length);
+  const perFingerBend: number[] = [];
+  for (let i = 0; i < fingerCount; i++) {
+    if (fingerCount >= 4) {
+      perFingerBend.push(
+        i === 0 ? pose.indexBend : i === 1 ? pose.middleBend : i === 2 ? pose.ringBend : pose.pinkyBend
+      );
+    } else if (fingerCount === 3) {
+      perFingerBend.push(i === 0 ? pose.indexBend : i === 1 ? pose.middleBend : pose.pinkyBend);
+    } else if (fingerCount === 2) {
+      perFingerBend.push(i === 0 ? pose.indexBend : pose.pinkyBend);
+    } else {
+      perFingerBend.push(pose.indexBend);
+    }
+  }
+
+  const evalFingerProx = (b: number): number => {
+    if (b < 0) {
+      const ext = THREE.MathUtils.clamp(-b / Math.abs(HAND_BEND_MIN), 0, 1);
+      return -ext * 0.42;
+    }
+    return evalPiecewiseScalar(b, 0.0, 0.22, 1.08, 1.44);
+  };
+  const evalFingerDist = (b: number): number => {
+    if (b < 0) {
+      const ext = THREE.MathUtils.clamp(-b / Math.abs(HAND_BEND_MIN), 0, 1);
+      return -ext * 0.28;
+    }
+    return evalPiecewiseScalar(b, 0.0, 0.26, 1.24, 1.56);
+  };
+
+  const rawProxCurl = evalFingerProx(fBend);
+  const rawDistCurl = evalFingerDist(fBend);
 
   let proxCurl = rawProxCurl;
   if (meta && hasObject && fBend > 0.22) {
     const clearance = 0.0022 * meta.hs;
     const fCount = Math.max(1, meta.fingerProxLens.length);
     for (let f = 0; f < fCount; f++) {
-      if (f === 0 && hasSeparateIndex) continue;
+      const fB = perFingerBend[f] ?? fBend;
+      if (Math.abs(fB - fBend) > 0.005) continue;
       const archX = meta.fingerArchXs?.[f] ?? 0;
       const archZ = meta.fingerArchZs?.[f] ?? 0;
       const l1 = meta.fingerProxLens[f] ?? 0.044 * meta.hs;
@@ -2577,58 +2732,62 @@ export function applySideHandGrip(
     side.fingers.rotation.set(0, -proxCurl, 0);
   }
 
-  const rawIndexProxCurl = hasSeparateIndex
-    ? evalPiecewiseScalar(iBend, 0.0, 0.22, 1.08, 1.44)
-    : proxCurl;
-  const rawIndexDistCurl = hasSeparateIndex
-    ? evalPiecewiseScalar(iBend, 0.0, 0.26, 1.24, 1.56)
-    : rawDistCurl;
-
-  let indexProxCurl = rawIndexProxCurl;
-  if (hasSeparateIndex && meta && hasObject && iBend > 0.22) {
-    const clearance = 0.0022 * meta.hs;
-    const idxLen = meta.fingerProxLens[0] ?? 0.044 * meta.hs;
-    const idxRad = meta.fingerProxRadii[0] ?? meta.maxFingerProxRadius;
-    const archX = meta.fingerArchXs?.[0] ?? 0;
-    const archZ = meta.fingerArchZs?.[0] ?? 0;
-    indexProxCurl = solveNonPenetratingRotatedBend2D(
-      meta.fingersX,
-      meta.fingersZ,
-      archX,
-      archZ,
-      0,
-      idxLen,
-      rawIndexProxCurl,
-      -0.12,
-      pocketX,
-      pocketZ,
-      objR + idxRad + clearance
-    );
+  const effectiveFingerProxCurl: number[] = [];
+  for (let i = 0; i < fingerCount; i++) {
+    const effBend = perFingerBend[i] ?? fBend;
+    const isIndependent = Math.abs(effBend - fBend) > 0.005;
+    let fProx = isIndependent ? evalFingerProx(effBend) : proxCurl;
+    if (isIndependent && meta && hasObject && effBend > 0.22) {
+      const clearance = 0.0022 * meta.hs;
+      const fLen = meta.fingerProxLens[i] ?? 0.044 * meta.hs;
+      const fRad = meta.fingerProxRadii[i] ?? meta.maxFingerProxRadius;
+      const archX = meta.fingerArchXs?.[i] ?? 0;
+      const archZ = meta.fingerArchZs?.[i] ?? 0;
+      fProx = solveNonPenetratingRotatedBend2D(
+        meta.fingersX,
+        meta.fingersZ,
+        archX,
+        archZ,
+        0,
+        fLen,
+        fProx,
+        -0.12,
+        pocketX,
+        pocketZ,
+        objR + fRad + clearance
+      );
+    }
+    effectiveFingerProxCurl.push(fProx);
   }
 
-  for (let i = 0; i < side.fingersProximals.length; i++) {
+  const proxCount = side.fingersProximals.length;
+  for (let i = 0; i < proxCount; i++) {
     const proxObj = side.fingersProximals[i];
     const baseSplayZ =
       typeof proxObj.userData?.baseSplayZ === 'number'
         ? (proxObj.userData.baseSplayZ as number)
         : proxObj.rotation.z;
-    if (i === 0 && hasSeparateIndex) {
-      const isPointStraight = iBend < 0.2 && fBend > 0.55;
-      proxObj.rotation.set(
-        0,
-        -(indexProxCurl - proxCurl),
-        isPointStraight ? baseSplayZ * 0.25 : baseSplayZ
-      );
-    } else {
-      proxObj.rotation.set(0, 0, baseSplayZ);
-    }
+    const effBend = perFingerBend[i] ?? fBend;
+    const isIndependent = Math.abs(effBend - fBend) > 0.005;
+    const ext = effBend < 0 ? THREE.MathUtils.clamp(-effBend / Math.abs(HAND_BEND_MIN), 0, 1) : 0;
+    const frac = proxCount <= 1 ? 0 : (i / (proxCount - 1)) * 2 - 1;
+    const extraSplayZ = thumbSign * (-frac) * ext * 0.22;
+    const targetSplayZ =
+      isIndependent && i === 0 && effBend < 0.2 && fBend > 0.55
+        ? baseSplayZ * 0.25 + extraSplayZ
+        : baseSplayZ + extraSplayZ;
+    proxObj.rotation.set(
+      0,
+      isIndependent ? -(effectiveFingerProxCurl[i] - proxCurl) : 0,
+      targetSplayZ
+    );
   }
 
   for (let i = 0; i < side.fingersDistals.length; i++) {
-    const isSepIdx = i === 0 && hasSeparateIndex;
-    const effProxCurl = isSepIdx ? indexProxCurl : proxCurl;
-    const effBend = isSepIdx ? iBend : fBend;
-    let distCurl = isSepIdx ? rawIndexDistCurl : rawDistCurl;
+    const effBend = perFingerBend[i] ?? fBend;
+    const isIndependent = Math.abs(effBend - fBend) > 0.005;
+    const effProxCurl = effectiveFingerProxCurl[i] ?? proxCurl;
+    let distCurl = isIndependent ? evalFingerDist(effBend) : rawDistCurl;
 
     if (meta) {
       const archX = meta.fingerArchXs?.[i] ?? 0;
@@ -2658,7 +2817,7 @@ export function applySideHandGrip(
           pocketZ,
           objR + r2 + clearance
         );
-      } else {
+      } else if (effBend >= 0) {
         const minSafeTipZ = meta.palmMinDorsalZ + r2 + 0.001 * meta.hs;
         const tipZ = pipZ + Math.sin(effProxCurl + distCurl) * l2;
         if (tipZ < minSafeTipZ && l2 > 1e-4) {
@@ -2678,6 +2837,7 @@ export function applySideHandGrip(
   }
 
   if (side.thumb) {
+    const tExt = tBend < 0 ? THREE.MathUtils.clamp(-tBend / Math.abs(HAND_BEND_MIN), 0, 1) : 0;
     evalPiecewiseVec3(
       tBend,
       [0.64, thumbSign * 0.72, 0.24],
@@ -2686,6 +2846,16 @@ export function applySideHandGrip(
       [0.24, -thumbSign * 0.52, 0.8],
       _vProx
     ).normalize();
+
+    if (tExt > 0.001) {
+      _vProx
+        .set(
+          THREE.MathUtils.lerp(_vProx.x, 0.22, tExt),
+          THREE.MathUtils.lerp(_vProx.y, thumbSign * 0.96, tExt),
+          THREE.MathUtils.lerp(_vProx.z, -0.16, tExt)
+        )
+        .normalize();
+    }
 
     const thumbsUpBlend =
       smoothStep01((fBend - 0.58) / 0.32) * (1 - smoothStep01((tBend - 0.04) / 0.24));
@@ -2748,6 +2918,13 @@ export function applySideHandGrip(
       [0.72, -thumbSign * 0.62, 0.18],
       _vOpp
     );
+    if (tExt > 0.001) {
+      _vOpp.set(
+        THREE.MathUtils.lerp(_vOpp.x, -0.22, tExt),
+        THREE.MathUtils.lerp(_vOpp.y, -thumbSign * 0.32, tExt),
+        THREE.MathUtils.lerp(_vOpp.z, 0.92, tExt)
+      );
+    }
 
     _vZ.copy(_vOpp).addScaledVector(_vProx, -_vOpp.dot(_vProx));
     if (_vZ.lengthSq() < 1e-5) {
@@ -2760,7 +2937,10 @@ export function applySideHandGrip(
     side.thumb.quaternion.setFromRotationMatrix(_matBasis);
 
     if (side.thumbDistal) {
-      let thumbDistCurl = evalPiecewiseScalar(tBend, 0.0, 0.24, 1.12, 1.32);
+      let thumbDistCurl =
+        tExt > 0.001
+          ? -tExt * 0.45
+          : evalPiecewiseScalar(tBend, 0.0, 0.24, 1.12, 1.32);
       if (thumbsUpBlend > 0.005) {
         thumbDistCurl = THREE.MathUtils.lerp(thumbDistCurl, 0.0, thumbsUpBlend);
       }

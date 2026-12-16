@@ -32,7 +32,10 @@ import type {
   CustomRigSettings,
   FaceAnchorId,
   FaceRigTestPose,
+  HandGesturePresetId,
+  HandPoseState,
   JawHingeAxis,
+  KeyframeHandPoses,
   MeshJawRigSettings,
   ProceduralFaceRigSettings,
   RigAnimationMode,
@@ -40,6 +43,7 @@ import type {
   RigSwingAxis,
 } from '../../types/maker';
 import { FaceSetupPanel } from './FaceSetupPanel';
+import { HandPoseControlsCard } from './HandPoseControlsCard';
 import type { FacePickMode, FacePickPreviewState } from './RigPreviewStage';
 import {
   EMBOSSED_TAB_BASE,
@@ -137,6 +141,10 @@ export interface RigSetupWorkspaceProps {
   onSelectManualBone: (boneName: string) => void;
   onChangeTestOverride: (next: RigTestOverride | ((prev: RigTestOverride) => RigTestOverride)) => void;
   onChangePreviewSlot: (slot: CustomClipSlot) => void;
+  handTestPoses: KeyframeHandPoses;
+  onChangeHandTestPoses: (next: KeyframeHandPoses) => void;
+  onSaveHandGesturePreset?: (presetId: HandGesturePresetId, pose: HandPoseState) => void;
+  onResetHandGesturePreset?: (presetId: HandGesturePresetId) => void;
   onEnableSkeletonView: () => void;
   onProceedToAnimate: () => void;
   onSwitchToFacialMotions: (openFacePins: boolean) => void;
@@ -187,6 +195,10 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
   onSelectManualBone,
   onChangeTestOverride,
   onChangePreviewSlot,
+  handTestPoses,
+  onChangeHandTestPoses,
+  onSaveHandGesturePreset,
+  onResetHandGesturePreset,
   onEnableSkeletonView,
   onProceedToAnimate,
   onSwitchToFacialMotions,
@@ -223,7 +235,7 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
   onAutoInsertEyes,
   onAutoInsertMouth,
 }) => {
-  const [activeStep, setActiveStep] = useState<'A' | 'B' | 'C'>('A');
+  const [activeStep, setActiveStep] = useState<'A' | 'B' | 'H' | 'C'>('A');
   const [manualAngles, setManualAngles] = useState<{ rx: number; ry: number; rz: number }>({
     rx: 0,
     ry: 0,
@@ -679,6 +691,18 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
           </div>
         )}
 
+        {/* Hand & Individual Finger Grip Testing */}
+        <div className="p-2.5 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+          <HandPoseControlsCard
+            mode="rigTest"
+            handPoses={handTestPoses}
+            presetOverrides={effectiveRig.handGesturePresets}
+            onChangeHandPoses={onChangeHandTestPoses}
+            onSavePreset={onSaveHandGesturePreset}
+            onResetPreset={onResetHandGesturePreset}
+          />
+        </div>
+
         {/* Unboxed Action Bar */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button
@@ -758,20 +782,21 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Guided 1-2-3 Verification Strip Selector */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+      {/* Guided Verification Strip Selector */}
+      <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
         {(
           [
             ['A', '1 · Skeleton'],
             ['B', '2 · Limbs'],
-            ['C', '3 · Rest & Facing'],
+            ['H', '3 · Hands'],
+            ['C', '4 · Rest'],
           ] as const
         ).map(([stepId, label]) => (
           <button
             key={stepId}
             type="button"
             onClick={() => setActiveStep(stepId)}
-            className={`py-1.5 px-2 rounded-lg text-[11px] font-black whitespace-nowrap shrink-0 transition-colors ${EMBOSSED_TAB_BASE} ${
+            className={`py-1.5 px-1.5 rounded-lg text-[10px] font-black whitespace-nowrap shrink-0 transition-colors ${EMBOSSED_TAB_BASE} ${
               activeStep === stepId ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
             }`}
           >
@@ -779,6 +804,25 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
           </button>
         ))}
       </div>
+
+      {/* STEP H: HAND & INDIVIDUAL FINGER GRIP TESTING */}
+      {activeStep === 'H' && (
+        <div className="space-y-3">
+          <div className="p-2.5 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+            <HandPoseControlsCard
+              mode="rigTest"
+              handPoses={handTestPoses}
+              presetOverrides={effectiveRig.handGesturePresets}
+              onChangeHandPoses={onChangeHandTestPoses}
+              onSavePreset={onSaveHandGesturePreset}
+              onResetPreset={onResetHandGesturePreset}
+            />
+          </div>
+          <p className="text-[11px] text-[#41644D] dark:text-[#9CB8A5] px-1">
+            Test gripping the entire hand or bending each finger individually in Bind Pose or while previewing any motion. Use <strong>Animate</strong> to keyframe hand &amp; finger poses on your timeline.
+          </p>
+        </div>
+      )}
 
       {/* STEP A: ARMATURE & BONE AUTO-DETECTION */}
       {activeStep === 'A' && (
