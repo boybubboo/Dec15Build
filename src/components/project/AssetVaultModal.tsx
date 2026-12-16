@@ -171,17 +171,20 @@ export const AssetVaultModal: React.FC<{
       let lastAsset: CustomAssetMeta | null = null;
       let lastCharacterAsset: CustomAssetMeta | null = null;
       for (const file of Array.from(files)) {
-        if (!/\.(glb|gltf)$/i.test(file.name)) {
-          throw new Error(`"${file.name}" is not a .glb or .gltf file.`);
+        const isZip = /\.zip$/i.test(file.name);
+        if (!isZip && !/\.(glb|gltf)$/i.test(file.name)) {
+          throw new Error(`"${file.name}" is not a .glb, .gltf, or .character.zip file.`);
         }
-        const meta = await store.uploadCustomGlb(file, uploadCat);
+        const meta = isZip
+          ? await store.importSavedCharacterZip(file)
+          : await store.uploadCustomGlb(file, uploadCat);
         lastAsset = meta;
-        if (uploadCat === 'character') {
+        if (meta.category === 'character') {
           lastCharacterAsset = meta;
         }
       }
       if (lastCharacterAsset) {
-        // Immediate import routing: character GLBs jump directly into Motion Maker -> Rig Setup
+        // Immediate import routing: character GLBs and .character.zip packages jump directly into Motion Maker -> Rig Setup
         onClose();
         store.openMotionStudio(lastCharacterAsset.id, 'rig');
         return;
@@ -283,10 +286,10 @@ export const AssetVaultModal: React.FC<{
             <div className="space-y-1">
               <div className="text-xs font-bold flex items-center gap-1.5">
                 <Upload size={14} className="text-[#7C5CFF]" />
-                <span>{uploading ? 'Processing 3D model…' : 'Drop .glb / .gltf files here'}</span>
+                <span>{uploading ? 'Processing 3D model…' : 'Drop .glb / .gltf / .character.zip files here'}</span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-[#949BB0]">
-                Character GLBs register automatically and open Motion Maker on Rig Setup.
+                Character GLBs and saved .character.zip packages restore eyes, teeth &amp; facial rig in Motion Maker.
               </p>
             </div>
 
@@ -307,7 +310,7 @@ export const AssetVaultModal: React.FC<{
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".glb,.gltf"
+                accept=".glb,.gltf,.zip"
                 multiple
                 className="hidden"
                 onChange={(e) => {
@@ -321,7 +324,7 @@ export const AssetVaultModal: React.FC<{
                 onClick={() => fileInputRef.current?.click()}
                 className="px-3.5 py-2 rounded-xl bg-[#7C5CFF] hover:bg-[#6A48F5] text-white text-xs font-bold disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                Choose GLB
+                Choose File
               </button>
             </div>
 

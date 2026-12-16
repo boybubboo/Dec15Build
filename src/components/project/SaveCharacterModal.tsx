@@ -52,6 +52,7 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
   const [busyMode, setBusyMode] = useState<'zip' | 'glb' | 'import' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [lastLoadedId, setLastLoadedId] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -130,14 +131,17 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
       const imported = await store.importSavedCharacterZip(file);
       setSelectedId(imported.id);
       setFilenameBase(imported.name);
+      setLastLoadedId(imported.id);
       if (isRawGlb) {
         onClose();
         store.openMotionStudio(imported.id, 'rig');
         return;
       }
       setStatusMessage(
-        `Loaded ${imported.name} into your 3D Asset Vault${
-          imported.rigSettings?.proceduralFaceRig?.enabled ? ' (Face Rig restored)' : ''
+        `Loaded ${imported.name} with ${
+          imported.rigSettings?.proceduralFaceRig?.enabled
+            ? 'eyes, eyelids, socket fill, teeth, tongue & facial rig restored'
+            : 'rig metadata restored'
         }.`
       );
     } catch (err) {
@@ -280,6 +284,42 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
                 </div>
               )}
 
+              {selectedAsset?.rigSettings?.proceduralFaceRig?.enabled && (
+                <div className="rounded-xl bg-[#20B46A]/10 border border-[#20B46A]/25 px-3 py-2 text-[11px] text-slate-700 dark:text-[#D9E2F2] space-y-1.5">
+                  <div className="font-bold text-[#20B46A]">
+                    Included in .character.zip package:
+                  </div>
+                  <div className="leading-relaxed">
+                    3D model + all facial changes: eyeballs, eyelids, eye socket fill transforms,
+                    teeth/fangs, tongue shape, expression pins, and saved closed-mouth rest pose.
+                  </div>
+                  {selectedAsset.rigSettings.proceduralFaceRig.showEyeballs === false && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#20B46A]/20 text-amber-600 dark:text-amber-300 font-semibold">
+                      <span>Note: Eyeballs are currently hidden from socket editing.</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!selectedAsset.rigSettings?.proceduralFaceRig) return;
+                          void store.updateCustomAssetMeta({
+                            ...selectedAsset,
+                            rigSettings: {
+                              ...selectedAsset.rigSettings,
+                              proceduralFaceRig: {
+                                ...selectedAsset.rigSettings.proceduralFaceRig,
+                                showEyeballs: true,
+                              },
+                            },
+                          });
+                        }}
+                        className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-bold hover:bg-amber-600"
+                      >
+                        Unhide Eyeballs
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Filename */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-600 dark:text-[#A3ACBF]">
@@ -336,9 +376,24 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
           )}
 
           {statusMessage && (
-            <div className="p-3 rounded-xl bg-[#20B46A]/12 border border-[#20B46A]/25 text-xs font-bold text-[#20B46A] flex items-center gap-2">
-              <CheckCircle2 size={15} className="shrink-0" />
-              <span>{statusMessage}</span>
+            <div className="p-3 rounded-xl bg-[#20B46A]/12 border border-[#20B46A]/25 text-xs font-bold text-[#20B46A] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 size={15} className="shrink-0" />
+                <span>{statusMessage}</span>
+              </div>
+              {lastLoadedId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = lastLoadedId;
+                    onClose();
+                    store.openMotionStudio(id, 'rig');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#20B46A] hover:bg-[#1A9E5C] text-white text-[11px] font-extrabold shrink-0"
+                >
+                  Open in Motion Maker
+                </button>
+              )}
             </div>
           )}
 

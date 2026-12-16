@@ -7,6 +7,7 @@ import {
   CloudSun,
   FileArchive,
   Film,
+  HardDrive,
   Layers,
   Lightbulb,
   Mountain,
@@ -45,6 +46,7 @@ import { VertexPaintModal } from '../world/VertexPaintModal';
 import { AssetVaultModal } from './AssetVaultModal';
 import { EntityAttributeModal } from '../logic/EntityAttributeModal';
 import { ExportProjectZipModal } from './ExportProjectZipModal';
+import { LoadSaveHubModal, type LoadSaveHubCategory } from './LoadSaveHubModal';
 import { SaveCharacterModal } from './SaveCharacterModal';
 import { MakerIcon } from '../ui/IconMap';
 import { IdeasModal } from './IdeasModal';
@@ -134,6 +136,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
   const settingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const [showingExportZip, setShowingExportZip] = useState(false);
   const [showingSaveCharacter, setShowingSaveCharacter] = useState(false);
+  const [loadSaveHubCategory, setLoadSaveHubCategory] = useState<LoadSaveHubCategory | null>(null);
   const [hintsEnabled, setHintsEnabled] = useHintsEnabled();
   const aiPanelState = useContextualAiPanelState();
 
@@ -446,27 +449,30 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                 </button>
               </div>
 
-              {/* Publish */}
+              {/* Load / Save Hub */}
               <button
                 type="button"
-                onClick={() => store.setShowingPublish(true)}
-                title="Publish & Share Game"
+                onClick={() => {
+                  const defaultCat: LoadSaveHubCategory =
+                    store.selectedTab === 'motion'
+                      ? 'character'
+                      : store.selectedTab === 'world'
+                      ? 'world'
+                      : 'project';
+                  setLoadSaveHubCategory(defaultCat);
+                  setSettingsMenuOpen(false);
+                  setCreateMenuOpen(false);
+                }}
+                title="Load or Save Characters, World Builds, Animations, Projects & 3D Props"
                 className={`relative h-10 inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-2xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                  store.showingPublish ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                  loadSaveHubCategory ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
                 }`}
               >
-                <MakerIcon
-                  symbol="paperplane.fill"
+                <HardDrive
                   size={14}
-                  color={store.showingPublish ? '#FFFFFF' : '#2BB673'}
+                  className={loadSaveHubCategory ? 'text-white' : 'text-[#2BB673]'}
                 />
-                <span className="hidden xl:inline">Share</span>
-                {hasBlockingPublishIssue && !store.showingPublish && (
-                  <span
-                    aria-hidden="true"
-                    className="w-2 h-2 rounded-full bg-[#F3C454]"
-                  />
-                )}
+                <span className="hidden sm:inline">Load / Save</span>
               </button>
             </div>
           </div>
@@ -832,24 +838,44 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                   type="button"
                   onClick={() => {
                     setSettingsMenuOpen(false);
-                    setShowingSaveCharacter(true);
+                    setLoadSaveHubCategory('character');
                   }}
                   className="w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-xs font-bold hover:bg-[#D1E2CE] dark:hover:bg-[#243C2E]"
                 >
                   <UserCheck size={14} className="text-[#20B46A]" />
-                  <span>Save Character to Desktop</span>
+                  <span>Load / Save Character</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => {
                     setSettingsMenuOpen(false);
-                    setShowingExportZip(true);
+                    setLoadSaveHubCategory('project');
                   }}
                   className="w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-xs font-bold hover:bg-[#D1E2CE] dark:hover:bg-[#243C2E]"
                 >
                   <FileArchive size={14} className="text-[#F3C454]" />
-                  <span>Export Adventure ZIP</span>
+                  <span>Load / Save Project ZIP</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsMenuOpen(false);
+                    store.setShowingPublish(true);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left text-xs font-bold hover:bg-[#D1E2CE] dark:hover:bg-[#243C2E]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <MakerIcon symbol="paperplane.fill" size={14} color="#2BB673" />
+                    <span>Publish &amp; Share Game</span>
+                  </span>
+                  {hasBlockingPublishIssue && (
+                    <span
+                      aria-hidden="true"
+                      className="w-2 h-2 rounded-full bg-[#F3C454]"
+                    />
+                  )}
                 </button>
               </div>
             </div>
@@ -983,6 +1009,14 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
             initialBlueprint={store.monsterMakerInitialBlueprint}
             editingEntityId={store.monsterMakerTargetEntityId}
             onClose={() => store.setMonsterMakerOpen(false)}
+          />
+        )}
+
+        {loadSaveHubCategory && (
+          <LoadSaveHubModal
+            store={store}
+            initialCategory={loadSaveHubCategory}
+            onClose={() => setLoadSaveHubCategory(null)}
           />
         )}
 

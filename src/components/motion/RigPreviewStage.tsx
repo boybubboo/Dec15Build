@@ -377,6 +377,8 @@ export interface RigPreviewStageProps {
   suppressEmbeddedClips?: boolean;
   /** Holds body in calm rest pose while animating Voice mouth, blinking, eyebrows, and head. */
   holdBodyStill?: boolean;
+  /** Holds the character in its exact raw bind pose (rest bone transforms, no animation or clips). */
+  bindPose?: boolean;
   onVoiceRigInspected?: (report: VoiceRigInspectionReport | null) => void;
   /** Interactive Face Setup mode: shows draggable/scalable 3D head-parented anchor gizmos */
   faceSetupMode?: boolean;
@@ -475,6 +477,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   voiceFrameRef,
   suppressEmbeddedClips = false,
   holdBodyStill = false,
+  bindPose = false,
   onVoiceRigInspected,
   faceSetupMode = false,
   selectedFaceAnchor = null,
@@ -551,6 +554,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     voiceFrameRef,
     suppressEmbeddedClips,
     holdBodyStill,
+    bindPose,
     onVoiceRigInspected,
     faceSetupMode,
     selectedFaceAnchor,
@@ -615,6 +619,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     voiceFrameRef,
     suppressEmbeddedClips,
     holdBodyStill,
+    bindPose,
     onVoiceRigInspected,
     faceSetupMode,
     selectedFaceAnchor,
@@ -2036,10 +2041,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           inst.proceduralRig?.setFaceCameraWorldPosition(camera.position);
           inst.proceduralRig?.setFaceTestPose(cur.faceTestPose ?? null);
           inst.proceduralRig?.setVoiceOverride(cur.voiceFrameRef?.current ?? null);
-          if (cur.suppressEmbeddedClips && inst.mixer) {
+          if ((cur.suppressEmbeddedClips || cur.bindPose) && inst.mixer) {
             inst.mixer.stopAllAction();
           }
-          if (!cur.paused) {
+          if (cur.bindPose) {
+            inst.proceduralRig?.resetToRestPose();
+          } else if (!cur.paused) {
             if ((cur.holdBodyStill || cur.faceSetupMode || Boolean(cur.pinSculptGroup)) && inst.proceduralRig) {
               inst.proceduralRig.updateVoiceOnly(dt);
             } else {
@@ -2092,14 +2099,15 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             }
           }
 
-          const driverLabel =
-            inst.activeDriver === 'custom'
-              ? 'Custom Preset'
-              : inst.activeDriver === 'clip'
-              ? 'Embedded Clip'
-              : inst.activeDriver === 'procedural'
-              ? 'Procedural Rig'
-              : 'Static Pose';
+          const driverLabel = cur.bindPose
+            ? 'Bind Pose'
+            : inst.activeDriver === 'custom'
+            ? 'Custom Preset'
+            : inst.activeDriver === 'clip'
+            ? 'Embedded Clip'
+            : inst.activeDriver === 'procedural'
+            ? 'Procedural Rig'
+            : 'Static Pose';
           if (driverLabel !== lastDriverText) {
             lastDriverText = driverLabel;
             cur.onDriverChange?.(driverLabel);
@@ -2824,8 +2832,13 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           inst.applyRigSettings({ ...inst.rigSettings, mode: 'procedural' });
         }
       }
-      inst.setAction(cur.previewSlot, 0.05);
-      if (cur.testOverride) {
+      if (cur.bindPose) {
+        inst.mixer?.stopAllAction();
+        inst.proceduralRig?.resetToRestPose();
+      } else {
+        inst.setAction(cur.previewSlot, 0.05);
+      }
+      if (!cur.bindPose && cur.testOverride) {
         inst.setTestOverride(cur.testOverride);
         if (
           cur.testOverride.kind === 'poseSnapshot' ||
@@ -3280,9 +3293,20 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
 
   useEffect(() => {
     const refs = stageRef.current;
-    if (!refs?.instance) return;
+    if (!refs?.instance || stateRef.current.bindPose) return;
     refs.instance.setAction(previewSlot, 0.14);
   }, [previewSlot]);
+
+  useEffect(() => {
+    const refs = stageRef.current;
+    if (!refs?.instance) return;
+    if (bindPose) {
+      refs.instance.mixer?.stopAllAction();
+      refs.instance.proceduralRig?.resetToRestPose();
+    } else {
+      refs.instance.setAction(stateRef.current.previewSlot, 0.14);
+    }
+  }, [bindPose]);
 
   useEffect(() => {
     const refs = stageRef.current;

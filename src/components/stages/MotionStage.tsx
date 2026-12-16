@@ -797,6 +797,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [rigManualBoneName, setRigManualBoneName] = useState<string>('');
   const [rigPaused, setRigPaused] = useState<boolean>(false);
   const [rigPreviewSlot, setRigPreviewSlot] = useState<CustomClipSlot>('idle');
+  const [rigBindPose, setRigBindPose] = useState<boolean>(false);
   const [rigSubTab, setRigSubTab] = useState<'body' | 'facial'>('body');
   const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId | null>('eyeL');
   const [selectedFaceAnchors, setSelectedFaceAnchors] = useState<FaceAnchorId[]>(['eyeL']);
@@ -4407,6 +4408,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     : false
                 }
                 holdBodyStill={isFacialRigActive}
+                bindPose={studioMode === 'rig' && !isFacialRigActive && !rigTestOverride && rigBindPose}
                 suppressEmbeddedClips={isFacialRigActive}
                 showSkeleton={showSkeleton && !isFacialRigActive}
                 cameraPreset={cameraPreset}
@@ -4656,17 +4658,34 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   <Bone size={11} />
                   <span>{showSkeleton ? 'Bones On' : 'Bones'}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRigTestOverride(null);
+                    setRigBindPose(true);
+                    setRigPaused(false);
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-black whitespace-nowrap ${
+                    !rigTestOverride && rigBindPose
+                      ? 'bg-[#F3C454] text-[#171C18]'
+                      : 'text-[#DCE8DC] hover:bg-[#243C2E]'
+                  }`}
+                  title="Show the character's raw neutral bind pose with no animation"
+                >
+                  Bind Pose
+                </button>
                 {(['idle', 'walk', 'run', 'jump', 'attack'] as const).map((slot) => (
                   <button
                     key={slot}
                     type="button"
                     onClick={() => {
                       setRigTestOverride(null);
+                      setRigBindPose(false);
                       setRigPreviewSlot(slot);
                       setRigPaused(false);
                     }}
                     className={`px-2 py-1 rounded-lg text-[11px] font-black capitalize whitespace-nowrap ${
-                      !rigTestOverride && rigPreviewSlot === slot
+                      !rigTestOverride && !rigBindPose && rigPreviewSlot === slot
                         ? 'bg-[#F3C454] text-[#171C18]'
                         : 'text-[#DCE8DC] hover:bg-[#243C2E]'
                     }`}
@@ -5229,10 +5248,12 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onSelectManualBone={setRigManualBoneName}
               onChangeTestOverride={(next) => {
                 setRigPaused(false);
+                if (next) setRigBindPose(false);
                 setRigTestOverride(next);
               }}
               onChangePreviewSlot={(slot) => {
                 setRigPaused(false);
+                setRigBindPose(false);
                 setRigPreviewSlot(slot);
               }}
               onEnableSkeletonView={() => setShowSkeleton(true)}
