@@ -1164,8 +1164,12 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
         inspection,
         animationClips: meta.animationClips ?? [],
       });
-      if (targetContext === 'motion') {
-        store.setMotionAssetId(meta.id);
+      if (cat === 'character' && (targetContext === 'motion' || targetContext === 'character')) {
+        store.openMotionStudio(meta.id, 'rig');
+        if (!embedded && onClose) {
+          onClose();
+          return;
+        }
       }
       setStatusBanner(
         inspection.hasSkeleton

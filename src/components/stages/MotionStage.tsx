@@ -101,6 +101,8 @@ import type {
   CustomMotionPreset,
   CustomPoseKeyframe,
   CustomRigSettings,
+  FaceAnchorId,
+  FaceRigTestPose,
   HeldHandKind,
   KeyframeHandPoses,
   LogicChainStep,
@@ -110,6 +112,7 @@ import type {
   MotionRigArchetype,
   MotionSequencePreset,
   ObjectAttachBodyPart,
+  ProceduralFaceRigSettings,
   PropGripTransform,
   RigAnimationMode,
   SavedPosePreset,
@@ -134,6 +137,7 @@ import { MotionBrowserPanel } from '../motion/MotionBrowserPanel';
 import { ContextualObjectMotionsPanel } from '../motion/ContextualObjectMotionsPanel';
 import { VoiceLipSyncStage } from '../motion/VoiceLipSyncStage';
 import { MultiFootedMotionStudio } from '../motion/MultiFootedMotionStudio';
+import { RigSetupWorkspace } from '../motion/RigSetupWorkspace';
 import { MotionBoneSilhouettePicker } from '../motion/MotionBoneSilhouettePicker';
 import { PropPlacementPanel } from '../logic/PropPlacementPanel';
 import { HandPoseControlsCard, type HandEditTarget } from '../motion/HandPoseControlsCard';
@@ -143,11 +147,22 @@ import {
 } from '../../three/characterMaker/handBuilder';
 import {
   RigPreviewStage,
+  type FacePickMode,
+  type FacePickPreviewState,
   type GizmoAxisFilter,
   type OnionSkinConfig,
   type PropGizmoMode,
   type StageCameraPreset,
+  type StageViewAngle,
 } from '../motion/RigPreviewStage';
+import {
+  cloneProceduralFaceRigSettings,
+  DEFAULT_FACE_RIG_TEST_POSE,
+  type GuidedEyeSocketPickInput,
+  type GuidedMouthArchPickInput,
+  type ProceduralFaceRigStats,
+} from '../../three/facialRig/proceduralFaceRig';
+import type { VoiceRigInspectionReport } from '../../three/characterMaker/mouthAnimator';
 import { SavedPosesSidebar } from '../motion/SavedPosesSidebar';
 import {
   buildStandardMotionPresetTemplate,
@@ -770,6 +785,23 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [rigFootedMode, setRigFootedMode] = useState<'twoFooted' | 'multiFooted'>(() =>
     store.currentEntity?.monsterConfig ? 'multiFooted' : 'twoFooted'
   );
+  const [rigTestOverride, setRigTestOverride] = useState<RigTestOverride>(null);
+  const [rigManualBoneName, setRigManualBoneName] = useState<string>('');
+  const [rigPaused, setRigPaused] = useState<boolean>(false);
+  const [rigPreviewSlot, setRigPreviewSlot] = useState<CustomClipSlot>('idle');
+  const [rigSubTab, setRigSubTab] = useState<'body' | 'facial'>('body');
+  const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId>('eyeL');
+  const [faceGizmoMode, setFaceGizmoMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
+  const [showFaceGuides, setShowFaceGuides] = useState<boolean>(true);
+  const [faceTestPose, setFaceTestPose] = useState<FaceRigTestPose>(DEFAULT_FACE_RIG_TEST_POSE);
+  const [faceRigStats, setFaceRigStats] = useState<ProceduralFaceRigStats | null>(null);
+  const [voiceRigReport, setVoiceRigReport] = useState<VoiceRigInspectionReport | null>(null);
+  const [facePickMode, setFacePickMode] = useState<FacePickMode>('idle');
+  const [facePickPreview, setFacePickPreview] = useState<FacePickPreviewState>({});
+  const [canUndoAutoFit, setCanUndoAutoFit] = useState<boolean>(false);
+  const [canUndoEyeFit, setCanUndoEyeFit] = useState<boolean>(false);
+  const [canUndoMouthFit, setCanUndoMouthFit] = useState<boolean>(false);
+  const [openFaceSetupNonce, setOpenFaceSetupNonce] = useState<number>(0);
   const [gaitPaused, setGaitPaused] = useState<boolean>(false);
   const [gaitRigDraft, setGaitRigDraft] = useState<CustomRigSettings | null>(null);
   const [gaitDirty, setGaitDirty] = useState<boolean>(false);
@@ -839,6 +871,19 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const measureChainSeamRef = useRef<
     ((stepA: LogicChainStep, stepB: LogicChainStep) => number) | null
   >(null);
+  const autoFitFaceRigRef = useRef<(() => ProceduralFaceRigSettings | null) | null>(null);
+  const fitFaceEyesFromPicksRef = useRef<
+    ((input: GuidedEyeSocketPickInput) => ProceduralFaceRigSettings | null) | null
+  >(null);
+  const fitFaceMouthFromPicksRef = useRef<
+    ((input: GuidedMouthArchPickInput) => ProceduralFaceRigSettings | null) | null
+  >(null);
+  const faceFitUndoRef = useRef<{
+    autoAll?: { settings: ProceduralFaceRigSettings | undefined };
+    eyes?: { settings: ProceduralFaceRigSettings | undefined };
+    mouth?: { settings: ProceduralFaceRigSettings | undefined };
+  }>({});
+  const snapViewAngleRef = useRef<((angle: StageViewAngle) => void) | null>(null);
 
   const flashToast = useCallback((msg: string) => {
     setToast(msg);
@@ -892,6 +937,16 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setCompareOriginal(false);
     setGaitPaused(false);
     setGaitDirty(false);
+    setRigTestOverride(null);
+    setRigManualBoneName('');
+    setRigPaused(false);
+    setFacePickMode('idle');
+    setFacePickPreview({});
+    faceFitUndoRef.current = {};
+    setCanUndoAutoFit(false);
+    setCanUndoEyeFit(false);
+    setCanUndoMouthFit(false);
+    setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
     setPlayhead(0);
     setIsDirtyPose(false);
     setActiveSavedPoseId(null);
@@ -998,6 +1053,189 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       facingOffsetDeg: 0,
     };
   }, [selectedAsset, cachedInfo, runtimeInfo]);
+
+  useEffect(() => {
+    if (studioMode !== 'rig') {
+      setFacePickMode('idle');
+      setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
+    }
+  }, [studioMode]);
+
+  const switchRigSubTab = useCallback((nextTab: 'body' | 'facial') => {
+    setRigSubTab(nextTab);
+    setFacePickMode('idle');
+    if (nextTab === 'facial') {
+      setRigPaused(false);
+      setRigTestOverride(null);
+      setShowSkeleton(false);
+      setCameraPreset('head');
+      setCameraResetNonce((n) => n + 1);
+    } else {
+      setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
+      setCameraPreset('threeQuarter');
+      setCameraResetNonce((n) => n + 1);
+    }
+  }, []);
+
+  const handleChangeFaceRigSettings = useCallback(
+    (nextFaceRig: ProceduralFaceRigSettings | undefined) => {
+      if (!selectedAsset || !effectiveRig) return;
+      void store.updateCustomAssetMeta({
+        ...selectedAsset,
+        rigSettings: {
+          ...effectiveRig,
+          proceduralFaceRig: nextFaceRig,
+        },
+      });
+    },
+    [selectedAsset, effectiveRig, store]
+  );
+
+  const handleAutoFitFaceRig = useCallback(() => {
+    const fitted = autoFitFaceRigRef.current?.();
+    if (!fitted) return;
+    faceFitUndoRef.current.autoAll = {
+      settings: cloneProceduralFaceRigSettings(effectiveRig?.proceduralFaceRig),
+    };
+    setCanUndoAutoFit(true);
+    handleChangeFaceRigSettings({ ...fitted, enabled: true });
+    setFacePickMode('idle');
+    setCameraPreset('head');
+    setCameraResetNonce((n) => n + 1);
+    flashToast('Auto-fitted Facial Rig to head');
+  }, [effectiveRig?.proceduralFaceRig, handleChangeFaceRigSettings, flashToast]);
+
+  const handleFacePickPoint = useCallback(
+    (
+      mode: Exclude<FacePickMode, 'idle'>,
+      worldPoint: [number, number, number],
+      opts?: { appendStroke?: boolean; ray?: { origin: [number, number, number]; dir: [number, number, number] } }
+    ) => {
+      if (mode === 'eyeL') {
+        setFacePickPreview((prev) => ({
+          ...prev,
+          eyeLWorld: worldPoint,
+          eyeLRay: opts?.ray ?? null,
+        }));
+        setFacePickMode(facePickPreview.eyeRWorld ? 'idle' : 'eyeR');
+        return;
+      }
+      if (mode === 'eyeR') {
+        setFacePickPreview((prev) => ({
+          ...prev,
+          eyeRWorld: worldPoint,
+          eyeRRay: opts?.ray ?? null,
+        }));
+        setFacePickMode('idle');
+        return;
+      }
+      const key = mode === 'upperTeeth' ? 'upperArchWorld' : 'lowerArchWorld';
+      setFacePickPreview((prev) => {
+        const cur = prev[key] ?? [];
+        const last = cur[cur.length - 1];
+        if (last) {
+          const d = Math.hypot(
+            worldPoint[0] - last[0],
+            worldPoint[1] - last[1],
+            worldPoint[2] - last[2]
+          );
+          if (d < 0.0035) return prev;
+        }
+        const nextArr = opts?.appendStroke ? [...cur, worldPoint] : [...cur, worldPoint];
+        return { ...prev, [key]: nextArr.slice(-36) };
+      });
+    },
+    [facePickPreview.eyeRWorld]
+  );
+
+  const handleAutoInsertEyes = useCallback(() => {
+    if (!facePickPreview.eyeLWorld && !facePickPreview.eyeRWorld && !facePickPreview.eyeLRay && !facePickPreview.eyeRRay) return;
+    const fitted = fitFaceEyesFromPicksRef.current?.({
+      eyeLWorld: facePickPreview.eyeLWorld ?? null,
+      eyeLRay: facePickPreview.eyeLRay ?? null,
+      eyeRWorld: facePickPreview.eyeRWorld ?? null,
+      eyeRRay: facePickPreview.eyeRRay ?? null,
+      current: effectiveRig?.proceduralFaceRig,
+      symmetryX: effectiveRig?.proceduralFaceRig?.symmetryX,
+    });
+    if (!fitted) return;
+    faceFitUndoRef.current.eyes = {
+      settings: cloneProceduralFaceRigSettings(effectiveRig?.proceduralFaceRig),
+    };
+    setCanUndoEyeFit(true);
+    handleChangeFaceRigSettings({ ...fitted, enabled: true });
+    setFacePickMode('idle');
+    setSelectedFaceAnchor('eyeL');
+    flashToast('Fitted eyeballs to socket markers');
+  }, [facePickPreview, effectiveRig?.proceduralFaceRig, handleChangeFaceRigSettings, flashToast]);
+
+  const handleAutoInsertMouth = useCallback(() => {
+    const upperLen = facePickPreview.upperArchWorld?.length ?? 0;
+    const lowerLen = facePickPreview.lowerArchWorld?.length ?? 0;
+    if (upperLen < 2 && lowerLen < 2) return;
+    const fitted = fitFaceMouthFromPicksRef.current?.({
+      upperArchWorld: facePickPreview.upperArchWorld,
+      lowerArchWorld: facePickPreview.lowerArchWorld,
+      current: effectiveRig?.proceduralFaceRig,
+    });
+    if (!fitted) return;
+    faceFitUndoRef.current.mouth = {
+      settings: cloneProceduralFaceRigSettings(effectiveRig?.proceduralFaceRig),
+    };
+    setCanUndoMouthFit(true);
+    handleChangeFaceRigSettings({ ...fitted, enabled: true });
+    setFacePickMode('idle');
+    setSelectedFaceAnchor('upperTeeth');
+    flashToast('Auto-inserted teeth, tongue & lip curve');
+  }, [facePickPreview, effectiveRig?.proceduralFaceRig, handleChangeFaceRigSettings, flashToast]);
+
+  const handleClearAutoFit = useCallback(() => {
+    const snap = faceFitUndoRef.current.autoAll;
+    if (!snap) return;
+    faceFitUndoRef.current.autoAll = undefined;
+    setCanUndoAutoFit(false);
+    handleChangeFaceRigSettings(cloneProceduralFaceRigSettings(snap.settings));
+    setFacePickMode('idle');
+    flashToast('Reverted Auto-Fit All move');
+  }, [handleChangeFaceRigSettings, flashToast]);
+
+  const handleClearEyePicks = useCallback(() => {
+    const snap = faceFitUndoRef.current.eyes;
+    faceFitUndoRef.current.eyes = undefined;
+    setCanUndoEyeFit(false);
+    setFacePickPreview((prev) => ({
+      ...prev,
+      eyeLWorld: null,
+      eyeLRay: null,
+      eyeRWorld: null,
+      eyeRRay: null,
+    }));
+    setFacePickMode('idle');
+    if (snap) {
+      handleChangeFaceRigSettings(cloneProceduralFaceRigSettings(snap.settings));
+      flashToast('Cleared eye fit & socket markers');
+    } else {
+      flashToast('Cleared eye socket markers');
+    }
+  }, [handleChangeFaceRigSettings, flashToast]);
+
+  const handleClearArchPicks = useCallback(() => {
+    const snap = faceFitUndoRef.current.mouth;
+    faceFitUndoRef.current.mouth = undefined;
+    setCanUndoMouthFit(false);
+    setFacePickPreview((prev) => ({
+      ...prev,
+      upperArchWorld: [],
+      lowerArchWorld: [],
+    }));
+    setFacePickMode('idle');
+    if (snap) {
+      handleChangeFaceRigSettings(cloneProceduralFaceRigSettings(snap.settings));
+      flashToast('Cleared teeth/tongue fit & curves');
+    } else {
+      flashToast('Cleared mouth arch curves');
+    }
+  }, [handleChangeFaceRigSettings, flashToast]);
 
   // Once the 3D rig reports its real boneNames/boneMap, remap an unedited initial built-in draft
   // so joint sliders and keyframes align 1:1 with the character's actual bone names.
@@ -1390,6 +1628,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   );
 
   const effectiveTestOverride: RigTestOverride = useMemo(() => {
+    if (studioMode === 'rig') return rigTestOverride;
     if (boneNames.length === 0) return null;
     if (studioMode === 'gait') return null;
     if (studioMode === 'chain') {
@@ -1447,6 +1686,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   }, [
     boneNames.length,
     studioMode,
+    rigTestOverride,
     chainSteps,
     safeChainActiveIndex,
     safeChainStepElapsed,
@@ -2741,7 +2981,16 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       const meta = await store.uploadCustomGlb(file, 'character');
       setSelectedActorId(`customAsset:${meta.id}`);
       store.setMotionAssetId(meta.id);
-      flashToast(`Imported "${meta.name}"`);
+      store.setMotionActorTarget({
+        kind: 'customAsset',
+        category: 'hero',
+        assetId: meta.id,
+        label: meta.name,
+      });
+      setRigFootedMode('twoFooted');
+      setStudioMode('rig');
+      setShowSkeleton(true);
+      flashToast(`Imported "${meta.name}" · Auto-detected skeleton`);
     } catch (err) {
       setUploadErr(err instanceof Error ? err.message : 'Could not load 3D model.');
     } finally {
@@ -2984,11 +3233,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         onChange={(e) => void handleImportPropGlb(e)}
       />
 
-      {/* TOP MOTION STUDIO HEADER BAR — Clean Apple GarageBand / Tactile Skeuomorphic Strip */}
+      {/* TOP MOTION STUDIO HEADER BAR — Streamlined 4-Tab Pipeline (Rig Setup, Animate, Facial Motions, Combos & Props) */}
       <div
         className={`shrink-0 mx-2.5 mt-2.5 sm:mx-3 flex flex-wrap items-center justify-between gap-2.5 px-4 py-2 rounded-2xl ${EMBOSSED_PANEL_CLASS}`}
       >
-        {/* Left: Brand + Two-Footed / Multi-Footed Hardware Switch */}
+        {/* Left: Brand + Unified Step-Based Navigation */}
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2 pr-2.5 border-r-2 border-[#365B43]/60">
             <DrawnMotionIcon size={19} className="shrink-0 text-[#D99B26] dark:text-[#F3C454]" />
@@ -2998,78 +3247,89 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           </div>
 
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
-            <button
-              type="button"
-              onClick={() => setRigFootedMode('twoFooted')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                rigFootedMode === 'twoFooted' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
-              }`}
-            >
-              <span>🧍 Two-Footed</span>
-            </button>
+            {/* 1. Rig Setup: Prominent for imported GLBs, discreet/optional for built-in procedural rigs */}
             <button
               type="button"
               onClick={() => {
                 setIsPlaying(false);
-                setRigFootedMode('multiFooted');
+                setCompareOriginal(false);
+                setRigFootedMode('twoFooted');
+                setStudioMode('rig');
+                if (rigSubTab === 'facial') {
+                  setCameraPreset('head');
+                  setCameraResetNonce((n) => n + 1);
+                }
               }}
+              title={
+                selectedAsset
+                  ? 'Inspect imported GLB skeleton, bone mapping, facing, and facial rig'
+                  : 'Optional fine-tuning for pre-calibrated built-in procedural rigs'
+              }
               className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                rigFootedMode === 'multiFooted' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+                studioMode === 'rig'
+                  ? EMBOSSED_TAB_YELLOW
+                  : selectedAsset
+                  ? EMBOSSED_TAB_DARK
+                  : `${EMBOSSED_TAB_DARKER} opacity-80`
               }`}
             >
-              <span>🐾 Multi-Footed</span>
+              <Bone size={13} />
+              <span>{selectedAsset ? 'Rig Setup' : 'Rig (Optional)'}</span>
+            </button>
+
+            {/* 2. Animate (hosts in-stage Bipedal vs. Multipedal controller) */}
+            <button
+              type="button"
+              onClick={() => {
+                if (cameraPreset === 'head') {
+                  setCameraPreset('threeQuarter');
+                  setCameraResetNonce((n) => n + 1);
+                }
+                if (!isAnimateGroup) setStudioMode('pose');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                isAnimateGroup ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+              }`}
+            >
+              <KeyRound size={13} />
+              <span>Animate</span>
+            </button>
+
+            {/* 3. Facial Motions (formerly Voice) */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
+                setCompareOriginal(false);
+                setStudioMode('voice');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                studioMode === 'voice' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+              }`}
+            >
+              <Mic size={13} />
+              <span>Facial Motions</span>
+            </button>
+
+            {/* 4. Combos & Props */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
+                setCompareOriginal(false);
+                if (!isCombosGroup) {
+                  setStudioMode('chain');
+                  setChainPlaying(false);
+                }
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                isCombosGroup ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+              }`}
+            >
+              <Link2 size={13} />
+              <span>Combos &amp; Props</span>
             </button>
           </div>
-
-          {/* 3 Friendly Task Tabs for Two-Footed Characters */}
-          {rigFootedMode === 'twoFooted' && (
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isAnimateGroup) setStudioMode('pose');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                  isAnimateGroup ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
-                }`}
-              >
-                <KeyRound size={13} />
-                <span>Animate</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setCompareOriginal(false);
-                  if (!isCombosGroup) {
-                    setStudioMode('chain');
-                    setChainPlaying(false);
-                  }
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                  isCombosGroup ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
-                }`}
-              >
-                <Link2 size={13} />
-                <span>Combos &amp; Props</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setStudioMode('voice');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                  studioMode === 'voice' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
-                }`}
-              >
-                <Mic size={13} />
-                <span>Voice</span>
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Right: Clean Contextual Feedback + AI + Single Primary Save/Assign CTA */}
@@ -3081,7 +3341,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </span>
           )}
 
-          {rigFootedMode === 'twoFooted' && (
+          {!(isAnimateGroup && rigFootedMode === 'multiFooted') && (
             <>
               <button
                 type="button"
@@ -3149,8 +3409,45 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         </div>
       </div>
 
+      {/* IN-STAGE BIPEDAL VS. MULTIPEDAL SWITCHER INSIDE ANIMATE VIEW */}
+      {isAnimateGroup && (
+        <div
+          className={`shrink-0 mx-2.5 mt-2 sm:mx-3 px-3.5 py-1.5 rounded-2xl flex flex-wrap items-center justify-between gap-2 ${EMBOSSED_PANEL_CLASS}`}
+        >
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+            <button
+              type="button"
+              onClick={() => setRigFootedMode('twoFooted')}
+              className={`px-3 py-1 rounded-lg text-xs font-black inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                rigFootedMode === 'twoFooted' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+              }`}
+            >
+              <span>🧍 Bipedal (2-Legged)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
+                setRigFootedMode('multiFooted');
+              }}
+              className={`px-3 py-1 rounded-lg text-xs font-black inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                rigFootedMode === 'multiFooted' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+              }`}
+            >
+              <span>🐾 Multipedal (4+ Legged)</span>
+            </button>
+          </div>
+
+          <div className="text-[11px] font-bold text-[#41644D] dark:text-[#9CB8A5] truncate">
+            {rigFootedMode === 'multiFooted'
+              ? 'Quadruped & multi-legged gaits, creature parts, and special VFX'
+              : `${selectedActor?.label ?? 'Character'} · Full-body keyframes, joint silhouette & walk feel`}
+          </div>
+        </div>
+      )}
+
       {/* CONTEXTUAL SUB-BAR WHEN IN "COMBOS & PROPS" */}
-      {rigFootedMode === 'twoFooted' && isCombosGroup && (
+      {isCombosGroup && (
         <div
           className={`shrink-0 mx-2.5 mt-2 sm:mx-3 px-3.5 py-1.5 rounded-2xl flex flex-wrap items-center justify-between gap-2 ${EMBOSSED_PANEL_CLASS}`}
         >
@@ -3221,8 +3518,15 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         </div>
       )}
 
-      {rigFootedMode === 'multiFooted' ? (
-        <MultiFootedMotionStudio store={store} />
+      {isAnimateGroup && rigFootedMode === 'multiFooted' ? (
+        <MultiFootedMotionStudio
+          store={store}
+          initialCreatureId={
+            selectedActor?.target.kind === 'monsterBlueprint'
+              ? selectedActor.target.monsterId
+              : undefined
+          }
+        />
       ) : studioMode === 'actions' ? (
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
           {aiPanelState.isOpen && (
@@ -3268,7 +3572,17 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           }}
         />
       ) : studioMode === 'voice' ? (
-        <VoiceLipSyncStage store={store} initialActorId={selectedActor?.id} />
+        <VoiceLipSyncStage
+          store={store}
+          initialActorId={selectedActor?.id}
+          openFaceSetupNonce={openFaceSetupNonce}
+          onOpenFacialRigSetup={() => {
+            setRigTestOverride(null);
+            setIsPlaying(false);
+            setStudioMode('rig');
+            switchRigSubTab('facial');
+          }}
+        />
       ) : !selectedActor || !effectiveRig ? (
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center">
           <div className={`max-w-md space-y-4 p-6 rounded-2xl ${EMBOSSED_PANEL_CLASS}`}>
@@ -3434,21 +3748,41 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 </select>
                 <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-[#41644D] dark:text-[#9CB8A5]">
                   <span className="truncate">{selectedActor.subtitle || selectedActor.category}</span>
-                  {selectedAsset && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {selectedAsset && studioMode !== 'rig' && (
+                      <button
+                        type="button"
+                        onClick={() => setStudioMode('rig')}
+                        className="text-[#B87D14] dark:text-[#F3C454] font-black hover:underline shrink-0"
+                      >
+                        Rig Setup
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => store.setShowingAssetVault(true)}
-                      className="text-[#B87D14] dark:text-[#F3C454] font-black hover:underline shrink-0"
+                      className="text-[#2BB673] font-black hover:underline shrink-0"
                     >
-                      Rig Setup
+                      Vault
                     </button>
-                  )}
+                  </div>
                 </div>
               </div>
             </div>
           </div>
 
-          {studioMode === 'chain' ? (
+          {studioMode === 'rig' ? (
+            <div className="p-3 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+              <div className="text-[10px] font-black uppercase tracking-wider text-[#B87D14] dark:text-[#F3C454]">
+                Character Prep Pipeline
+              </div>
+              <p className="text-[11px] text-[#2D4B38] dark:text-[#B9D0BD] leading-relaxed">
+                {rigSubTab === 'facial'
+                  ? 'Mark eye sockets and draw top/bottom teeth curves to auto-seat eyeballs, teeth, tongue & expression pins before animating Facial Motions.'
+                  : 'Verify body bones, limb axis symmetry, forward facing, and Facial Rig anatomy here before heading into Animate or Facial Motions.'}
+              </p>
+            </div>
+          ) : studioMode === 'chain' ? (
             <div>
               <span className="inline-block px-3 py-1 rounded-t-xl bg-[#F3C454] text-[#171C18] text-xs font-black uppercase tracking-wider border-2 border-b-0 border-[#2F503B]">
                 COMBO CHAIN
@@ -3938,63 +4272,115 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         {/* CENTER FULL-BLEED 3D STAGE (ZERO TOOLBAR WALLS — CLEAN CONTEXTUAL FLOATING PILLS) */}
         <main className="flex-1 min-w-0 h-[400px] sm:h-[460px] lg:h-auto lg:min-h-0 lg:my-3 lg:mx-3 rounded-2xl overflow-hidden border-[3px] border-[#E0A82C] dark:border-[#F3C454] shadow-[0_5px_0_rgba(10,20,14,0.45)] flex flex-col bg-[#0B1710]">
           <div className="relative flex-1 min-h-0">
-          {!store.isPlaying && (
-          <RigPreviewStage
-            asset={stageAsset ?? selectedAsset}
-            actorTarget={selectedActor.target}
-            project={store.currentProject}
-            currentLevel={store.currentLevel}
-            customAssets={store.customAssets}
-            contextProps={contextProps}
-            rigSettings={stageRig ?? effectiveRig}
-            boneNames={boneNames}
-            previewSlot={studioMode === 'chain' && activeChainStep ? activeChainStep.slot : draft.slot}
-            paused={
-              studioMode === 'gait'
-                ? gaitPaused
-                : studioMode === 'chain'
-                ? !chainPlaying
-                : false
-            }
-            showSkeleton={showSkeleton}
-            cameraPreset={cameraPreset}
-            cameraResetNonce={cameraResetNonce}
-            testOverride={effectiveTestOverride}
-            highlightBoneName={studioMode === 'pose' ? selectedBone : null}
-            poseMode={studioMode === 'pose' && boneNames.length > 0 && !compareOriginal}
-            motionPlaying={studioMode === 'pose' ? isPlaying : false}
-            workingBones={workingBones}
-            ghostStartPose={studioMode === 'pose' ? ghostStartPose : null}
-            onionSkin={studioMode === 'pose' && selectedAsset ? onionSkinConfig : null}
-            showGizmo={studioMode === 'pose' && showGizmo && !compareOriginal}
-            showJointDots={studioMode === 'pose' && showJointDots && !compareOriginal}
-            unlockedJoints={unlockedJoints}
-            actorArchetype={activeArchetype}
-            gizmoSize={GIZMO_SIZE_MAP[gizmoSizePreset]}
-            gizmoAxisFilter={gizmoAxisFilter}
-            lockCameraOrbit={lockCameraOrbit}
-            propEditMode={propEditMode && canPlaceActiveProp && studioMode === 'pose' && !isPlaying}
-            propGizmoMode={propGizmoMode}
-            propGripOverride={canPlaceActiveProp ? propGripDraft : null}
-            onPropGripChange={(next) => {
-              setPropGripDraft(next);
-              setPropGripDirty(true);
-            }}
-            containerClassName="w-full h-full"
-            onSelectPoseBone={(bName) => {
-              setPropEditMode(false);
-              handleSelectBone(bName);
-            }}
-            onGizmoRotateBone={handleChangeBoneAngles}
-            onPlayheadTick={setPlayhead}
-            captureLivePoseRef={captureLivePoseRef}
-            capturePoseThumbnailRef={capturePoseThumbnailRef}
-            measureChainSeamRef={measureChainSeamRef}
-            onRuntimeReady={(info) => {
-              setRuntimeState({ actorId: activeActorKey, ...info });
-            }}
-          />
-          )}
+          {!store.isPlaying && (() => {
+            const isFacialRigActive =
+              studioMode === 'rig' && rigSubTab === 'facial' && Boolean(selectedAsset);
+            return (
+              <RigPreviewStage
+                asset={stageAsset ?? selectedAsset}
+                actorTarget={selectedActor.target}
+                project={store.currentProject}
+                currentLevel={store.currentLevel}
+                customAssets={store.customAssets}
+                contextProps={contextProps}
+                rigSettings={stageRig ?? effectiveRig}
+                boneNames={boneNames}
+                previewSlot={
+                  studioMode === 'rig'
+                    ? isFacialRigActive
+                      ? 'idle'
+                      : rigPreviewSlot
+                    : studioMode === 'chain' && activeChainStep
+                    ? activeChainStep.slot
+                    : draft.slot
+                }
+                paused={
+                  studioMode === 'rig'
+                    ? isFacialRigActive
+                      ? false
+                      : rigPaused
+                    : studioMode === 'gait'
+                    ? gaitPaused
+                    : studioMode === 'chain'
+                    ? !chainPlaying
+                    : false
+                }
+                holdBodyStill={isFacialRigActive}
+                suppressEmbeddedClips={isFacialRigActive}
+                showSkeleton={showSkeleton && !isFacialRigActive}
+                cameraPreset={cameraPreset}
+                cameraResetNonce={cameraResetNonce}
+                testOverride={isFacialRigActive ? null : effectiveTestOverride}
+                highlightBoneName={
+                  studioMode === 'rig'
+                    ? isFacialRigActive
+                      ? null
+                      : rigManualBoneName || null
+                    : studioMode === 'pose'
+                    ? selectedBone
+                    : null
+                }
+                poseMode={studioMode === 'pose' && boneNames.length > 0 && !compareOriginal}
+                allowJointPick={studioMode === 'rig' && !isFacialRigActive && boneNames.length > 0}
+                motionPlaying={studioMode === 'pose' ? isPlaying : false}
+                workingBones={workingBones}
+                ghostStartPose={studioMode === 'pose' ? ghostStartPose : null}
+                onionSkin={studioMode === 'pose' && selectedAsset ? onionSkinConfig : null}
+                showGizmo={studioMode === 'pose' && showGizmo && !compareOriginal}
+                showJointDots={
+                  (studioMode === 'pose' || (studioMode === 'rig' && !isFacialRigActive)) &&
+                  showJointDots &&
+                  !compareOriginal
+                }
+                unlockedJoints={unlockedJoints}
+                actorArchetype={activeArchetype}
+                gizmoSize={GIZMO_SIZE_MAP[gizmoSizePreset]}
+                gizmoAxisFilter={gizmoAxisFilter}
+                lockCameraOrbit={lockCameraOrbit}
+                propEditMode={propEditMode && canPlaceActiveProp && studioMode === 'pose' && !isPlaying}
+                propGizmoMode={propGizmoMode}
+                propGripOverride={canPlaceActiveProp ? propGripDraft : null}
+                onPropGripChange={(next) => {
+                  setPropGripDraft(next);
+                  setPropGripDirty(true);
+                }}
+                containerClassName="w-full h-full"
+                onSelectPoseBone={(bName) => {
+                  if (studioMode === 'rig') {
+                    setRigManualBoneName(bName);
+                    setShowSkeleton(true);
+                    return;
+                  }
+                  setPropEditMode(false);
+                  handleSelectBone(bName);
+                }}
+                onGizmoRotateBone={handleChangeBoneAngles}
+                onPlayheadTick={setPlayhead}
+                captureLivePoseRef={captureLivePoseRef}
+                capturePoseThumbnailRef={capturePoseThumbnailRef}
+                measureChainSeamRef={measureChainSeamRef}
+                snapViewAngleRef={snapViewAngleRef}
+                onVoiceRigInspected={setVoiceRigReport}
+                faceSetupMode={isFacialRigActive}
+                selectedFaceAnchor={selectedFaceAnchor}
+                faceGizmoMode={faceGizmoMode}
+                showFaceGuides={showFaceGuides}
+                faceTestPose={faceTestPose}
+                onSelectFaceAnchor={setSelectedFaceAnchor}
+                onChangeFaceRig={handleChangeFaceRigSettings}
+                onFaceRigStatsChange={setFaceRigStats}
+                autoFitFaceRigRef={autoFitFaceRigRef}
+                fitFaceEyesFromPicksRef={fitFaceEyesFromPicksRef}
+                fitFaceMouthFromPicksRef={fitFaceMouthFromPicksRef}
+                facePickMode={facePickMode}
+                facePickPreview={facePickPreview}
+                onFacePickPoint={handleFacePickPoint}
+                onRuntimeReady={(info) => {
+                  setRuntimeState({ actorId: activeActorKey, ...info });
+                }}
+              />
+            );
+          })()}
 
           {propEditMode && canPlaceActiveProp && studioMode === 'pose' && (
             <PropPlacementPanel
@@ -4039,8 +4425,108 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             />
           )}
 
-          {/* TOP-LEFT FLOATING PILL: CURRENT MOVE + CONTEXTUAL PROPS POPOVER */}
+          {/* TOP-LEFT FLOATING PILL: CURRENT MOVE / RIG TEST CONTROLS + PROPS POPOVER */}
           <div className="absolute top-3 left-3 z-20 flex flex-col items-start gap-2 max-w-[calc(100%-1.5rem)]">
+            {studioMode === 'rig' ? (
+              rigSubTab === 'facial' && selectedAsset ? (
+                <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-[#15251B]/95 border-2 border-[#365B43] shadow-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCameraPreset('head');
+                      setCameraResetNonce((n) => n + 1);
+                    }}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold whitespace-nowrap ${
+                      cameraPreset === 'head'
+                        ? 'bg-[#F3C454] text-[#171C18]'
+                        : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
+                    }`}
+                  >
+                    Face
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCameraPreset('threeQuarter');
+                      setCameraResetNonce((n) => n + 1);
+                    }}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold whitespace-nowrap ${
+                      cameraPreset !== 'head'
+                        ? 'bg-[#F3C454] text-[#171C18]'
+                        : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
+                    }`}
+                  >
+                    Full
+                  </button>
+                  <div className="flex items-center gap-0.5 pl-1 border-l border-[#365B43]">
+                    {(['F', 'L', 'R', 'T'] as const).map((ang) => (
+                      <button
+                        key={ang}
+                        type="button"
+                        onClick={() => snapViewAngleRef.current?.(ang)}
+                        className="px-2 py-1 rounded-lg bg-[#0F1C14] hover:bg-[#243C2E] text-[11px] font-black text-[#DCE8DC]"
+                        title={`Snap camera ${ang === 'F' ? 'Front' : ang === 'L' ? 'Left' : ang === 'R' ? 'Right' : 'Top'}`}
+                      >
+                        {ang}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowFaceGuides((g) => !g)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
+                      showFaceGuides
+                        ? 'bg-[#38BDF8] text-slate-950'
+                        : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
+                    }`}
+                  >
+                    <Eye size={11} />
+                    <span>{showFaceGuides ? 'Guides On' : 'Guides'}</span>
+                  </button>
+                </div>
+              ) : (
+              <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-[#15251B]/95 border-2 border-[#365B43] shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => setRigPaused((p) => !p)}
+                  className="px-2.5 py-1 rounded-xl bg-[#0F1C14] hover:bg-[#243C2E] text-[11px] font-extrabold text-[#DCE8DC] inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  {rigPaused ? <Play size={11} /> : <Pause size={11} />}
+                  <span>{rigPaused ? 'Play' : 'Pause'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSkeleton((v) => !v)}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
+                    showSkeleton
+                      ? 'bg-[#38BDF8] text-slate-950'
+                      : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
+                  }`}
+                >
+                  <Bone size={11} />
+                  <span>{showSkeleton ? 'Bones On' : 'Bones'}</span>
+                </button>
+                {(['idle', 'walk', 'run', 'jump', 'attack'] as const).map((slot) => (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => {
+                      setRigTestOverride(null);
+                      setRigPreviewSlot(slot);
+                      setRigPaused(false);
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-black capitalize whitespace-nowrap ${
+                      !rigTestOverride && rigPreviewSlot === slot
+                        ? 'bg-[#F3C454] text-[#171C18]'
+                        : 'text-[#DCE8DC] hover:bg-[#243C2E]'
+                    }`}
+                  >
+                    {slot}
+                  </button>
+                ))}
+              </div>
+              )
+            ) : (
             <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-[#15251B]/95 border-2 border-[#365B43] shadow-lg">
               <span className="px-2.5 py-1 rounded-xl bg-[#F3C454] text-[#171C18] text-[11px] font-black uppercase tracking-wider truncate max-w-[160px]">
                 {studioMode === 'chain' && activeChainStep
@@ -4092,6 +4578,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 </button>
               )}
             </div>
+            )}
 
             {/* On-Demand Props & Scene Object Popover */}
             {showPropsPopover && (
@@ -4545,7 +5032,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
         {/* RIGHT CONTEXTUAL INSPECTOR: FOCUSED SINGLE COLUMN WITH BOLD YELLOW SECTION HEADERS */}
         <aside
-          className={`w-full lg:w-80 xl:w-[356px] shrink-0 rounded-2xl ${EMBOSSED_PANEL_CLASS} lg:my-3 lg:mr-3 lg:h-[calc(100%-1.5rem)] lg:overflow-y-auto maker-scroll p-3 space-y-3.5`}
+          className={`w-full ${
+            studioMode === 'rig' ? 'lg:w-[370px] xl:w-[410px]' : 'lg:w-80 xl:w-[356px]'
+          } shrink-0 rounded-2xl ${EMBOSSED_PANEL_CLASS} lg:my-3 lg:mr-3 lg:h-[calc(100%-1.5rem)] lg:overflow-y-auto maker-scroll p-3 space-y-3.5`}
         >
           {/* Optional Keyframes vs Walk Feel (Gait) Switcher for Imported 3D GLB Models */}
           {selectedAsset && isAnimateGroup && boneNames.length > 0 && (
@@ -4576,7 +5065,71 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           )}
 
-          {boneNames.length === 0 ? (
+          {studioMode === 'rig' ? (
+            <RigSetupWorkspace
+              store={store}
+              selectedActor={selectedActor}
+              selectedAsset={selectedAsset}
+              effectiveRig={effectiveRig}
+              boneNames={boneNames}
+              cachedInfo={cachedInfo}
+              previewSlot={rigPreviewSlot}
+              testOverride={rigTestOverride}
+              manualBoneName={rigManualBoneName}
+              onSelectManualBone={setRigManualBoneName}
+              onChangeTestOverride={(next) => {
+                setRigPaused(false);
+                setRigTestOverride(next);
+              }}
+              onChangePreviewSlot={(slot) => {
+                setRigPaused(false);
+                setRigPreviewSlot(slot);
+              }}
+              onEnableSkeletonView={() => setShowSkeleton(true)}
+              onProceedToAnimate={() => {
+                setRigTestOverride(null);
+                setStudioMode('pose');
+              }}
+              onSwitchToFacialMotions={(openPins) => {
+                setRigTestOverride(null);
+                setIsPlaying(false);
+                setStudioMode('voice');
+                if (openPins) {
+                  setOpenFaceSetupNonce((n) => n + 1);
+                }
+              }}
+              onFlashToast={flashToast}
+              rigSubTab={rigSubTab}
+              onChangeRigSubTab={switchRigSubTab}
+              faceRigStats={faceRigStats}
+              voiceRigReport={voiceRigReport}
+              selectedFaceAnchor={selectedFaceAnchor}
+              faceGizmoMode={faceGizmoMode}
+              showFaceGuides={showFaceGuides}
+              faceTestPose={faceTestPose}
+              facePickMode={facePickMode}
+              facePickPreview={facePickPreview}
+              onSelectFaceAnchor={setSelectedFaceAnchor}
+              onChangeFaceGizmoMode={setFaceGizmoMode}
+              onToggleFaceGuides={() => setShowFaceGuides((g) => !g)}
+              onChangeFaceRigSettings={handleChangeFaceRigSettings}
+              onAutoFitFaceRig={handleAutoFitFaceRig}
+              onFrameFaceHead={() => {
+                setCameraPreset('head');
+                setCameraResetNonce((n) => n + 1);
+              }}
+              onChangeFaceTestPose={setFaceTestPose}
+              onChangeFacePickMode={setFacePickMode}
+              canUndoAutoFit={canUndoAutoFit}
+              canUndoEyeFit={canUndoEyeFit}
+              canUndoMouthFit={canUndoMouthFit}
+              onClearAutoFit={handleClearAutoFit}
+              onClearEyePicks={handleClearEyePicks}
+              onClearArchPicks={handleClearArchPicks}
+              onAutoInsertEyes={handleAutoInsertEyes}
+              onAutoInsertMouth={handleAutoInsertMouth}
+            />
+          ) : boneNames.length === 0 ? (
             <div className="py-10 text-center text-xs text-[#3C5C47] dark:text-[#A4BFA9]">
               No skeleton bones detected on this model. Import a rigged character to animate joints.
             </div>

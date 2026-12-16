@@ -5,6 +5,8 @@ import {
   ProceduralFaceRigController,
   createDefaultProceduralFaceRigSettings,
   estimateDefaultProceduralFaceRig,
+  fitEyeAnchorsFromSocketPicks,
+  fitMouthAndTeethFromArchPicks,
 } from './proceduralFaceRig';
 import {
   EXPRESSION_LANDMARK_IDS,
@@ -1692,4 +1694,232 @@ test('Expression pinOffsets interpolate in sampleKeys and persist with customiza
     delete (globalThis as { localStorage?: Storage }).localStorage;
   }
 });
+
+test('fitEyeAnchorsFromSocketPicks fits eyeball size, concave depth, outward gaze & symmetry from surface marker dots', () => {
+  const { root, head, skinnedMesh } = buildSyntheticTripoCharacter();
+
+  // Carve a concave eye socket ring around (+0.06, y=1.55+0.16=1.71, z=0.125..0.145)
+  const origPos = skinnedMesh.geometry.attributes.position as THREE.BufferAttribute;
+  const origIdx = skinnedMesh.geometry.attributes.skinIndex as THREE.BufferAttribute;
+  const origWt = skinnedMesh.geometry.attributes.skinWeight as THREE.BufferAttribute;
+  const baseCount = origPos.count;
+
+  const extraVerts: Array<[number, number, number]> = [];
+  // Socket center recessed slightly inward (z = 0.122)
+  extraVerts.push([0.06, 1.71, 0.122]);
+  // Orbital rim raised outward around radius 0.032 (z = 0.145)
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    extraVerts.push([0.06 + Math.cos(a) * 0.032, 1.71 + Math.sin(a) * 0.028, 0.145]);
+  }
+
+  const nextPos = new Float32Array((baseCount + extraVerts.length) * 3);
+  nextPos.set(origPos.array as Float32Array, 0);
+  const nextIdx = new Uint16Array((baseCount + extraVerts.length) * 4);
+  nextIdx.set(origIdx.array as Uint16Array, 0);
+  const nextWt = new Float32Array((baseCount + extraVerts.length) * 4);
+  nextWt.set(origWt.array as Float32Array, 0);
+  for (let k = 0; k < extraVerts.length; k++) {
+    const vi = baseCount + k;
+    nextPos[vi * 3] = extraVerts[k][0];
+    nextPos[vi * 3 + 1] = extraVerts[k][1];
+    nextPos[vi * 3 + 2] = extraVerts[k][2];
+    nextIdx[vi * 4] = 2; // Head bone
+    nextWt[vi * 4] = 1;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(nextPos, 3));
+  geo.setAttribute('skinIndex', new THREE.BufferAttribute(nextIdx, 4));
+  geo.setAttribute('skinWeight', new THREE.BufferAttribute(nextWt, 4));
+  geo.computeVertexNormals();
+  skinnedMesh.geometry.dispose();
+  skinnedMesh.geometry = geo;
+  skinnedMesh.bind(skinnedMesh.skeleton);
+  root.updateMatrixWorld(true);
+
+  // 1. Single left-eye pick with symmetryX=true -> seats eyeL & mirrors eyeR
+  const fittedSym = fitEyeAnchorsFromSocketPicks(root, root, undefined, {
+    eyeLWorld: [0.06, 1.71, 0.122],
+    symmetryX: true,
+  });
+  assert.equal(fittedSym.enabled, true);
+  assert.ok(Math.abs(fittedSym.eyeL.position[0] - 0.06) < 0.005, 'Eye_L X should align to clicked socket center');
+  assert.ok(Math.abs(fittedSym.eyeL.position[1] - (1.71 - 1.55)) < 0.005, 'Eye_L Y should convert into Head-anchor space');
+  assert.ok(
+    fittedSym.eyeL.position[2] >= 0.118 && fittedSym.eyeL.position[2] <= 0.148,
+    `Eyeball Z should sit cleanly in socket (got ${fittedSym.eyeL.position[2]})`
+  );
+  assert.ok(
+    fittedSym.eyeL.radius >= 0.015 && fittedSym.eyeL.radius <= 0.055,
+    `Eyeball radius should fit orbital rim (got ${fittedSym.eyeL.radius})`
+  );
+  assert.ok(
+    Math.abs(fittedSym.eyeL.position[0] + fittedSym.eyeR.position[0]) < 1e-4,
+    'Symmetry mode should mirror Eye_R across X'
+  );
+  assert.ok(fittedSym.landmarks?.browMidL, 'Should preserve/update facial landmarks alongside eyes');
+
+  // 2. Two picks given in opposite X order with symmetryX=false -> auto-assigns +X to Eye_L and -X to Eye_R
+  const fittedAsym = fitEyeAnchorsFromSocketPicks(root, root, undefined, {
+    eyeLWorld: [-0.058, 1.705, 0.132],
+    eyeRWorld: [0.062, 1.712, 0.128],
+    symmetryX: false,
+  });
+  assert.ok(fittedAsym.eyeL.position[0] > 0.05, 'Character-left Eye_L should always receive the +X pick');
+  assert.ok(fittedAsym.eyeR.position[0] < -0.05, 'Character-right Eye_R should always receive the -X pick');
+});
+
+test('fitMouthAndTeethFromArchPicks places upper/lower teeth arches, seats tongue behind bottom teeth, and snaps lip pins', () => {
+  const { root } = buildSyntheticTripoCharacter();
+
+  // User draws top & bottom arch strokes on mouth (world Y around Head=1.55 + 0.10 / +0.025)
+  const upperArchWorld: [number, number, number][] = [
+    [-0.048, 1.652, 0.135],
+    [-0.024, 1.660, 0.150],
+    [0.0, 1.662, 0.156],
+    [0.024, 1.660, 0.150],
+    [0.048, 1.652, 0.135],
+  ];
+  const lowerArchWorld: [number, number, number][] = [
+    [-0.044, 1.582, 0.130],
+    [-0.022, 1.576, 0.143],
+    [0.0, 1.574, 0.148],
+    [0.022, 1.576, 0.143],
+    [0.044, 1.582, 0.130],
+  ];
+
+  const fitted = fitMouthAndTeethFromArchPicks(root, root, undefined, {
+    upperArchWorld,
+    lowerArchWorld,
+  });
+
+  assert.equal(fitted.enabled, true);
+  assert.ok(fitted.upperTeeth && fitted.lowerTeeth && fitted.tongue, 'Should populate upperTeeth, lowerTeeth, and tongue');
+  assert.ok(
+    fitted.upperTeeth!.position[1] > fitted.lowerTeeth!.position[1],
+    'Upper teeth should sit above lower teeth'
+  );
+  assert.ok(
+    fitted.tongue!.position[2] < fitted.lowerTeeth!.position[2],
+    `Tongue should be seated behind bottom teeth (tongue z=${fitted.tongue!.position[2]}, lower z=${fitted.lowerTeeth!.position[2]})`
+  );
+  assert.ok(
+    fitted.tongue!.scale[0] <= fitted.lowerTeeth!.scale[0] + 1e-4,
+    'Tongue width should fit inside lower teeth arch'
+  );
+  assert.ok(
+    fitted.upperJawPivot.position[1] > fitted.lowerJawPivot.position[1],
+    'Upper jaw pivot should sit above lower jaw pivot'
+  );
+  assert.ok(fitted.landmarks, 'Should snap lip curve landmarks to drawn arches');
+  assert.ok(
+    fitted.landmarks!.mouthCornerL.position[0] > 0.03 &&
+      fitted.landmarks!.mouthCornerR.position[0] < -0.03,
+    'Mouth corners should span drawn arch width'
+  );
+  assert.ok(
+    fitted.landmarks!.upperLipMid.position[1] > fitted.landmarks!.lowerLipMid.position[1],
+    'Upper lip midline should sit above lower lip midline'
+  );
+});
+
+test('fitEyeAnchorsFromSocketPicks handles open cutout eye sockets when ray hits mane/back wall or misses', () => {
+  const { root, skinnedMesh } = buildSyntheticTripoCharacter();
+
+  // Build synthetic open-cutout horse-style head mesh:
+  // - Front face skin around TWO hollow eye cutout holes at (+0.075, 1.71, +0.16) and (-0.075, 1.71, +0.16), holeR = 0.046
+  // - ZERO front vertices inside the hollow holes
+  // - Mane / inner back-of-head vertices sitting far behind at Z = -0.09 (directly behind the holes!)
+  const extraVerts: [number, number, number][] = [];
+  const extraNormals: [number, number, number][] = [];
+
+  for (const side of [1, -1]) {
+    const cx = side * 0.075;
+    const cy = 1.71;
+    const cz = 0.16;
+    // Dense front orbital rim rings around empty cutout hole (r = 0.046 .. 0.10)
+    for (const r of [0.046, 0.062, 0.085]) {
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2;
+        extraVerts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r, cz]);
+        extraNormals.push([side * 0.14, Math.sin(a) * 0.08, 0.98]);
+      }
+    }
+    // Inner rear skull / mane wall behind the hollow hole at Z = -0.09
+    for (let x = cx - 0.04; x <= cx + 0.04; x += 0.02) {
+      for (let y = cy - 0.04; y <= cy + 0.04; y += 0.02) {
+        extraVerts.push([x, y, -0.09]);
+        extraNormals.push([0, 0, -1]);
+      }
+    }
+  }
+  // Snout tip for bounding width/depth realism
+  extraVerts.push([0, 1.62, 0.28], [-0.14, 1.72, 0.04], [0.14, 1.72, 0.04]);
+  extraNormals.push([0, 0, 1], [-1, 0, 0], [1, 0, 0]);
+
+  const vertCount = extraVerts.length;
+  const posArr = new Float32Array(vertCount * 3);
+  const normArr = new Float32Array(vertCount * 3);
+  const idxArr = new Uint16Array(vertCount * 4);
+  const wtArr = new Float32Array(vertCount * 4);
+  for (let i = 0; i < vertCount; i++) {
+    posArr[i * 3] = extraVerts[i][0];
+    posArr[i * 3 + 1] = extraVerts[i][1];
+    posArr[i * 3 + 2] = extraVerts[i][2];
+    normArr[i * 3] = extraNormals[i][0];
+    normArr[i * 3 + 1] = extraNormals[i][1];
+    normArr[i * 3 + 2] = extraNormals[i][2];
+    idxArr[i * 4] = 2; // Head bone
+    wtArr[i * 4] = 1;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  geo.setAttribute('skinIndex', new THREE.BufferAttribute(idxArr, 4));
+  geo.setAttribute('skinWeight', new THREE.BufferAttribute(wtArr, 4));
+  skinnedMesh.geometry.dispose();
+  skinnedMesh.geometry = geo;
+  skinnedMesh.bind(skinnedMesh.skeleton);
+  root.updateMatrixWorld(true);
+
+  // Case 1: Center ray went through open socket holes and hit the mane/back skull at Z = -0.09
+  const fittedWithBackHit = fitEyeAnchorsFromSocketPicks(root, root, undefined, {
+    eyeLWorld: [0.075, 1.71, -0.09],
+    eyeLRay: { origin: [0.075, 1.71, 1.2], dir: [0, 0, -1] },
+    eyeRWorld: [-0.075, 1.71, -0.09],
+    eyeRRay: { origin: [-0.075, 1.71, 1.2], dir: [0, 0, -1] },
+    symmetryX: true,
+  });
+
+  assert.ok(
+    fittedWithBackHit.eyeL.position[2] > 0.11,
+    `Eyeball Z should project forward onto front orbital rim, not stay on back skull (got ${fittedWithBackHit.eyeL.position[2]})`
+  );
+  assert.ok(
+    fittedWithBackHit.eyeL.radius >= 0.044,
+    `Eyeball radius should fill the 0.046 open socket cutout (got ${fittedWithBackHit.eyeL.radius})`
+  );
+  assert.ok(
+    Math.abs(fittedWithBackHit.eyeL.position[0] - 0.075) < 0.008 &&
+      Math.abs(fittedWithBackHit.eyeL.position[1] - (1.71 - 1.55)) < 0.008,
+    'Eyeball center should align with the clicked socket ray X/Y'
+  );
+
+  // Case 2: Center ray completely missed geometry (null hit points, rays only)
+  const fittedMissOnly = fitEyeAnchorsFromSocketPicks(root, root, undefined, {
+    eyeLWorld: null,
+    eyeLRay: { origin: [0.075, 1.71, 1.2], dir: [0, 0, -1] },
+    eyeRWorld: null,
+    eyeRRay: { origin: [-0.075, 1.71, 1.2], dir: [0, 0, -1] },
+    symmetryX: true,
+  });
+
+  assert.ok(
+    fittedMissOnly.eyeL.position[2] > 0.11 && fittedMissOnly.eyeL.radius >= 0.044,
+    `Ray-only open socket pick should still seat full eyeball cleanly in front cutout (z=${fittedMissOnly.eyeL.position[2]}, r=${fittedMissOnly.eyeL.radius})`
+  );
+});
+
+
 

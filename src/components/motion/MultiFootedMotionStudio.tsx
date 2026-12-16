@@ -62,6 +62,7 @@ import { uid } from '../../utils/terrain';
 
 interface MultiFootedMotionStudioProps {
   store: MakerStore;
+  initialCreatureId?: string | null;
 }
 
 interface BodyPartItem {
@@ -305,7 +306,10 @@ function synthesizeAiCreatureMotionAndSpecial(
   };
 }
 
-export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = ({ store }) => {
+export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = ({
+  store,
+  initialCreatureId,
+}) => {
   const projectMonsters = store.currentProject?.customMonsters ?? [];
   const levelMonsterEntities = useMemo(
     () => (store.currentLevel?.entities ?? []).filter((e) => Boolean(e.monsterConfig)),
@@ -342,11 +346,19 @@ export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = (
     return Array.from(map.values());
   }, [projectMonsters, levelMonsterEntities]);
 
+  const initialMatched = useMemo(
+    () =>
+      (initialCreatureId
+        ? creatureOptions.find((c) => c.id === initialCreatureId)
+        : undefined) ?? creatureOptions[0],
+    [creatureOptions, initialCreatureId]
+  );
+
   const [selectedCreatureId, setSelectedCreatureId] = useState<string>(
-    () => creatureOptions[0]?.id ?? 'preset_forest_stag'
+    () => initialMatched?.id ?? 'preset_forest_stag'
   );
   const [workingBp, setWorkingBp] = useState<MonsterBlueprint>(() =>
-    resolveMonsterBlueprint(creatureOptions[0]?.blueprint ?? createDefaultMonsterBlueprint('forest_stag'))
+    resolveMonsterBlueprint(initialMatched?.blueprint ?? createDefaultMonsterBlueprint('forest_stag'))
   );
 
   const handleLoadCreature = useCallback(
@@ -363,6 +375,15 @@ export const MultiFootedMotionStudio: React.FC<MultiFootedMotionStudioProps> = (
     },
     [creatureOptions]
   );
+
+  const lastSyncedInitialCreatureRef = useRef<string | null | undefined>(initialCreatureId);
+  useEffect(() => {
+    if (!initialCreatureId || initialCreatureId === lastSyncedInitialCreatureRef.current) return;
+    lastSyncedInitialCreatureRef.current = initialCreatureId;
+    if (creatureOptions.some((c) => c.id === initialCreatureId)) {
+      handleLoadCreature(initialCreatureId);
+    }
+  }, [initialCreatureId, creatureOptions, handleLoadCreature]);
 
   // Selection state: either animating a body part OR editing a special
   const [rightMode, setRightMode] = useState<'bodyPart' | 'special'>('bodyPart');

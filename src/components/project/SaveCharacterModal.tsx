@@ -126,9 +126,15 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
     setError(null);
     setStatusMessage(null);
     try {
+      const isRawGlb = /\.(glb|gltf)$/i.test(file.name);
       const imported = await store.importSavedCharacterZip(file);
       setSelectedId(imported.id);
       setFilenameBase(imported.name);
+      if (isRawGlb) {
+        onClose();
+        store.openMotionStudio(imported.id, 'rig');
+        return;
+      }
       setStatusMessage(
         `Loaded ${imported.name} into your 3D Asset Vault${
           imported.rigSettings?.proceduralFaceRig?.enabled ? ' (Face Rig restored)' : ''

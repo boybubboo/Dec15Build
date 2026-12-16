@@ -51,6 +51,10 @@ import {
 import {
   cloneProceduralFaceRigSettings,
   estimateDefaultProceduralFaceRig,
+  fitEyeAnchorsFromSocketPicks,
+  fitMouthAndTeethFromArchPicks,
+  type GuidedEyeSocketPickInput,
+  type GuidedMouthArchPickInput,
   ProceduralFaceRigController,
 } from '../facialRig/proceduralFaceRig';
 
@@ -2277,6 +2281,28 @@ export class ProceduralRigController {
 
   public estimateProceduralFaceRigDefaults(): ProceduralFaceRigSettings {
     return estimateDefaultProceduralFaceRig(this.modelRoot, this.charRoot, this.settings.boneMap);
+  }
+
+  public fitProceduralFaceEyesFromWorldPicks(
+    input: GuidedEyeSocketPickInput
+  ): ProceduralFaceRigSettings {
+    return fitEyeAnchorsFromSocketPicks(
+      this.modelRoot,
+      this.charRoot,
+      this.settings.boneMap,
+      input
+    );
+  }
+
+  public fitProceduralFaceMouthFromWorldPicks(
+    input: GuidedMouthArchPickInput
+  ): ProceduralFaceRigSettings {
+    return fitMouthAndTeethFromArchPicks(
+      this.modelRoot,
+      this.charRoot,
+      this.settings.boneMap,
+      input
+    );
   }
 
   public setFaceCameraWorldPosition(pos: THREE.Vector3) {

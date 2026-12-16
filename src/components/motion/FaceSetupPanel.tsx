@@ -51,6 +51,23 @@ export interface FaceSetupPanelProps {
   onAutoFit: () => void;
   onFrameHead?: () => void;
   onChangeTestPose: (next: FaceRigTestPose) => void;
+  facePickMode?: 'idle' | 'eyeL' | 'eyeR' | 'upperTeeth' | 'lowerTeeth';
+  eyePicks?: {
+    eyeLWorld?: [number, number, number] | null;
+    eyeRWorld?: [number, number, number] | null;
+  };
+  upperArchCount?: number;
+  lowerArchCount?: number;
+  onChangeFacePickMode?: (mode: 'idle' | 'eyeL' | 'eyeR' | 'upperTeeth' | 'lowerTeeth') => void;
+  canUndoAutoFit?: boolean;
+  canUndoEyeFit?: boolean;
+  canUndoMouthFit?: boolean;
+  onClearAutoFit?: () => void;
+  onClearEyePicks?: () => void;
+  onClearArchPicks?: () => void;
+  onAutoInsertEyes?: () => void;
+  onAutoInsertMouth?: () => void;
+  nativeJawSection?: React.ReactNode;
 }
 
 const IRIS_SWATCHES = ['#4A7BD0', '#6E472B', '#2F9E66', '#B7791F', '#6B5CE7', '#334155'];
@@ -84,6 +101,20 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   onAutoFit,
   onFrameHead,
   onChangeTestPose,
+  facePickMode = 'idle',
+  eyePicks,
+  upperArchCount = 0,
+  lowerArchCount = 0,
+  onChangeFacePickMode,
+  canUndoAutoFit = false,
+  canUndoEyeFit = false,
+  canUndoMouthFit = false,
+  onClearAutoFit,
+  onClearEyePicks,
+  onClearArchPicks,
+  onAutoInsertEyes,
+  onAutoInsertMouth,
+  nativeJawSection,
 }) => {
   const isVoice = variant === 'voice';
   const cfg = settings ?? createDefaultProceduralFaceRigSettings();
@@ -465,6 +496,162 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Guided Surface Dot & Curve Auto-Insert */}
+      {onChangeFacePickMode && (
+        <div className={`${surfaceCls} space-y-2.5`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h5 className="text-[11px] font-bold uppercase tracking-wider">Guided Eye &amp; Mouth Auto-Insert</h5>
+              <p className={`text-[11px] mt-0.5 ${subTextCls}`}>
+                Place socket dots for eyeballs and draw top/bottom tooth curves directly on the 3D head.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeFacePickMode('idle');
+                  onAutoFit();
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${btnIdleCls}`}
+              >
+                <Sparkles size={11} />
+                <span>Auto-Fit All</span>
+              </button>
+              {canUndoAutoFit && onClearAutoFit && (
+                <button
+                  type="button"
+                  onClick={onClearAutoFit}
+                  title="Undo the last Auto-Fit All move"
+                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${btnIdleCls}`}
+                >
+                  <RotateCcw size={11} />
+                  <span>Clear</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {/* Step 1: Eye Socket Dots */}
+            <div className={`rounded-lg border p-2 space-y-1.5 ${isVoice ? 'border-[#2d584b] bg-[#0e1d18]/60' : 'border-slate-200 dark:border-white/[0.08] bg-white/70 dark:bg-[#171B26]'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[11px] font-bold">1. Eye Sockets</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeFacePickMode(facePickMode === 'eyeL' ? 'idle' : 'eyeL')}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                      facePickMode === 'eyeL' ? btnActiveCls : btnIdleCls
+                    }`}
+                  >
+                    {eyePicks?.eyeLWorld ? '✓ Left Eye' : 'Mark Left Eye'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeFacePickMode(facePickMode === 'eyeR' ? 'idle' : 'eyeR')}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                      facePickMode === 'eyeR' ? btnActiveCls : btnIdleCls
+                    }`}
+                  >
+                    {eyePicks?.eyeRWorld ? '✓ Right Eye' : 'Mark Right Eye'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!eyePicks?.eyeLWorld && !eyePicks?.eyeRWorld}
+                    onClick={() => onAutoInsertEyes?.()}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                      isVoice
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                        : 'bg-cyan-600 text-white hover:bg-cyan-500'
+                    }`}
+                  >
+                    Fit Eyes
+                  </button>
+                  {(eyePicks?.eyeLWorld || eyePicks?.eyeRWorld || canUndoEyeFit) && (
+                    <button
+                      type="button"
+                      onClick={() => onClearEyePicks?.()}
+                      title={canUndoEyeFit ? 'Undo Fit Eyes and clear socket markers' : 'Clear eye socket markers'}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 ${btnIdleCls}`}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+              <p className={`text-[11px] ${subTextCls}`}>
+                {facePickMode === 'eyeL'
+                  ? 'Click center of Left Eye socket on the 3D face now.'
+                  : facePickMode === 'eyeR'
+                  ? 'Click center of Right Eye socket on the 3D face now.'
+                  : 'Place 1 dot (X-Sym mirrors) or 2 dots, then press Fit Eyes to size & seat eyeballs to socket rims.'}
+              </p>
+            </div>
+
+            {/* Step 2: Top & Bottom Teeth Curves -> Teeth + Tongue + Lip Curve */}
+            <div className={`rounded-lg border p-2 space-y-1.5 ${isVoice ? 'border-[#2d584b] bg-[#0e1d18]/60' : 'border-slate-200 dark:border-white/[0.08] bg-white/70 dark:bg-[#171B26]'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[11px] font-bold">2. Teeth &amp; Tongue Arch</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFacePickMode(facePickMode === 'upperTeeth' ? 'idle' : 'upperTeeth')
+                    }
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                      facePickMode === 'upperTeeth' ? btnActiveCls : btnIdleCls
+                    }`}
+                  >
+                    {upperArchCount > 0 ? `Top Teeth (${upperArchCount})` : 'Draw Top Teeth'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFacePickMode(facePickMode === 'lowerTeeth' ? 'idle' : 'lowerTeeth')
+                    }
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                      facePickMode === 'lowerTeeth' ? btnActiveCls : btnIdleCls
+                    }`}
+                  >
+                    {lowerArchCount > 0 ? `Bottom Teeth (${lowerArchCount})` : 'Draw Bottom Teeth'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={upperArchCount < 2 && lowerArchCount < 2}
+                    onClick={() => onAutoInsertMouth?.()}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                      isVoice
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                        : 'bg-[#7C5CFF] text-white hover:bg-[#6A48F5]'
+                    }`}
+                  >
+                    Auto-Insert Teeth &amp; Tongue
+                  </button>
+                  {(upperArchCount > 0 || lowerArchCount > 0 || canUndoMouthFit) && (
+                    <button
+                      type="button"
+                      onClick={() => onClearArchPicks?.()}
+                      title={canUndoMouthFit ? 'Undo Auto-Insert Teeth & Tongue and clear curves' : 'Clear mouth arch curves'}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 ${btnIdleCls}`}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+              <p className={`text-[11px] ${subTextCls}`}>
+                {facePickMode === 'upperTeeth'
+                  ? 'Drag or click points across the upper lip/gum line.'
+                  : facePickMode === 'lowerTeeth'
+                  ? 'Drag or click points across the lower lip/gum line.'
+                  : 'Trace Top Teeth and Bottom Teeth curves (2+ pts each) — tongue seats neatly just behind bottom teeth.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {isEnabled && (
         <>
@@ -2358,6 +2545,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
           </div>
         </>
       )}
+      {nativeJawSection}
     </div>
   );
 };

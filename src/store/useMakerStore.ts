@@ -366,7 +366,7 @@ export function useMakerStore() {
   const [selectedWidgetID, setSelectedWidgetID] = useState<string | null>(null);
   const [selectedSection, setSelectedSection] = useState<EntitySection>('cast');
   const [selectedTab, setSelectedTab] = useState<StageTab>('world');
-  const [motionSection, setMotionSection] = useState<MotionStudioSection>('gait');
+  const [motionSection, setMotionSection] = useState<MotionStudioSection>('pose');
   const [logicMode, setLogicMode] = useState<LogicWorkspaceMode>('rules');
   const [selectedInventoryItemId, setSelectedInventoryItemId] = useState<string | null>(null);
   const [runtimeDurability, setRuntimeDurability] = useState<
@@ -5314,7 +5314,7 @@ export function useMakerStore() {
     setMotionActorTarget,
     motionRequestedSlot,
     setMotionRequestedSlot,
-    openMotionStudio: (assetId?: string) => {
+    openMotionStudio: (assetId?: string, initialSection?: MotionStudioSection) => {
       if (assetId) {
         setMotionAssetId(assetId);
         const found = customAssets.find((a) => a.id === assetId);
@@ -5326,17 +5326,21 @@ export function useMakerStore() {
         });
       }
       setShowingAssetVault(false);
-      setMotionSection('gait');
+      setMotionSection(initialSection ?? (assetId ? 'rig' : 'pose'));
       setSelectedTab('motion');
     },
-    openMotionStudioForTarget: (target: MotionActorTarget, initialSlot?: CustomClipSlot) => {
+    openMotionStudioForTarget: (
+      target: MotionActorTarget,
+      initialSlot?: CustomClipSlot,
+      initialSection?: MotionStudioSection
+    ) => {
       if (target.kind === 'customAsset') {
         setMotionAssetId(target.assetId);
       }
       setMotionActorTarget(target);
       setMotionRequestedSlot(initialSlot ?? null);
       setShowingAssetVault(false);
-      setMotionSection('pose');
+      setMotionSection(initialSection ?? 'pose');
       setSelectedTab('motion');
     },
     saveUniversalMotionPreset,

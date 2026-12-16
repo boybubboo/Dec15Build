@@ -772,7 +772,7 @@ export type StageTab =
   | 'interface'
   | 'vfx';
 
-export type MotionStudioSection = 'gait' | 'pose' | 'chain' | 'actions' | 'contexts' | 'voice';
+export type MotionStudioSection = 'rig' | 'gait' | 'pose' | 'chain' | 'actions' | 'contexts' | 'voice';
 export type LogicWorkspaceMode = 'rules' | 'flow';
 
 export type BiomeId =

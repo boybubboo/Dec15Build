@@ -592,6 +592,159 @@ function computeAnchorRootTransform(
   return { localQuat, localScale, worldMatrix, worldMatrixInv };
 }
 
+function collectHeadSurfaceData(
+  modelRoot: THREE.Object3D,
+  charRoot: THREE.Object3D,
+  boneMap?: Partial<Record<RigBoneRole, string>>
+): {
+  headBone: THREE.Bone;
+  worldMatrix: THREE.Matrix4;
+  worldMatrixInv: THREE.Matrix4;
+  verts: THREE.Vector3[];
+  normals: THREE.Vector3[];
+  hasNormals: boolean;
+  bounds: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+    w: number;
+    h: number;
+    d: number;
+  };
+} | null {
+  const headBone = findHeadBoneNode(modelRoot, boneMap);
+  if (!headBone) return null;
+
+  const { worldMatrix, worldMatrixInv } = computeAnchorRootTransform(headBone, charRoot);
+  const skinnedMeshes = collectHeadSkinnedMeshes(modelRoot, headBone);
+  const skinnedSet = new Set<THREE.Object3D>(skinnedMeshes);
+
+  const verts: THREE.Vector3[] = [];
+  const normals: THREE.Vector3[] = [];
+  const normalMat = new THREE.Matrix3();
+  const nTmp = new THREE.Vector3();
+  let hasAnyNormal = false;
+
+  const pushSampleFromGeometry = (
+    geom: THREE.BufferGeometry,
+    meshWorld: THREE.Matrix4,
+    acceptVertex?: (idx: number) => boolean
+  ) => {
+    const pos = geom.attributes.position;
+    if (!pos || pos.count === 0) return;
+    const normAttr = geom.attributes.normal;
+    _mMeshToAnchor.copy(worldMatrixInv).multiply(meshWorld);
+    normalMat.getNormalMatrix(_mMeshToAnchor);
+
+    const stride = pos.count > 12000 && !acceptVertex ? Math.ceil(pos.count / 12000) : 1;
+    const matched: number[] = [];
+    for (let i = 0; i < pos.count; i += stride) {
+      if (acceptVertex && !acceptVertex(i)) continue;
+      matched.push(i);
+    }
+    const postStride = matched.length > 9000 ? Math.ceil(matched.length / 9000) : 1;
+    for (let m = 0; m < matched.length; m += postStride) {
+      const i = matched[m];
+      _vA.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(_mMeshToAnchor);
+      verts.push(_vA.clone());
+      if (normAttr) {
+        nTmp.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i)).applyMatrix3(normalMat).normalize();
+        normals.push(nTmp.clone());
+        hasAnyNormal = true;
+      } else {
+        normals.push(new THREE.Vector3(0, 0, 1));
+      }
+    }
+  };
+
+  for (const sm of skinnedMeshes) {
+    const orig = sm.userData._procFaceOriginal as OriginalSkinnedBackup | undefined;
+    const geom = orig ? orig.geometry : sm.geometry;
+    const bones = orig ? orig.skeleton.bones : sm.skeleton.bones;
+    const headIndices = new Set<number>();
+    bones.forEach((b, idx) => {
+      if (
+        b === headBone ||
+        (isDescendantOf(b, headBone) && b.name !== 'Upper_Jaw' && b.name !== 'Lower_Jaw')
+      ) {
+        headIndices.add(idx);
+      }
+    });
+    const sIdx = geom.attributes.skinIndex;
+    const sWt = geom.attributes.skinWeight;
+    if (!sIdx || !sWt) continue;
+
+    sm.updateWorldMatrix(true, false);
+    pushSampleFromGeometry(geom, sm.matrixWorld, (i) => {
+      let hw = 0;
+      if (headIndices.has(sIdx.getX(i))) hw += sWt.getX(i);
+      if (headIndices.has(sIdx.getY(i))) hw += sWt.getY(i);
+      if (headIndices.has(sIdx.getZ(i))) hw += sWt.getZ(i);
+      if (headIndices.has(sIdx.getW(i))) hw += sWt.getW(i);
+      return hw >= 0.3;
+    });
+  }
+
+  // Also include static sub-meshes parented directly to the head bone (e.g., separate heads/accessories)
+  modelRoot.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || skinnedSet.has(m)) return;
+    if (m.userData._isProceduralFaceMesh) return;
+    if (!isDescendantOf(m, headBone)) return;
+    m.updateWorldMatrix(true, false);
+    pushSampleFromGeometry(m.geometry, m.matrixWorld);
+  });
+
+  if (verts.length < 8) return null;
+
+  // Use robust 2%-98% quantile bounds when dense enough so tall hats/horns don't distort core head size
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  if (verts.length >= 60) {
+    const xs = verts.map((v) => v.x).sort((a, b) => a - b);
+    const ys = verts.map((v) => v.y).sort((a, b) => a - b);
+    const zs = verts.map((v) => v.z).sort((a, b) => a - b);
+    const lo = Math.floor(verts.length * 0.02);
+    const hi = Math.min(verts.length - 1, Math.ceil(verts.length * 0.98));
+    minX = xs[lo];
+    maxX = xs[hi];
+    minY = ys[lo];
+    maxY = ys[hi];
+    minZ = zs[lo];
+    maxZ = zs[hi];
+  } else {
+    for (const v of verts) {
+      if (v.x < minX) minX = v.x;
+      if (v.x > maxX) maxX = v.x;
+      if (v.y < minY) minY = v.y;
+      if (v.y > maxY) maxY = v.y;
+      if (v.z < minZ) minZ = v.z;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+  }
+
+  const w = Math.max(0.06, maxX - minX);
+  const h = Math.max(0.06, maxY - minY);
+  const d = Math.max(0.06, maxZ - minZ);
+
+  return {
+    headBone,
+    worldMatrix,
+    worldMatrixInv,
+    verts,
+    normals,
+    hasNormals: hasAnyNormal,
+    bounds: { minX, maxX, minY, maxY, minZ, maxZ, w, h, d },
+  };
+}
+
 /**
  * Analyzes vertices weighted to the Head bone and estimates natural starting
  * placements for Eye_L, Eye_R, Upper_Jaw_Pivot, Lower_Jaw_Pivot, and Mouth_Cavity_Center.
@@ -602,67 +755,11 @@ export function estimateDefaultProceduralFaceRig(
   boneMap?: Partial<Record<RigBoneRole, string>>
 ): ProceduralFaceRigSettings {
   const base = createDefaultProceduralFaceRigSettings();
-  const headBone = findHeadBoneNode(modelRoot, boneMap);
-  if (!headBone) return base;
+  const data = collectHeadSurfaceData(modelRoot, charRoot, boneMap);
+  if (!data) return base;
 
-  const { worldMatrixInv } = computeAnchorRootTransform(headBone, charRoot);
-  const skinnedMeshes = collectHeadSkinnedMeshes(modelRoot, headBone);
-
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  let count = 0;
-  const sampledHeadVerts: THREE.Vector3[] = [];
-
-  for (const sm of skinnedMeshes) {
-    const orig = sm.userData._procFaceOriginal as OriginalSkinnedBackup | undefined;
-    const geom = orig ? orig.geometry : sm.geometry;
-    const bones = orig ? orig.skeleton.bones : sm.skeleton.bones;
-    const headIndices = new Set<number>();
-    bones.forEach((b, idx) => {
-      if (b === headBone || (isDescendantOf(b, headBone) && b.name !== 'Upper_Jaw' && b.name !== 'Lower_Jaw')) {
-        headIndices.add(idx);
-      }
-    });
-    const pos = geom.attributes.position;
-    const sIdx = geom.attributes.skinIndex;
-    const sWt = geom.attributes.skinWeight;
-    if (!pos || !sIdx || !sWt) continue;
-
-    sm.updateWorldMatrix(true, false);
-    _mMeshToAnchor.copy(worldMatrixInv).multiply(sm.matrixWorld);
-
-    const stride = pos.count > 4000 ? Math.ceil(pos.count / 4000) : 1;
-    for (let i = 0; i < pos.count; i++) {
-      let hw = 0;
-      if (headIndices.has(sIdx.getX(i))) hw += sWt.getX(i);
-      if (headIndices.has(sIdx.getY(i))) hw += sWt.getY(i);
-      if (headIndices.has(sIdx.getZ(i))) hw += sWt.getZ(i);
-      if (headIndices.has(sIdx.getW(i))) hw += sWt.getW(i);
-      if (hw < 0.3) continue;
-
-      _vA.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(_mMeshToAnchor);
-      if (_vA.x < minX) minX = _vA.x;
-      if (_vA.x > maxX) maxX = _vA.x;
-      if (_vA.y < minY) minY = _vA.y;
-      if (_vA.y > maxY) maxY = _vA.y;
-      if (_vA.z < minZ) minZ = _vA.z;
-      if (_vA.z > maxZ) maxZ = _vA.z;
-      if (i % stride === 0) sampledHeadVerts.push(_vA.clone());
-      count++;
-    }
-  }
-
-  if (count < 8 || !Number.isFinite(minX)) {
-    return base;
-  }
-
-  const w = Math.max(0.06, maxX - minX);
-  const h = Math.max(0.06, maxY - minY);
-  const d = Math.max(0.06, maxZ - minZ);
+  const { verts: sampledHeadVerts, bounds } = data;
+  const { minY, maxZ, minZ, w, h, d } = bounds;
   // Detect protruding snout / muzzle (e.g. horse, donkey, wolf, dragon) vs flatter humanoid face
   const snoutRatio = maxZ / Math.max(0.05, w);
   const hasSnout = snoutRatio > 0.68;
@@ -710,6 +807,686 @@ export function estimateDefaultProceduralFaceRig(
     ...mouthParts,
     landmarks: snappedLandmarks,
   };
+}
+
+export interface GuidedEyeSocketPickRay {
+  origin: [number, number, number];
+  dir: [number, number, number];
+}
+
+export interface GuidedEyeSocketPickInput {
+  eyeLWorld?: [number, number, number] | null;
+  eyeLRay?: GuidedEyeSocketPickRay | null;
+  eyeRWorld?: [number, number, number] | null;
+  eyeRRay?: GuidedEyeSocketPickRay | null;
+  symmetryX?: boolean;
+  current?: ProceduralFaceRigSettings | null;
+}
+
+/**
+ * Fits Eye_L and Eye_R directly from 1 or 2 user-placed socket center dots/rays in world space,
+ * inspecting surrounding orbital-rim vertices to estimate natural eyeball radius, socket recess depth,
+ * and outward gaze orientation — supporting both solid sockets and open cutout socket holes.
+ */
+export function fitEyeAnchorsFromSocketPicks(
+  modelRoot: THREE.Object3D,
+  charRoot: THREE.Object3D,
+  boneMap: Partial<Record<RigBoneRole, string>> | undefined,
+  input: GuidedEyeSocketPickInput
+): ProceduralFaceRigSettings {
+  const base =
+    cloneProceduralFaceRigSettings(input.current) ??
+    estimateDefaultProceduralFaceRig(modelRoot, charRoot, boneMap);
+  const data = collectHeadSurfaceData(modelRoot, charRoot, boneMap);
+  if (!data) return base;
+
+  const { worldMatrixInv, verts, normals, hasNormals, bounds } = data;
+  const w = bounds.w;
+  const round3 = (n: number) => Math.round(n * 1000) / 1000;
+  const symmetryX = input.symmetryX ?? base.symmetryX;
+
+  const toAnchorPoint = (wp: [number, number, number]) =>
+    new THREE.Vector3(wp[0], wp[1], wp[2]).applyMatrix4(worldMatrixInv);
+
+  const toAnchorRay = (ray: GuidedEyeSocketPickRay) => {
+    const origin = new THREE.Vector3(ray.origin[0], ray.origin[1], ray.origin[2]).applyMatrix4(worldMatrixInv);
+    const farWorld = new THREE.Vector3(
+      ray.origin[0] + ray.dir[0],
+      ray.origin[1] + ray.dir[1],
+      ray.origin[2] + ray.dir[2]
+    ).applyMatrix4(worldMatrixInv);
+    const dir = farWorld.sub(origin);
+    if (dir.lengthSq() < 1e-10) dir.set(0, 0, -1);
+    else dir.normalize();
+    return { origin, dir };
+  };
+
+  interface AnchorEyePick {
+    point: THREE.Vector3 | null;
+    ray: { origin: THREE.Vector3; dir: THREE.Vector3 } | null;
+    approxX: number;
+  }
+
+  const makeEntry = (
+    worldPt: [number, number, number] | null | undefined,
+    worldRay: GuidedEyeSocketPickRay | null | undefined,
+    fallbackSign: 1 | -1
+  ): AnchorEyePick | null => {
+    const point = worldPt ? toAnchorPoint(worldPt) : null;
+    const ray = worldRay ? toAnchorRay(worldRay) : null;
+    if (!point && !ray) return null;
+    let approxX = fallbackSign * w * 0.2;
+    if (point) {
+      approxX = point.x;
+    } else if (ray) {
+      const zPlane = bounds.minZ + bounds.d * 0.72;
+      const tPlane = Math.abs(ray.dir.z) > 1e-4 ? (zPlane - ray.origin.z) / ray.dir.z : bounds.d;
+      approxX = ray.origin.x + ray.dir.x * Math.max(0, tPlane);
+    }
+    return { point, ray, approxX };
+  };
+
+  let entryL = makeEntry(input.eyeLWorld, input.eyeLRay, 1);
+  let entryR = makeEntry(input.eyeRWorld, input.eyeRRay, -1);
+  if (entryL && entryR && entryL.approxX < entryR.approxX) {
+    // Character-left sits on +X; auto-swap if user clicked in opposite order
+    const tmp = entryL;
+    entryL = entryR;
+    entryR = tmp;
+  }
+
+  const median = (arr: number[], fallback = 0) => {
+    if (arr.length === 0) return fallback;
+    const sorted = [...arr].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  };
+
+  const quantile = (arr: number[], q: number, fallback = 0) => {
+    if (arr.length === 0) return fallback;
+    const sorted = [...arr].sort((a, b) => a - b);
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * q)));
+    return sorted[idx];
+  };
+
+  const fitOneSocket = (entry: AnchorEyePick, sideSign: 1 | -1) => {
+    const rayDir = entry.ray
+      ? entry.ray.dir.clone().normalize()
+      : new THREE.Vector3(-sideSign * 0.08, 0, -1).normalize();
+    const toCam = rayDir.clone().negate();
+    const rayOrigin = entry.ray
+      ? entry.ray.origin.clone()
+      : entry.point!.clone().addScaledVector(toCam, Math.max(0.4, w * 2.2));
+
+    const worldUp = new THREE.Vector3(0, 1, 0);
+    const rayU = new THREE.Vector3().crossVectors(worldUp, toCam);
+    if (rayU.lengthSq() < 1e-5) rayU.set(1, 0, 0);
+    else rayU.normalize();
+    const rayV = new THREE.Vector3().crossVectors(toCam, rayU).normalize();
+
+    const searchR = THREE.MathUtils.clamp(w * 0.34, 0.045, 0.24);
+    const rel = new THREE.Vector3();
+
+    interface RayCylSample {
+      idx: number;
+      t: number;
+      u: number;
+      v: number;
+      perpR: number;
+      angle: number;
+    }
+
+    const cylSamples: RayCylSample[] = [];
+    const ringTs: number[] = [];
+
+    for (let i = 0; i < verts.length; i++) {
+      if (hasNormals && normals[i].dot(toCam) < -0.22) continue;
+      rel.subVectors(verts[i], rayOrigin);
+      const t = rel.dot(rayDir);
+      const u = rel.dot(rayU);
+      const v = rel.dot(rayV);
+      const perpR = Math.hypot(u, v);
+      if (perpR > searchR) continue;
+      cylSamples.push({ idx: i, t, u, v, perpR, angle: Math.atan2(v, u) });
+      if (perpR >= w * 0.035 && perpR <= searchR * 0.85) {
+        ringTs.push(t);
+      }
+    }
+
+    const tPick = entry.point ? entry.point.clone().sub(rayOrigin).dot(rayDir) : Infinity;
+    const tRimFront = ringTs.length > 0 ? quantile(ringTs, 0.18, Number.isFinite(tPick) ? tPick : 0) : (Number.isFinite(tPick) ? tPick : 0);
+    const frontBandHalf = Math.max(0.045, w * 0.32);
+
+    const innerFrontTs: number[] = [];
+    for (const s of cylSamples) {
+      if (s.perpR < w * 0.032 && Math.abs(s.t - tRimFront) <= frontBandHalf) {
+        innerFrontTs.push(s.t);
+      }
+    }
+    const minInnerFrontT = innerFrontTs.length > 0 ? Math.min(...innerFrontTs) : Infinity;
+
+    const holeDepthGap = Math.max(0.01, w * 0.05);
+    const pickMissedToBack = !entry.point || (ringTs.length > 0 && tPick > tRimFront + holeDepthGap);
+    const hasCenterHole =
+      ringTs.length >= 6 &&
+      (innerFrontTs.length === 0 || minInnerFrontT > tRimFront + holeDepthGap);
+    const isOpenCutoutSocket = pickMissedToBack || hasCenterHole;
+
+    const minEyeR = Math.max(0.012, w * 0.072);
+    const maxEyeR = Math.min(Math.max(0.18, w * 0.32), w * 0.32);
+
+    if (isOpenCutoutSocket && ringTs.length >= 4) {
+      // Open cutout eye socket (empty hole in front of mane/back skull):
+      // Measure the exact hole boundary radius across 12 angular sectors at the front rim depth plane.
+      const rimThickness = Math.max(0.03, w * 0.18);
+      const frontRimSamples = cylSamples.filter(
+        (s) => s.perpR >= w * 0.024 && s.t >= tRimFront - rimThickness * 0.45 && s.t <= tRimFront + rimThickness
+      );
+
+      const sectorMinsH: number[] = [];
+      const sectorMinsV: number[] = [];
+      const sectorEdgeTs: number[] = [];
+
+      for (let sec = 0; sec < 12; sec++) {
+        const a0 = -Math.PI + (sec / 12) * Math.PI * 2;
+        const a1 = a0 + (Math.PI * 2) / 12;
+        let minR = Infinity;
+        let minSample: RayCylSample | null = null;
+        for (const s of frontRimSamples) {
+          if (s.angle >= a0 && s.angle < a1 && s.perpR < minR) {
+            minR = s.perpR;
+            minSample = s;
+          }
+        }
+        if (minSample) {
+          sectorEdgeTs.push(minSample.t);
+          const midA = (a0 + a1) * 0.5;
+          if (Math.abs(Math.cos(midA)) >= Math.abs(Math.sin(midA))) {
+            sectorMinsH.push(minR);
+          } else {
+            sectorMinsV.push(minR);
+          }
+        }
+      }
+
+      const rH = sectorMinsH.length > 0 ? median(sectorMinsH, w * 0.14) : w * 0.14;
+      const rV = sectorMinsV.length > 0 ? median(sectorMinsV, rH) : rH;
+      const holeR =
+        sectorMinsH.length > 0 || sectorMinsV.length > 0
+          ? Math.max(Math.min(rH, rV) * 1.12, (rH + rV) * 0.5 * 1.06)
+          : w * 0.14;
+
+      const radius = round3(THREE.MathUtils.clamp(holeR, minEyeR, maxEyeR));
+      const seatT = sectorEdgeTs.length > 0 ? median(sectorEdgeTs, tRimFront) : tRimFront;
+      const socketPlaneCenter = rayOrigin.clone().addScaledVector(rayDir, seatT);
+
+      // Estimate outward eye direction strictly from the surrounding front orbital rim vertices
+      const outNormal = new THREE.Vector3();
+      if (hasNormals) {
+        let weightSum = 0;
+        const rimLo = holeR * 0.65;
+        const rimHi = Math.max(holeR * 1.75, w * 0.14);
+        for (const s of frontRimSamples) {
+          if (s.perpR < rimLo || s.perpR > rimHi) continue;
+          const wt = 1 / Math.max(0.01, s.perpR);
+          outNormal.addScaledVector(normals[s.idx], wt);
+          weightSum += wt;
+        }
+        if (weightSum > 1e-4 && outNormal.lengthSq() > 1e-6) {
+          outNormal.normalize();
+        } else {
+          outNormal.copy(toCam);
+        }
+      } else {
+        outNormal.copy(toCam);
+      }
+
+      if (outNormal.z < 0.32) {
+        outNormal.z = 0.32;
+        outNormal.normalize();
+      }
+
+      // Recess sphere center 0.38 * R behind the cutout rim plane so:
+      // - Cross-section right at the rim plane is ~0.925 * R (> R_hole, sealing any gap!)
+      // - Front iris dome sits ~0.62 * R forward cleanly inside the socket opening.
+      const eyeCenter = socketPlaneCenter.clone().addScaledVector(outNormal, -radius * 0.38);
+      const yawDeg = round3(
+        THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.atan2(outNormal.x, outNormal.z)), -34, 34)
+      );
+      const pitchDeg = round3(
+        THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(-outNormal.y, -0.5, 0.5))), -20, 20)
+      );
+      const hasCustomRot = Math.abs(yawDeg) >= 2.5 || Math.abs(pitchDeg) >= 2.5;
+
+      return {
+        position: [round3(eyeCenter.x), round3(eyeCenter.y), round3(eyeCenter.z)] as [number, number, number],
+        radius,
+        ...(hasCustomRot ? { rotationDeg: [pitchDeg, yawDeg, 0] as [number, number, number] } : {}),
+      };
+    }
+
+    // Solid surface or concave dented eye socket
+    const surfaceAnchor = entry.point
+      ? entry.point.clone()
+      : rayOrigin.clone().addScaledVector(rayDir, tRimFront);
+
+    const normR = THREE.MathUtils.clamp(w * 0.08, 0.012, 0.06);
+    const outNormal = new THREE.Vector3();
+
+    if (hasNormals) {
+      let weightSum = 0;
+      for (let i = 0; i < verts.length; i++) {
+        if (normals[i].dot(toCam) < -0.22) continue;
+        const dSq = verts[i].distanceToSquared(surfaceAnchor);
+        if (dSq > normR * normR) continue;
+        const wt = 1 - Math.sqrt(dSq) / normR;
+        outNormal.addScaledVector(normals[i], wt);
+        weightSum += wt;
+      }
+      if (weightSum > 1e-4 && outNormal.lengthSq() > 1e-6) {
+        outNormal.normalize();
+      } else {
+        outNormal.set(sideSign * 0.1, 0, 1).normalize();
+      }
+    } else {
+      outNormal.set(sideSign * 0.08, 0, 1).normalize();
+    }
+
+    if (outNormal.z < 0.25) {
+      outNormal.z = 0.25;
+      outNormal.normalize();
+    }
+
+    const tangent = new THREE.Vector3().crossVectors(worldUp, outNormal);
+    if (tangent.lengthSq() < 1e-5) tangent.set(1, 0, 0);
+    else tangent.normalize();
+    const bitangent = new THREE.Vector3().crossVectors(outNormal, tangent).normalize();
+
+    const localSamples: { r: number; angle: number; depth: number }[] = [];
+    const innerDepths: number[] = [];
+    const ringDepths: number[] = [];
+    for (let i = 0; i < verts.length; i++) {
+      if (hasNormals && normals[i].dot(toCam) < -0.22) continue;
+      rel.subVectors(verts[i], surfaceAnchor);
+      const depth = rel.dot(outNormal);
+      if (Math.abs(depth) > searchR) continue;
+      const u = rel.dot(tangent);
+      const v = rel.dot(bitangent);
+      const r = Math.hypot(u, v);
+      if (r > searchR) continue;
+      localSamples.push({ r, angle: Math.atan2(v, u), depth });
+      if (r < w * 0.035) innerDepths.push(depth);
+      else if (r >= w * 0.055 && r <= w * 0.16) ringDepths.push(depth);
+    }
+
+    const centerDepth = median(innerDepths, 0);
+    const surroundingDepth = median(ringDepths, centerDepth);
+    const rimRise = surroundingDepth - centerDepth;
+    const isConcaveSocket = rimRise > Math.max(0.002, w * 0.012);
+
+    // Measure radial distance to socket rim across 12 angular sectors
+    const sectorRadiiH: number[] = [];
+    const sectorRadiiV: number[] = [];
+    const rimThreshold = Math.max(0.002, w * 0.014);
+    for (let s = 0; s < 12; s++) {
+      const a0 = -Math.PI + (s / 12) * Math.PI * 2;
+      const a1 = a0 + (Math.PI * 2) / 12;
+      let sectorHit = -1;
+      const sectorPts = localSamples
+        .filter((p) => p.angle >= a0 && p.angle < a1 && p.r >= w * 0.025)
+        .sort((a, b) => a.r - b.r);
+
+      for (const p of sectorPts) {
+        if (isConcaveSocket && p.depth > centerDepth + rimThreshold) {
+          sectorHit = p.r;
+          break;
+        }
+      }
+      if (sectorHit > 0) {
+        const midA = (a0 + a1) * 0.5;
+        if (Math.abs(Math.cos(midA)) >= Math.abs(Math.sin(midA))) {
+          sectorRadiiH.push(sectorHit);
+        } else {
+          sectorRadiiV.push(sectorHit);
+        }
+      }
+    }
+
+    const rawEstR =
+      sectorRadiiH.length > 0 || sectorRadiiV.length > 0
+        ? Math.min(
+            sectorRadiiH.length > 0 ? median(sectorRadiiH) : w * 0.16,
+            (sectorRadiiV.length > 0 ? median(sectorRadiiV) : w * 0.16) * 1.15
+          ) * 0.96
+        : w * 0.125;
+
+    const radius = round3(THREE.MathUtils.clamp(rawEstR, minEyeR, maxEyeR));
+
+    const depthShift = isConcaveSocket
+      ? Math.min(radius * 0.42, Math.max(radius * 0.18, rimRise * 0.72))
+      : -radius * 0.42;
+
+    const eyeCenter = surfaceAnchor.clone().addScaledVector(outNormal, depthShift);
+    const yawDeg = round3(
+      THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.atan2(outNormal.x, outNormal.z)), -34, 34)
+    );
+    const pitchDeg = round3(
+      THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(-outNormal.y, -0.5, 0.5))), -20, 20)
+    );
+    const hasCustomRot = Math.abs(yawDeg) >= 2.5 || Math.abs(pitchDeg) >= 2.5;
+
+    return {
+      position: [round3(eyeCenter.x), round3(eyeCenter.y), round3(eyeCenter.z)] as [number, number, number],
+      radius,
+      ...(hasCustomRot ? { rotationDeg: [pitchDeg, yawDeg, 0] as [number, number, number] } : {}),
+    };
+  };
+
+  if (entryL && !entryR) {
+    const fittedL = fitOneSocket(entryL, 1);
+    const absX = Math.max(0.008, Math.abs(fittedL.position[0]));
+    base.eyeL = { ...fittedL, position: [round3(absX), fittedL.position[1], fittedL.position[2]] };
+    base.eyeR = {
+      position: [round3(-absX), fittedL.position[1], fittedL.position[2]],
+      radius: fittedL.radius,
+      ...(fittedL.rotationDeg ? { rotationDeg: mirrorAnchorRotationX(fittedL.rotationDeg) } : {}),
+    };
+  } else if (entryR && !entryL) {
+    const fittedR = fitOneSocket(entryR, -1);
+    const absX = Math.max(0.008, Math.abs(fittedR.position[0]));
+    base.eyeR = { ...fittedR, position: [round3(-absX), fittedR.position[1], fittedR.position[2]] };
+    base.eyeL = {
+      position: [round3(absX), fittedR.position[1], fittedR.position[2]],
+      radius: fittedR.radius,
+      ...(fittedR.rotationDeg ? { rotationDeg: mirrorAnchorRotationX(fittedR.rotationDeg) } : {}),
+    };
+  } else if (entryL && entryR) {
+    const fittedL = fitOneSocket(entryL, 1);
+    const fittedR = fitOneSocket(entryR, -1);
+    if (symmetryX) {
+      const symX = round3(Math.max(0.008, (Math.abs(fittedL.position[0]) + Math.abs(fittedR.position[0])) * 0.5));
+      const symY = round3((fittedL.position[1] + fittedR.position[1]) * 0.5);
+      const symZ = round3((fittedL.position[2] + fittedR.position[2]) * 0.5);
+      const symR = round3((fittedL.radius + fittedR.radius) * 0.5);
+      const rotL = fittedL.rotationDeg ?? (fittedR.rotationDeg ? mirrorAnchorRotationX(fittedR.rotationDeg) : undefined);
+      base.eyeL = {
+        position: [symX, symY, symZ],
+        radius: symR,
+        ...(rotL ? { rotationDeg: rotL } : {}),
+      };
+      base.eyeR = {
+        position: [-symX, symY, symZ],
+        radius: symR,
+        ...(rotL ? { rotationDeg: mirrorAnchorRotationX(rotL) } : {}),
+      };
+    } else {
+      base.eyeL = fittedL;
+      base.eyeR = fittedR;
+    }
+  }
+
+  // Refresh brow, nostril & cheek landmarks relative to fitted eyes while keeping existing lip curve pins
+  const derivedAll = deriveLandmarksFromCoreAnchors(base);
+  const existing = ensureExpressionLandmarks(base);
+  const updated = {
+    ...existing,
+    browInnerL: derivedAll.browInnerL,
+    browMidL: derivedAll.browMidL,
+    browOuterL: derivedAll.browOuterL,
+    browInnerR: derivedAll.browInnerR,
+    browMidR: derivedAll.browMidR,
+    browOuterR: derivedAll.browOuterR,
+    nostrilL: derivedAll.nostrilL,
+    nostrilR: derivedAll.nostrilR,
+    cheekL: derivedAll.cheekL,
+    cheekR: derivedAll.cheekR,
+  };
+  base.landmarks = snapLandmarksToHeadVertices(updated, verts);
+  base.enabled = true;
+  return base;
+}
+
+export interface GuidedMouthArchPickInput {
+  upperArchWorld?: [number, number, number][];
+  lowerArchWorld?: [number, number, number][];
+  symmetryX?: boolean;
+  current?: ProceduralFaceRigSettings | null;
+}
+
+/**
+ * Fits Upper Teeth, Lower Teeth, Tongue (seated just behind lower teeth), Mouth Cavity,
+ * Jaw Pivots, and Lip Curve Expression Pins from user-placed upper & lower mouth arch points/strokes.
+ */
+export function fitMouthAndTeethFromArchPicks(
+  modelRoot: THREE.Object3D,
+  charRoot: THREE.Object3D,
+  boneMap: Partial<Record<RigBoneRole, string>> | undefined,
+  input: GuidedMouthArchPickInput
+): ProceduralFaceRigSettings {
+  const base =
+    cloneProceduralFaceRigSettings(input.current) ??
+    estimateDefaultProceduralFaceRig(modelRoot, charRoot, boneMap);
+  const data = collectHeadSurfaceData(modelRoot, charRoot, boneMap);
+  if (!data) return base;
+
+  const { worldMatrixInv, verts, bounds } = data;
+  const w = bounds.w;
+  const symmetryX = input.symmetryX ?? base.symmetryX;
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  const r4 = (n: number) => Math.round(n * 10000) / 10000;
+
+  const toAnchorList = (pts?: [number, number, number][]) =>
+    (pts ?? []).map((p) => new THREE.Vector3(p[0], p[1], p[2]).applyMatrix4(worldMatrixInv));
+
+  let upperPts = toAnchorList(input.upperArchWorld);
+  let lowerPts = toAnchorList(input.lowerArchWorld);
+  if (upperPts.length === 0 && lowerPts.length === 0) {
+    return base;
+  }
+  if (upperPts.length === 0 && lowerPts.length > 0) {
+    const lift = Math.max(0.014, w * 0.08);
+    upperPts = lowerPts.map((p) => new THREE.Vector3(p.x, p.y + lift, p.z + lift * 0.12));
+  } else if (lowerPts.length === 0 && upperPts.length > 0) {
+    const drop = Math.max(0.014, w * 0.08);
+    lowerPts = upperPts.map((p) => new THREE.Vector3(p.x, p.y - drop, p.z - drop * 0.12));
+  }
+
+  const analyzeArch = (pts: THREE.Vector3[]) => {
+    const sorted = [...pts].sort((a, b) => a.x - b.x);
+    const rightPt = sorted[0];
+    const leftPt = sorted[sorted.length - 1];
+    // Pick point nearest center X (or highest Z among central candidates) as front center
+    let midPt = sorted[Math.floor(sorted.length / 2)];
+    let bestScore = Infinity;
+    const rawCenterX = (leftPt.x + rightPt.x) * 0.5;
+    for (const p of sorted) {
+      const score = Math.abs(p.x - rawCenterX) - p.z * 0.08;
+      if (score < bestScore) {
+        bestScore = score;
+        midPt = p;
+      }
+    }
+
+    const halfW = symmetryX
+      ? Math.max(0.012, (Math.abs(leftPt.x) + Math.abs(rightPt.x)) * 0.5)
+      : Math.max(0.012, Math.abs(leftPt.x - rightPt.x) * 0.5);
+    const centerX = symmetryX ? 0 : (leftPt.x + rightPt.x) * 0.5;
+    const cornerY = symmetryX ? (leftPt.y + rightPt.y) * 0.5 : (leftPt.y + rightPt.y) * 0.5;
+    const cornerZ = symmetryX ? (leftPt.z + rightPt.z) * 0.5 : (leftPt.z + rightPt.z) * 0.5;
+    const frontY = midPt.y;
+    const frontZ = Math.max(midPt.z, cornerZ + halfW * 0.16);
+    const dz = Math.max(0.008, frontZ - cornerZ);
+    const dy = frontY - cornerY;
+
+    // Sample arch at normalized t along [-1 .. +1] using user stroke or quadratic curve through (right -> mid -> left)
+    const sampleAt = (uSide: number): THREE.Vector3 => {
+      // uSide: -1 = right, 0 = mid, +1 = left
+      const targetX = centerX + uSide * halfW;
+      if (sorted.length >= 4) {
+        for (let i = 0; i < sorted.length - 1; i++) {
+          const a = sorted[i];
+          const b = sorted[i + 1];
+          if ((targetX >= a.x && targetX <= b.x) || i === sorted.length - 2) {
+            const span = Math.abs(b.x - a.x) > 1e-5 ? (targetX - a.x) / (b.x - a.x) : 0.5;
+            const tt = THREE.MathUtils.clamp(span, 0, 1);
+            return new THREE.Vector3().lerpVectors(a, b, tt);
+          }
+        }
+      }
+      // Quadratic Bézier through rightCorner -> midPt -> leftCorner at t = (uSide + 1)/2
+      const t = THREE.MathUtils.clamp((uSide + 1) * 0.5, 0, 1);
+      const ctrlX = 2 * midPt.x - 0.5 * (rightPt.x + leftPt.x);
+      const ctrlY = 2 * midPt.y - 0.5 * (rightPt.y + leftPt.y);
+      const ctrlZ = 2 * midPt.z - 0.5 * (rightPt.z + leftPt.z);
+      const omt = 1 - t;
+      return new THREE.Vector3(
+        omt * omt * rightPt.x + 2 * omt * t * ctrlX + t * t * leftPt.x,
+        omt * omt * rightPt.y + 2 * omt * t * ctrlY + t * t * leftPt.y,
+        omt * omt * rightPt.z + 2 * omt * t * ctrlZ + t * t * leftPt.z
+      );
+    };
+
+    return {
+      leftPt,
+      rightPt,
+      midPt,
+      centerX,
+      halfW,
+      cornerY,
+      cornerZ,
+      frontY,
+      frontZ,
+      dz,
+      dy,
+      sampleAt,
+    };
+  };
+
+  const uArch = analyzeArch(upperPts);
+  const lArch = analyzeArch(lowerPts);
+
+  const avgHalfW = Math.max(uArch.halfW, lArch.halfW);
+  const verticalGap = Math.max(0.014, Math.abs(uArch.frontY - lArch.frontY));
+  const midX = symmetryX ? 0 : (uArch.centerX + lArch.centerX) * 0.5;
+  const midY = (uArch.frontY + lArch.frontY) * 0.5;
+  const midFrontZ = (uArch.frontZ + lArch.frontZ) * 0.5;
+
+  // Build Upper Teeth scale/position from buildStylizedTeethArchGroup geometry extents
+  const insetZ = THREE.MathUtils.clamp(avgHalfW * 0.14, 0.004, 0.018);
+  const uSx = r3(THREE.MathUtils.clamp((uArch.halfW * 2) / 0.87, 0.022, 0.30));
+  const uSz = r3(THREE.MathUtils.clamp(uArch.dz / 0.30, 0.024, 0.28));
+  const uSy = r3(THREE.MathUtils.clamp(verticalGap * 1.12, 0.018, 0.20));
+  const uDesiredFrontZ = uArch.frontZ - insetZ;
+  const uPosZ = r3(uDesiredFrontZ - 0.29 * uSz);
+  const uPosY = r3(uArch.frontY + uSy * 0.04);
+  const uPitch = r3(
+    THREE.MathUtils.clamp(-THREE.MathUtils.radToDeg(Math.atan2(uArch.dy, uArch.dz)) * 0.65, -26, 26)
+  );
+
+  // Build Lower Teeth scale/position slightly inset behind upper teeth for natural bite
+  const lSx = r3(THREE.MathUtils.clamp((lArch.halfW * 2) / 0.79, 0.02, 0.28));
+  const lSz = r3(THREE.MathUtils.clamp(lArch.dz / 0.28, 0.022, 0.26));
+  const lSy = r3(THREE.MathUtils.clamp(verticalGap * 1.05, 0.016, 0.18));
+  const lDesiredFrontZ = Math.min(uDesiredFrontZ - 0.003, lArch.frontZ - insetZ * 1.15);
+  const lPosZ = r3(lDesiredFrontZ - 0.27 * lSz);
+  const lPosY = r3(lArch.frontY - lSy * 0.04);
+  const lPitch = r3(
+    THREE.MathUtils.clamp(-THREE.MathUtils.radToDeg(Math.atan2(lArch.dy, lArch.dz)) * 0.65, -26, 26)
+  );
+
+  // Seat Tongue automatically just beyond/behind Bottom Teeth inside the lower dental arch
+  const tongueSx = r3(THREE.MathUtils.clamp(lSx * 0.92, 0.018, 0.26));
+  const tongueSy = r3(THREE.MathUtils.clamp(lSy * 0.95, 0.014, 0.18));
+  const tongueSz = r3(THREE.MathUtils.clamp(lSz * 0.96, 0.02, 0.25));
+  const tonguePosY = r3(lPosY + tongueSy * 0.06);
+  const tonguePosZ = r3(lPosZ - lSz * 0.14);
+
+  // Fit Mouth Cavity & Jaw Pivots cleanly around the arches
+  const cavSx = r3(THREE.MathUtils.clamp(avgHalfW * 2.1, 0.025, 0.28));
+  const cavSy = r3(THREE.MathUtils.clamp(verticalGap * 1.38, 0.018, 0.20));
+  const cavSz = r3(THREE.MathUtils.clamp(Math.max(uSz, lSz) * 0.96, 0.025, 0.26));
+  const cavPosZ = r3(midFrontZ - cavSz * 0.42);
+
+  const jawSpan = Math.max(avgHalfW * 2, cavSz);
+  const upperJawPivot = {
+    position: [0, r3(midY + cavSy * 0.85), r3(cavPosZ - cavSz * 0.55)] as [number, number, number],
+    radius: r3(THREE.MathUtils.clamp(jawSpan * 1.15, 0.045, 0.34)),
+  };
+  const lowerJawPivot = {
+    position: [0, r3(midY - cavSy * 0.18), r3(cavPosZ - cavSz * 0.92)] as [number, number, number],
+    radius: r3(THREE.MathUtils.clamp(jawSpan * 1.35, 0.055, 0.40)),
+  };
+
+  base.mouthCavity = {
+    position: [r3(midX), r3(midY), cavPosZ],
+    scale: [cavSx, cavSy, cavSz],
+  };
+  base.upperJawPivot = upperJawPivot;
+  base.lowerJawPivot = lowerJawPivot;
+  base.upperTeeth = {
+    position: [r3(uArch.centerX), uPosY, uPosZ],
+    scale: [uSx, uSy, uSz],
+    ...(Math.abs(uPitch) >= 2 ? { rotationDeg: [uPitch, 0, 0] } : {}),
+  };
+  base.lowerTeeth = {
+    position: [r3(lArch.centerX), lPosY, lPosZ],
+    scale: [lSx, lSy, lSz],
+    ...(Math.abs(lPitch) >= 2 ? { rotationDeg: [lPitch, 0, 0] } : {}),
+  };
+  base.tongue = {
+    position: [r3(lArch.centerX), tonguePosY, tonguePosZ],
+    scale: [tongueSx, tongueSy, tongueSz],
+    ...(Math.abs(lPitch) >= 2 ? { rotationDeg: [lPitch, 0, 0] } : {}),
+  };
+
+  // Snap the 12 mouth curve landmarks onto the traced upper & lower arch curves
+  const existing = ensureExpressionLandmarks(base);
+  const lipRad = r4(THREE.MathUtils.clamp(avgHalfW * 0.65, 0.022, 0.14));
+  const pt = (
+    v: THREE.Vector3,
+    rScale = 1
+  ): { position: [number, number, number]; radius: number } => ({
+    position: [r4(v.x), r4(v.y), r4(v.z)],
+    radius: r4(lipRad * rScale),
+  });
+
+  const cL = new THREE.Vector3().lerpVectors(uArch.sampleAt(1), lArch.sampleAt(1), 0.5);
+  const cR = symmetryX
+    ? new THREE.Vector3(-cL.x, cL.y, cL.z)
+    : new THREE.Vector3().lerpVectors(uArch.sampleAt(-1), lArch.sampleAt(-1), 0.5);
+  const uMid = uArch.sampleAt(0);
+  if (symmetryX) uMid.x = 0;
+  const lMid = lArch.sampleAt(0);
+  if (symmetryX) lMid.x = 0;
+
+  const uSideL = uArch.sampleAt(0.5);
+  const uBackL = uArch.sampleAt(0.78);
+  const lSideL = lArch.sampleAt(0.5);
+  const lBackL = lArch.sampleAt(0.78);
+
+  const uSideR = symmetryX ? new THREE.Vector3(-uSideL.x, uSideL.y, uSideL.z) : uArch.sampleAt(-0.5);
+  const uBackR = symmetryX ? new THREE.Vector3(-uBackL.x, uBackL.y, uBackL.z) : uArch.sampleAt(-0.78);
+  const lSideR = symmetryX ? new THREE.Vector3(-lSideL.x, lSideL.y, lSideL.z) : lArch.sampleAt(-0.5);
+  const lBackR = symmetryX ? new THREE.Vector3(-lBackL.x, lBackL.y, lBackL.z) : lArch.sampleAt(-0.78);
+
+  const mergedLandmarks = {
+    ...existing,
+    mouthCornerL: pt(cL),
+    mouthCornerR: pt(cR),
+    upperLipBackL: pt(uBackL, 0.9),
+    upperLipBackR: pt(uBackR, 0.9),
+    upperLipSideL: pt(uSideL, 0.92),
+    upperLipSideR: pt(uSideR, 0.92),
+    upperLipMid: pt(uMid),
+    lowerLipBackL: pt(lBackL, 0.9),
+    lowerLipBackR: pt(lBackR, 0.9),
+    lowerLipSideL: pt(lSideL, 0.92),
+    lowerLipSideR: pt(lSideR, 0.92),
+    lowerLipMid: pt(lMid),
+  };
+
+  base.landmarks = snapLandmarksToHeadVertices(mergedLandmarks, verts);
+  base.enabled = true;
+  return base;
 }
 
 /**

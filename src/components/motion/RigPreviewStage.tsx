@@ -49,6 +49,9 @@ import type {
 } from '../../types/maker';
 import type {
   FacePinSculptGroup,
+  GuidedEyeSocketPickInput,
+  GuidedEyeSocketPickRay,
+  GuidedMouthArchPickInput,
   ProceduralFaceRigStats,
 } from '../../three/facialRig/proceduralFaceRig';
 import {
@@ -87,6 +90,16 @@ export type PropGizmoMode = 'translate' | 'rotate' | 'scale';
 export type StageCameraPreset = 'front' | 'side' | 'back' | 'threeQuarter' | 'head';
 export type StageViewAngle = 'F' | 'L' | 'R' | 'T';
 export type GizmoAxisFilter = 'all' | 'X' | 'Y' | 'Z';
+export type FacePickMode = 'idle' | 'eyeL' | 'eyeR' | 'upperTeeth' | 'lowerTeeth';
+
+export interface FacePickPreviewState {
+  eyeLWorld?: [number, number, number] | null;
+  eyeLRay?: GuidedEyeSocketPickRay | null;
+  eyeRWorld?: [number, number, number] | null;
+  eyeRRay?: GuidedEyeSocketPickRay | null;
+  upperArchWorld?: [number, number, number][];
+  lowerArchWorld?: [number, number, number][];
+}
 
 export interface OnionSkinPose {
   bones: Record<string, BonePoseAngles>;
@@ -108,6 +121,10 @@ const _cupBoneScaleTmp = new THREE.Vector3();
 const _camArcDir = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _ndc = new THREE.Vector2();
+const _ringNdc = new THREE.Vector2();
+const _hitNormalWorld = new THREE.Vector3();
+const _hitNormalMat = new THREE.Matrix3();
+const _rayProjPt = new THREE.Vector3();
 
 type InternalGizmoGroup = THREE.Object3D & {
   gizmo?: Record<string, THREE.Object3D>;
@@ -288,6 +305,7 @@ interface StageRefs {
   jointHandleSignature: string;
   ghostLines: THREE.LineSegments;
   ghostPoints: THREE.Points;
+  facePickGroup: THREE.Group;
   floorMesh: THREE.Mesh;
   groundRingMesh: THREE.Mesh;
   gridHelper: THREE.GridHelper;
@@ -313,6 +331,8 @@ export interface RigPreviewStageProps {
   paused: boolean;
   showSkeleton: boolean;
   xrayMesh?: boolean;
+  wireframeMesh?: boolean;
+  turntableSpin?: boolean;
   cameraPreset: StageCameraPreset;
   cameraResetNonce: number;
   testOverride: RigTestOverride;
@@ -365,6 +385,19 @@ export interface RigPreviewStageProps {
   onChangeFaceRig?: (next: ProceduralFaceRigSettings) => void;
   onFaceRigStatsChange?: (stats: ProceduralFaceRigStats | null) => void;
   autoFitFaceRigRef?: React.MutableRefObject<(() => ProceduralFaceRigSettings | null) | null>;
+  facePickMode?: FacePickMode;
+  facePickPreview?: FacePickPreviewState | null;
+  onFacePickPoint?: (
+    mode: Exclude<FacePickMode, 'idle'>,
+    worldPoint: [number, number, number],
+    opts?: { appendStroke?: boolean; ray?: GuidedEyeSocketPickRay }
+  ) => void;
+  fitFaceEyesFromPicksRef?: React.MutableRefObject<
+    ((input: GuidedEyeSocketPickInput) => ProceduralFaceRigSettings | null) | null
+  >;
+  fitFaceMouthFromPicksRef?: React.MutableRefObject<
+    ((input: GuidedMouthArchPickInput) => ProceduralFaceRigSettings | null) | null
+  >;
   /** Live Voice Pin Sculpting (per-viseme / per-expression surface pin offsets) */
   pinSculptGroup?: FacePinSculptGroup | null;
   pinSculptLayer?: 'viseme' | 'face' | null;
@@ -400,6 +433,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   paused,
   showSkeleton,
   xrayMesh = false,
+  wireframeMesh = false,
+  turntableSpin = false,
   cameraPreset,
   cameraResetNonce,
   testOverride,
@@ -441,6 +476,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   onChangeFaceRig,
   onFaceRigStatsChange,
   autoFitFaceRigRef,
+  facePickMode = 'idle',
+  facePickPreview = null,
+  onFacePickPoint,
+  fitFaceEyesFromPicksRef,
+  fitFaceMouthFromPicksRef,
   pinSculptGroup = null,
   pinSculptLayer = null,
   selectedSculptPin = null,
@@ -466,6 +506,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     testOverride,
     showSkeleton,
     xrayMesh,
+    wireframeMesh,
+    turntableSpin,
     poseMode,
     allowJointPick,
     motionPlaying,
@@ -499,6 +541,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onSelectFaceAnchor,
     onChangeFaceRig,
     onFaceRigStatsChange,
+    facePickMode,
+    facePickPreview,
+    onFacePickPoint,
     pinSculptGroup,
     pinSculptLayer,
     selectedSculptPin,
@@ -522,6 +567,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     testOverride,
     showSkeleton,
     xrayMesh,
+    wireframeMesh,
+    turntableSpin,
     poseMode,
     allowJointPick,
     motionPlaying,
@@ -555,6 +602,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onSelectFaceAnchor,
     onChangeFaceRig,
     onFaceRigStatsChange,
+    facePickMode,
+    facePickPreview,
+    onFacePickPoint,
     pinSculptGroup,
     pinSculptLayer,
     selectedSculptPin,
@@ -627,6 +677,30 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     };
   }, [autoFitFaceRigRef]);
 
+  useEffect(() => {
+    if (!fitFaceEyesFromPicksRef) return;
+    fitFaceEyesFromPicksRef.current = (input: GuidedEyeSocketPickInput) => {
+      const inst = stageRef.current?.instance;
+      if (!inst?.proceduralRig) return null;
+      return inst.proceduralRig.fitProceduralFaceEyesFromWorldPicks(input);
+    };
+    return () => {
+      fitFaceEyesFromPicksRef.current = null;
+    };
+  }, [fitFaceEyesFromPicksRef]);
+
+  useEffect(() => {
+    if (!fitFaceMouthFromPicksRef) return;
+    fitFaceMouthFromPicksRef.current = (input: GuidedMouthArchPickInput) => {
+      const inst = stageRef.current?.instance;
+      if (!inst?.proceduralRig) return null;
+      return inst.proceduralRig.fitProceduralFaceMouthFromWorldPicks(input);
+    };
+    return () => {
+      fitFaceMouthFromPicksRef.current = null;
+    };
+  }, [fitFaceMouthFromPicksRef]);
+
   // Expose live pose capture function so "Grab Live Pose" & "Snap 0% to Idle" capture crisp canonical poses
   useEffect(() => {
     captureLivePoseRef.current = (
@@ -685,6 +759,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       const prevGhostPointsVis = refs.ghostPoints.visible;
       const prevSkelVis = refs.skeletonHelper?.visible ?? false;
       const wasXray = stateRef.current.xrayMesh;
+      const wasWireframe = stateRef.current.wireframeMesh;
 
       try {
         gizmoHelper.visible = false;
@@ -694,7 +769,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         refs.ghostLines.visible = false;
         refs.ghostPoints.visible = false;
         if (refs.skeletonHelper) refs.skeletonHelper.visible = false;
-        if (wasXray) applyXrayToInstance(refs.instance, false);
+        if (wasXray || wasWireframe) applyXrayToInstance(refs.instance, false, false);
 
         refs.instance.update(0, 1);
         refs.modelContainer.updateMatrixWorld(true);
@@ -749,7 +824,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         refs.ghostLines.visible = prevGhostLinesVis;
         refs.ghostPoints.visible = prevGhostPointsVis;
         if (refs.skeletonHelper) refs.skeletonHelper.visible = prevSkelVis;
-        if (wasXray) applyXrayToInstance(refs.instance, true);
+        if (wasXray || wasWireframe) applyXrayToInstance(refs.instance, wasXray, wasWireframe);
         try {
           refs.renderer.render(refs.scene, refs.camera);
         } catch {
@@ -762,7 +837,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     };
   }, [capturePoseThumbnailRef]);
 
-  const applyXrayToInstance = (inst: CustomModelInstance | null, enabled: boolean) => {
+  const applyXrayToInstance = (
+    inst: CustomModelInstance | null,
+    xrayEnabled: boolean,
+    wireframeEnabled = false
+  ) => {
     if (!inst) return;
     inst.modelRoot.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -774,8 +853,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           std.userData.origTransparent = std.transparent;
           std.userData.origOpacity = std.opacity;
           std.userData.origDepthWrite = std.depthWrite;
+          std.userData.origWireframe = std.wireframe;
         }
-        if (enabled) {
+        if (xrayEnabled) {
           std.transparent = true;
           std.opacity = 0.36;
           std.depthWrite = false;
@@ -783,6 +863,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           std.transparent = Boolean(std.userData.origTransparent);
           std.opacity = Number(std.userData.origOpacity ?? 1);
           std.depthWrite = Boolean(std.userData.origDepthWrite ?? true);
+        }
+        if ('wireframe' in std) {
+          std.wireframe = wireframeEnabled ? true : Boolean(std.userData.origWireframe ?? false);
         }
         std.needsUpdate = true;
       }
@@ -1025,6 +1108,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     ghostPoints.visible = false;
     scene.add(ghostPoints);
 
+    const facePickGroup = new THREE.Group();
+    facePickGroup.visible = false;
+    scene.add(facePickGroup);
+
     // Placeholder references initialized right below via bindDomControls
     let transformControls!: TransformControls;
     let controls!: OrbitControls;
@@ -1056,6 +1143,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       jointHandleSignature: '',
       ghostLines,
       ghostPoints,
+      facePickGroup,
       floorMesh: floor,
       groundRingMesh,
       gridHelper: grid,
@@ -1210,6 +1298,111 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
     };
 
+    let activeFacePickPainting: Exclude<FacePickMode, 'idle'> | null = null;
+    let lastPaintClientX = 0;
+    let lastPaintClientY = 0;
+
+    const raycastCharacterHeadSurface = (
+      ev: PointerEvent,
+      mode: Exclude<FacePickMode, 'idle'>
+    ): { worldPoint: [number, number, number]; ray: GuidedEyeSocketPickRay } | null => {
+      const inst = refs.instance;
+      if (!inst) return null;
+      const rect = refs.renderer.domElement.getBoundingClientRect();
+      const wPx = Math.max(1, rect.width);
+      const hPx = Math.max(1, rect.height);
+      const baseNdcX = ((ev.clientX - rect.left) / wPx) * 2 - 1;
+      const baseNdcY = -((ev.clientY - rect.top) / hPx) * 2 + 1;
+      _ndc.set(baseNdcX, baseNdcY);
+      _raycaster.setFromCamera(_ndc, camera);
+
+      const rayOrigin = _raycaster.ray.origin.clone();
+      const rayDir = _raycaster.ray.direction.clone().normalize();
+      const primaryRay: GuidedEyeSocketPickRay = {
+        origin: [rayOrigin.x, rayOrigin.y, rayOrigin.z],
+        dir: [rayDir.x, rayDir.y, rayDir.z],
+      };
+
+      const targets: THREE.Object3D[] = [];
+      inst.modelRoot.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (m.isMesh && !m.userData._isProceduralFaceMesh) {
+          targets.push(m);
+        }
+      });
+      if (targets.length === 0) return null;
+
+      const hits = _raycaster.intersectObjects(targets, false);
+      const centerDist = hits.length > 0 ? hits[0].distance : Infinity;
+      const charScaleApprox = Math.max(0.15, refs.studioRuntime?.radius ?? 1.0);
+      const isEyePick = mode === 'eyeL' || mode === 'eyeR';
+
+      if (isEyePick) {
+        // Sample two small screen-space rings around the click so open hollow eye sockets
+        // snap their marker plane onto the front orbital rim instead of shooting into the mane/back skull.
+        const rimDists: number[] = [];
+        const pxRadii = [16, 32];
+        for (let rIdx = 0; rIdx < pxRadii.length; rIdx++) {
+          const rPx = pxRadii[rIdx];
+          for (let k = 0; k < 6; k++) {
+            const ang = (k / 6) * Math.PI * 2 + rIdx * 0.52;
+            const dxNdc = (Math.cos(ang) * rPx * 2) / wPx;
+            const dyNdc = (Math.sin(ang) * rPx * 2) / hPx;
+            _ringNdc.set(
+              THREE.MathUtils.clamp(baseNdcX + dxNdc, -1, 1),
+              THREE.MathUtils.clamp(baseNdcY + dyNdc, -1, 1)
+            );
+            _raycaster.setFromCamera(_ringNdc, camera);
+            const rHits = _raycaster.intersectObjects(targets, false);
+            if (rHits.length === 0) continue;
+            const firstHit = rHits[0];
+            if (firstHit.face) {
+              _hitNormalMat.getNormalMatrix(firstHit.object.matrixWorld);
+              _hitNormalWorld.copy(firstHit.face.normal).applyMatrix3(_hitNormalMat).normalize();
+              if (_hitNormalWorld.dot(_raycaster.ray.direction) > 0.12) continue;
+            }
+            rimDists.push(firstHit.distance);
+          }
+        }
+
+        if (rimDists.length >= 2) {
+          rimDists.sort((a, b) => a - b);
+          const frontRimDist = rimDists[Math.min(rimDists.length - 1, Math.floor(rimDists.length * 0.25))];
+          const holeGap = Math.max(0.012, charScaleApprox * 0.02);
+          if (!Number.isFinite(centerDist) || centerDist > frontRimDist + holeGap) {
+            _rayProjPt.copy(rayOrigin).addScaledVector(rayDir, frontRimDist);
+            return {
+              worldPoint: [_rayProjPt.x, _rayProjPt.y, _rayProjPt.z],
+              ray: primaryRay,
+            };
+          }
+        }
+
+        if (hits.length > 0) {
+          const pt = hits[0].point;
+          return {
+            worldPoint: [pt.x, pt.y, pt.z],
+            ray: primaryRay,
+          };
+        }
+
+        // Even if the click missed all geometry inside a gaping open eye hole, pass camera ray + focal plane point
+        const fallbackDist = Math.max(0.25, camera.position.distanceTo(refs.controls.target));
+        _rayProjPt.copy(rayOrigin).addScaledVector(rayDir, fallbackDist);
+        return {
+          worldPoint: [_rayProjPt.x, _rayProjPt.y, _rayProjPt.z],
+          ray: primaryRay,
+        };
+      }
+
+      if (hits.length === 0) return null;
+      const pt = hits[0].point;
+      return {
+        worldPoint: [pt.x, pt.y, pt.z],
+        ray: primaryRay,
+      };
+    };
+
     const onPointerDown = (ev: PointerEvent) => {
       downX = ev.clientX;
       downY = ev.clientY;
@@ -1218,7 +1411,29 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       wasGizmoDown = refs.gizmoDragging;
       downGizmoAxis = wasGizmoDown ? refs.transformControls.axis : null;
       gizmoDragMoved = false;
+      activeFacePickPainting = null;
       const cur = stateRef.current;
+
+      if (
+        cur.faceSetupMode &&
+        cur.facePickMode &&
+        cur.facePickMode !== 'idle' &&
+        !wasGizmoDown &&
+        (ev.pointerType === 'touch' || ev.button === 0)
+      ) {
+        if (cur.facePickMode === 'upperTeeth' || cur.facePickMode === 'lowerTeeth') {
+          const hit = raycastCharacterHeadSurface(ev, cur.facePickMode);
+          if (hit) {
+            activeFacePickPainting = cur.facePickMode;
+            lastPaintClientX = ev.clientX;
+            lastPaintClientY = ev.clientY;
+            refs.controls.enabled = false;
+            cur.onFacePickPoint?.(cur.facePickMode, hit.worldPoint, { appendStroke: true, ray: hit.ray });
+            return;
+          }
+        }
+      }
+
       const canPickJoint = cur.poseMode || cur.allowJointPick;
       if (canPickJoint && !cur.motionPlaying && cur.showJointDots && refs.jointHandlesGroup.visible) {
         setNdcFromEvent(ev);
@@ -1231,6 +1446,21 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
 
     const onPointerMove = (ev: PointerEvent) => {
       const cur = stateRef.current;
+      const domEl = refs.renderer.domElement;
+
+      if (activeFacePickPainting) {
+        if (Math.hypot(ev.clientX - lastPaintClientX, ev.clientY - lastPaintClientY) >= 8) {
+          const hit = raycastCharacterHeadSurface(ev, activeFacePickPainting);
+          if (hit) {
+            lastPaintClientX = ev.clientX;
+            lastPaintClientY = ev.clientY;
+            cur.onFacePickPoint?.(activeFacePickPainting, hit.worldPoint, { appendStroke: true, ray: hit.ray });
+          }
+        }
+        domEl.style.cursor = 'crosshair';
+        return;
+      }
+
       const canPickJoint = cur.poseMode || cur.allowJointPick;
       if (refs.gizmoDragging || wasGizmoDown) {
         const onOtherJoint = Boolean(downJointBone && downJointBone !== cur.highlightBoneName);
@@ -1245,7 +1475,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           gizmoDragMoved = true;
         }
       }
-      const domEl = refs.renderer.domElement;
+      if (cur.faceSetupMode && cur.facePickMode && cur.facePickMode !== 'idle') {
+        domEl.style.cursor = 'crosshair';
+        return;
+      }
       if (!canPickJoint || cur.motionPlaying || refs.gizmoDragging || ev.pointerType === 'touch') {
         if (hoveredBone !== null) hoveredBone = null;
         domEl.style.cursor = refs.gizmoDragging ? 'grabbing' : 'grab';
@@ -1266,6 +1499,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     };
 
     const onPointerCancel = () => {
+      if (activeFacePickPainting) {
+        activeFacePickPainting = null;
+        refs.controls.enabled = !stateRef.current.lockCameraOrbit && !refs.gizmoDragging;
+      }
       wasGizmoDown = false;
       downGizmoAxis = null;
       downJointBone = null;
@@ -1275,6 +1512,16 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const onPointerUp = (ev: PointerEvent) => {
       const cur = stateRef.current;
       const inst = refs.instance;
+      if (activeFacePickPainting) {
+        activeFacePickPainting = null;
+        refs.controls.enabled = !cur.lockCameraOrbit && !refs.gizmoDragging;
+        wasGizmoDown = false;
+        downGizmoAxis = null;
+        downJointBone = null;
+        gizmoDragMoved = false;
+        return;
+      }
+
       const didDragGizmo =
         gizmoDragMoved &&
         (wasGizmoDown || refs.gizmoDragging || performance.now() - refs.lastGizmoDragEndMs < 180);
@@ -1287,6 +1534,19 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       const maxTapMove = ev.pointerType === 'touch' ? 16 : 6;
       const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
       if (moved > maxTapMove || didDragGizmo) return;
+
+      // Guided Eye Socket dot placement on clean tap
+      if (
+        cur.faceSetupMode &&
+        (cur.facePickMode === 'eyeL' || cur.facePickMode === 'eyeR') &&
+        (ev.pointerType === 'touch' || downButton === 0 || ev.button === 0)
+      ) {
+        const hit = raycastCharacterHeadSurface(ev, cur.facePickMode);
+        if (hit) {
+          cur.onFacePickPoint?.(cur.facePickMode, hit.worldPoint, { appendStroke: false, ray: hit.ray });
+          return;
+        }
+      }
 
       // Face Setup Mode or Voice Pin Sculpt Mode: pick any visible procedural face pin sphere
       if ((cur.faceSetupMode || cur.pinSculptGroup) && inst?.proceduralRig) {
@@ -1776,6 +2036,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           }
         }
 
+        refs.controls.autoRotate = Boolean(
+          cur.turntableSpin && !refs.gizmoDragging && !cur.lockCameraOrbit && !refs.camGoalPos
+        );
+        refs.controls.autoRotateSpeed = 2.1;
         refs.controls.update();
         refs.renderer.render(scene, camera);
       } catch {
@@ -2237,7 +2501,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         refs.camGoalDist = null;
       }
 
-      applyXrayToInstance(inst, cur.xrayMesh);
+      applyXrayToInstance(inst, cur.xrayMesh, cur.wireframeMesh);
       if (cur.suppressEmbeddedClips) {
         inst.mixer?.stopAllAction();
         if (inst.rigSettings.mode !== 'procedural') {
@@ -2771,8 +3035,68 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   useEffect(() => {
     const refs = stageRef.current;
     if (!refs?.instance) return;
-    applyXrayToInstance(refs.instance, xrayMesh);
-  }, [xrayMesh]);
+    applyXrayToInstance(refs.instance, xrayMesh, wireframeMesh);
+  }, [xrayMesh, wireframeMesh]);
+
+  // 3b. Render Guided Eye Socket & Teeth Arch dots/lines in 3D space
+  useEffect(() => {
+    const refs = stageRef.current;
+    if (!refs) return;
+    disposeObject3D(refs.facePickGroup);
+    refs.facePickGroup.clear();
+
+    if (!faceSetupMode || !facePickPreview) {
+      refs.facePickGroup.visible = false;
+      return;
+    }
+
+    const radiusScale = THREE.MathUtils.clamp((refs.studioRuntime?.radius ?? 1.0) * 0.011, 0.006, 0.018);
+
+    const addDot = (pt: [number, number, number], colorHex: string, scaleMul = 1.0) => {
+      const geo = new THREE.SphereGeometry(radiusScale * scaleMul, 14, 10);
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.96,
+      });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(pt[0], pt[1], pt[2]);
+      m.renderOrder = 999;
+      refs.facePickGroup.add(m);
+    };
+
+    const addArchCurve = (pts: [number, number, number][], colorHex: string) => {
+      for (const p of pts) {
+        addDot(p, colorHex, 0.85);
+      }
+      if (pts.length >= 2) {
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(
+          pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]))
+        );
+        const lineMat = new THREE.LineBasicMaterial({
+          color: colorHex,
+          depthTest: false,
+          transparent: true,
+          opacity: 0.95,
+        });
+        const line = new THREE.Line(lineGeo, lineMat);
+        line.renderOrder = 998;
+        refs.facePickGroup.add(line);
+      }
+    };
+
+    if (facePickPreview.eyeLWorld) addDot(facePickPreview.eyeLWorld, '#22D3EE', 1.35);
+    if (facePickPreview.eyeRWorld) addDot(facePickPreview.eyeRWorld, '#22D3EE', 1.35);
+    if (facePickPreview.upperArchWorld?.length) {
+      addArchCurve(facePickPreview.upperArchWorld, '#F59E0B');
+    }
+    if (facePickPreview.lowerArchWorld?.length) {
+      addArchCurve(facePickPreview.lowerArchWorld, '#38BDF8');
+    }
+
+    refs.facePickGroup.visible = refs.facePickGroup.children.length > 0;
+  }, [faceSetupMode, facePickPreview]);
 
   // 4. Camera angle presets (proportional to loaded actor size)
   useEffect(() => {
@@ -2814,8 +3138,16 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       <div ref={mountRef} className="w-full h-full touch-none" />
       <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-medium text-white/75">
         <span>
-          {faceSetupMode
-            ? 'Face Setup · Click any colored head pin · Drag 3D arrows to place or scale anchors & expression curves'
+          {faceSetupMode && facePickMode === 'eyeL'
+            ? 'Click center of Left Eye socket on the face · Drag background to orbit'
+            : faceSetupMode && facePickMode === 'eyeR'
+            ? 'Click center of Right Eye socket on the face · Drag background to orbit'
+            : faceSetupMode && facePickMode === 'upperTeeth'
+            ? 'Draw or click points along the Top Teeth arch · Drag background to orbit'
+            : faceSetupMode && facePickMode === 'lowerTeeth'
+            ? 'Draw or click points along the Bottom Teeth arch · Drag background to orbit'
+            : faceSetupMode
+            ? 'Face Rig · Click any colored head pin · Drag 3D arrows to place or scale anchors'
             : pinSculptGroup
             ? 'Edit Pins · Click any colored pin · Drag 3D arrows to sculpt mesh live for this pose'
             : propEditMode
@@ -2825,7 +3157,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             : 'Drag to orbit · Pinch or scroll to zoom'}
         </span>
         <span className="hidden sm:inline">
-          {faceSetupMode
+          {faceSetupMode && facePickMode !== 'idle'
+            ? 'Cyan Dots = Eye Centers · Amber = Top Teeth · Sky = Bottom Teeth'
+            : faceSetupMode
             ? 'Cyan Eyes · Amber/Rose Jaws · Violet Brows · Pink Mouth · Teal Nostrils · Sky Cheeks'
             : pinSculptGroup
             ? 'Move X/Y/Z arrows · Drag updates active viseme/expression mesh immediately'
