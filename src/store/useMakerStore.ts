@@ -48,7 +48,13 @@ import {
   isStorybookBluebirdHero,
 } from '../data/storybookAnimalSkills';
 import { applyHeroAssetSkillDefaults } from '../data/heroTraits';
-import { HERO_START_ENTITY_ID } from '../types/maker';
+import { createDefaultStoryScene, HERO_START_ENTITY_ID } from '../types/maker';
+import {
+  BUNDLED_DEFAULT_CHARACTER_ID_KEY,
+  BUNDLED_DEFAULT_CHARACTER_SIG_KEY,
+  fetchBundledDefaultCharacter,
+  upgradeDefaultStorySceneWithCharacter,
+} from '../utils/storage/bundledDefaultCharacter';
 import type {
   AssetCategory,
   BehaviorCard,
@@ -308,6 +314,16 @@ export interface IdeaSuggestion {
 
 export function useMakerStore() {
   const [projects, setProjects] = useState<GameProject[]>(loadInitialProjects);
+  const [customAssetsLoaded, setCustomAssetsLoaded] = useState(false);
+  const [bundledDefaultCharacterId, setBundledDefaultCharacterId] = useState<string | null>(() => {
+    try {
+      return typeof localStorage !== 'undefined'
+        ? localStorage.getItem(BUNDLED_DEFAULT_CHARACTER_ID_KEY)
+        : null;
+    } catch {
+      return null;
+    }
+  });
   const [theme, setTheme] = useState<StudioTheme>(loadInitialTheme);
   const [viewportResolutionScale, setViewportResolutionScale] = useState<ViewportResolutionScale>(
     () => loadInitialViewportQuality().resolutionScale
@@ -783,7 +799,12 @@ export function useMakerStore() {
             setCustomAssetThumbnailCache(meta.id, meta.thumbnailDataUrl);
           }
           localStorage.setItem(seedKey, '1');
-          if (active) setCustomAssets([meta, ...rows]);
+          if (active) {
+            const nextList = [meta, ...rows];
+            customAssetsRef.current = nextList;
+            setCustomAssets(nextList);
+            setCustomAssetsLoaded(true);
+          }
           return;
         } catch {
           // Non-fatal if GLB export fails during headless tests
@@ -819,7 +840,11 @@ export function useMakerStore() {
           // ignore
         }
       }
-      if (active) setCustomAssets(finalRows);
+      if (active) {
+        customAssetsRef.current = finalRows;
+        setCustomAssets(finalRows);
+        setCustomAssetsLoaded(true);
+      }
 
       const rebakeSdfKey = 'maker.rebakeSdfIsolatedGlbs.v2';
       if (typeof localStorage !== 'undefined' && localStorage.getItem(rebakeSdfKey) !== '1') {
@@ -941,6 +966,95 @@ export function useMakerStore() {
     }
     if (savedMeta.thumbnailDataUrl) {
       setCustomAssetThumbnailCache(savedMeta.id, savedMeta.thumbnailDataUrl);
+    }
+  }, []);
+
+  // Auto-load any permanent bundled default character placed in `public/defaults/`
+  // (for example `public/defaults/nigel.character.zip`) so it travels cleanly with GitHub repos.
+  useEffect(() => {
+    if (!customAssetsLoaded) return;
+    let active = true;
+    void (async () => {
+      let existingId: string | null = null;
+      let existingSig: string | null = null;
+      try {
+        existingId = localStorage.getItem(BUNDLED_DEFAULT_CHARACTER_ID_KEY);
+        existingSig = localStorage.getItem(BUNDLED_DEFAULT_CHARACTER_SIG_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      const hasExistingInLibrary = Boolean(
+        existingId && customAssetsRef.current.some((a) => a.id === existingId)
+      );
+      const result = await fetchBundledDefaultCharacter(
+        hasExistingInLibrary ? existingSig : null
+      );
+      if (!active) return;
+
+      if (result.status === 'unchanged' && existingId && hasExistingInLibrary) {
+        setBundledDefaultCharacterId(existingId);
+        return;
+      }
+
+      if (result.status === 'loaded') {
+        const { meta, buffer, signature } = result.data;
+        const savedMeta: CustomAssetMeta = {
+          ...meta,
+          createdAt: meta.createdAt || new Date().toISOString(),
+        };
+        await saveAssetRecord(savedMeta, buffer);
+        syncImportedCharacterRuntime(savedMeta);
+        try {
+          localStorage.setItem(BUNDLED_DEFAULT_CHARACTER_ID_KEY, savedMeta.id);
+          localStorage.setItem(BUNDLED_DEFAULT_CHARACTER_SIG_KEY, signature);
+        } catch {
+          // ignore
+        }
+        if (!active) return;
+        setCustomAssets((prev) => {
+          const next = [savedMeta, ...prev.filter((a) => a.id !== savedMeta.id)];
+          customAssetsRef.current = next;
+          return next;
+        });
+        setBundledDefaultCharacterId(savedMeta.id);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [customAssetsLoaded, syncImportedCharacterRuntime]);
+
+  // Promote the bundled default character into any untouched starter Story scene
+  // (replaces the generic "Standard Humanoid" placeholder without touching user-edited scenes).
+  useEffect(() => {
+    if (!idbHydrated || !bundledDefaultCharacterId) return;
+    const bundledMeta = customAssets.find((a) => a.id === bundledDefaultCharacterId);
+    if (!bundledMeta) return;
+    setProjects((prev) => {
+      let changed = false;
+      const next = prev.map((proj) => {
+        const baseScene = proj.storyScene ?? createDefaultStoryScene();
+        const upgraded = upgradeDefaultStorySceneWithCharacter(baseScene, bundledMeta);
+        if (upgraded !== baseScene || !proj.storyScene) {
+          changed = true;
+          return {
+            ...proj,
+            storyScene: upgraded,
+          };
+        }
+        return proj;
+      });
+      return changed ? next : prev;
+    });
+  }, [bundledDefaultCharacterId, customAssets, idbHydrated]);
+
+  const markBundledDefaultCharacter = useCallback((assetId: string, signature: string) => {
+    setBundledDefaultCharacterId(assetId);
+    try {
+      localStorage.setItem(BUNDLED_DEFAULT_CHARACTER_ID_KEY, assetId);
+      localStorage.setItem(BUNDLED_DEFAULT_CHARACTER_SIG_KEY, signature);
+    } catch {
+      // ignore storage quota failures
     }
   }, []);
 
@@ -5769,6 +5883,8 @@ export function useMakerStore() {
     exportProjectZip,
     importProjectFile,
     importSavedCharacterZip,
+    bundledDefaultCharacterId,
+    markBundledDefaultCharacter,
     saveProjectStateNow: flushProjectsToStorage,
     issues,
     suggestions,

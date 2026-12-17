@@ -67,6 +67,7 @@ export const DEFAULT_SLOT_MOTION_TUNING: SlotMotionTuning = {
   speedMultiplier: 1.0,
   strideLength: 1.0,
   kneeBend: 1.0,
+  feetSpreadDeg: 0,
   armSwing: 1.0,
   armSideOffsetDeg: 0,
   bounce: 1.0,
@@ -83,6 +84,7 @@ export function resolveSlotMotionTuning(
     speedMultiplier: THREE.MathUtils.clamp(raw.speedMultiplier ?? 1, 0.25, 2.4),
     strideLength: THREE.MathUtils.clamp(raw.strideLength ?? 1, 0.25, 1.85),
     kneeBend: THREE.MathUtils.clamp(raw.kneeBend ?? 1, 0.15, 1.85),
+    feetSpreadDeg: THREE.MathUtils.clamp(raw.feetSpreadDeg ?? 0, -25, 25),
     armSwing: THREE.MathUtils.clamp(raw.armSwing ?? 1, 0, 1.85),
     armSideOffsetDeg: THREE.MathUtils.clamp(raw.armSideOffsetDeg ?? 0, -25, 45),
     bounce: THREE.MathUtils.clamp(raw.bounce ?? 1, 0, 1.85),
@@ -3279,19 +3281,37 @@ export class ProceduralRigController {
   }
 
   /**
-   * Returns the natural relaxed arm-hang angle (degrees from straight down -Y) for this rig.
-   * Already arms-down rigs (bind < 12°) return 0; A-pose / T-pose SDF rigs return their
-   * torso-clearance rest angle (~7°–18°) so arms hang naturally without clipping into the torso.
+   * Resolves the active upper-arm outward spread (degrees) for the given animation slot.
+   * Non-idle slots (walk, run, actions) automatically inherit the character's rest arm clearance
+   * (`idleArmSpreadAngle`) whenever no separate Walk/Action override (`armSpreadAngle`) is set.
    */
-  private getDesiredRestArmAngleDeg(fallbackDeg = 0): number {
-    if (this.measuredBindArmAngleDeg < 12) return 0;
+  private resolveActiveArmSpreadDeg(slot: CustomClipSlot): number {
+    const idleSpread = this.settings.idleArmSpreadAngle ?? 0;
+    if (slot === 'idle') return idleSpread;
+    const actionSpread = this.settings.armSpreadAngle ?? 0;
+    return Math.abs(actionSpread) < 0.25 ? idleSpread : actionSpread;
+  }
+
+  /**
+   * Returns the natural relaxed arm-hang angle (degrees from straight down -Y) for this rig.
+   * Already arms-down rigs (bind < 12°) return any explicit user spread; A-pose / T-pose rigs
+   * return their torso-clearance rest angle so arms hang naturally without clipping into the hips.
+   */
+  private getDesiredRestArmAngleDeg(fallbackDeg = 0, slot: CustomClipSlot = 'idle'): number {
+    const slotTuning = resolveSlotMotionTuning(this.settings, slot);
+    const totalSpreadDeg = this.resolveActiveArmSpreadDeg(slot) + slotTuning.armSideOffsetDeg;
+    if (this.measuredBindArmAngleDeg < 12) {
+      return Math.abs(totalSpreadDeg) >= 0.25
+        ? THREE.MathUtils.clamp(this.measuredBindArmAngleDeg + totalSpreadDeg, 0, 82)
+        : 0;
+    }
     if (this.settings.armRelaxAngle > 2) {
       const clearanceDeg =
-        this.measuredBindArmAngleDeg -
-        (this.settings.armRelaxAngle - (this.settings.idleArmSpreadAngle ?? 0));
+        this.measuredBindArmAngleDeg - (this.settings.armRelaxAngle - totalSpreadDeg);
       return THREE.MathUtils.clamp(clearanceDeg, 3, 82);
     }
-    return THREE.MathUtils.clamp(fallbackDeg > 0 ? fallbackDeg : 12, 5, 28);
+    const baseFallback = fallbackDeg > 0 ? fallbackDeg : 12;
+    return THREE.MathUtils.clamp(baseFallback + totalSpreadDeg, 3, 82);
   }
 
   /**
@@ -3302,12 +3322,17 @@ export class ProceduralRigController {
   private computeCanonicalArmAdaptRad(
     role: 'leftUpperArm' | 'rightUpperArm',
     canonicalArmRestDeg: number,
-    isMixamoSource = false
+    isMixamoSource = false,
+    slot: CustomClipSlot = 'idle'
   ): number {
-    if (!isMixamoSource && this.measuredBindArmAngleDeg < 12) return 0;
+    const slotTuning = resolveSlotMotionTuning(this.settings, slot);
+    const totalSpreadDeg = this.resolveActiveArmSpreadDeg(slot) + slotTuning.armSideOffsetDeg;
+    if (!isMixamoSource && this.measuredBindArmAngleDeg < 12 && Math.abs(totalSpreadDeg) < 0.25) {
+      return 0;
+    }
     const targetRestDeg = isMixamoSource
-      ? canonicalArmRestDeg
-      : this.getDesiredRestArmAngleDeg(canonicalArmRestDeg);
+      ? THREE.MathUtils.clamp(canonicalArmRestDeg + totalSpreadDeg, 0, 85)
+      : this.getDesiredRestArmAngleDeg(canonicalArmRestDeg, slot);
     const adaptDeg = targetRestDeg - this.measuredBindArmAngleDeg;
     if (Math.abs(adaptDeg) < 0.75) return 0;
     const boneName = this.settings.boneMap[role];
@@ -4397,7 +4422,8 @@ export class ProceduralRigController {
     boneName: string,
     angles: BonePoseAngles,
     canonicalArmRestDeg?: number,
-    isMixamoSource = false
+    isMixamoSource = false,
+    slot: CustomClipSlot = 'idle'
   ) {
     const cap = this.allBones.get(boneName);
     if (!cap) return;
@@ -4412,7 +4438,7 @@ export class ProceduralRigController {
           : null
         : null;
     const adaptRad = armRole
-      ? this.computeCanonicalArmAdaptRad(armRole, canonicalArmRestDeg!, isMixamoSource)
+      ? this.computeCanonicalArmAdaptRad(armRole, canonicalArmRestDeg!, isMixamoSource, slot)
       : 0;
 
     const [rxDeg, ryDeg, rzDeg] = angles;
@@ -4552,6 +4578,7 @@ export class ProceduralRigController {
     const rightArmName = this.settings.boneMap.rightUpperArm;
     const appliedNames = new Set<string>();
 
+    const snapshotSlot: CustomClipSlot = previewSlot ?? 'idle';
     for (const [boneName, angles] of Object.entries(bones)) {
       const cap = this.resolvePresetBoneTarget(boneName);
       if (!cap) continue;
@@ -4560,7 +4587,8 @@ export class ProceduralRigController {
         cap.node.name,
         angles,
         hasCanonical ? canonicalArmRestDeg : undefined,
-        isMixamoSource
+        isMixamoSource,
+        snapshotSlot
       );
     }
 
@@ -4569,7 +4597,8 @@ export class ProceduralRigController {
         const lAdapt = this.computeCanonicalArmAdaptRad(
           'leftUpperArm',
           canonicalArmRestDeg!,
-          isMixamoSource
+          isMixamoSource,
+          snapshotSlot
         );
         if (Math.abs(lAdapt) > 0.002) {
           this.applyCharSpacePose('leftUpperArm', 0, 0, lAdapt, false);
@@ -4579,7 +4608,8 @@ export class ProceduralRigController {
         const rAdapt = this.computeCanonicalArmAdaptRad(
           'rightUpperArm',
           canonicalArmRestDeg!,
-          isMixamoSource
+          isMixamoSource,
+          snapshotSlot
         );
         if (Math.abs(rAdapt) > 0.002) {
           this.applyCharSpacePose('rightUpperArm', 0, 0, rAdapt, true);
@@ -4672,7 +4702,8 @@ export class ProceduralRigController {
       const adaptRad = this.computeCanonicalArmAdaptRad(
         role,
         effectiveCanonicalArmRestDeg!,
-        isMixamoSource
+        isMixamoSource,
+        preset.slot
       );
       if (Math.abs(adaptRad) > 0.002) {
         // Right-multiply CHAR_Z bind-to-neutral frame conversion BEFORE the keyframe rotation
@@ -4773,7 +4804,8 @@ export class ProceduralRigController {
         const lAdapt = this.computeCanonicalArmAdaptRad(
           'leftUpperArm',
           effectiveCanonicalArmRestDeg!,
-          isMixamoSource
+          isMixamoSource,
+          preset.slot
         );
         if (Math.abs(lAdapt) > 0.002) {
           this.applyCharSpacePose('leftUpperArm', 0, 0, lAdapt, false);
@@ -4783,7 +4815,8 @@ export class ProceduralRigController {
         const rAdapt = this.computeCanonicalArmAdaptRad(
           'rightUpperArm',
           effectiveCanonicalArmRestDeg!,
-          isMixamoSource
+          isMixamoSource,
+          preset.slot
         );
         if (Math.abs(rAdapt) > 0.002) {
           this.applyCharSpacePose('rightUpperArm', 0, 0, rAdapt, true);
@@ -5178,6 +5211,64 @@ export class ProceduralRigController {
   }
 
   /**
+   * Applies a character-space orientation delta directly onto a bone's REST character orientation,
+   * decoupling it from its parent's live rotation (so legs track straight forward without inheriting
+   * pelvis yaw/roll side-to-side foot slide, and planted feet remain flat on the ground).
+   */
+  private applyCharSpacePoseDecoupled(
+    role: RigBoneRole,
+    pitchX: number,
+    yawY: number,
+    rollZ: number,
+    isRightSide = false
+  ) {
+    if (this.settings.limbSwingAxis !== 'auto') {
+      this.applyCharSpacePose(role, pitchX, yawY, rollZ, isRightSide);
+      return;
+    }
+    const boneName = this.settings.boneMap[role];
+    if (!boneName) return;
+    const cap = this.allBones.get(boneName);
+    if (!cap) return;
+
+    this.charRoot.updateWorldMatrix(true, false);
+    this.charRoot.getWorldQuaternion(_qRootWorld);
+    _qRootInv.copy(_qRootWorld).invert();
+
+    if (cap.node.parent) {
+      cap.node.parent.updateWorldMatrix(true, false);
+      cap.node.parent.getWorldQuaternion(_qParentLive);
+      _qParentLive.premultiply(_qRootInv);
+    } else {
+      _qParentLive.identity();
+    }
+    _qParentLiveInv.copy(_qParentLive).invert();
+
+    const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
+    const mirrorSwing = (this.settings.mirrorLimbSwing && isRightSide ? -1 : 1) * roleInvert;
+    _qDeltaChar.identity();
+    if (Math.abs(rollZ) > 0.0001) {
+      _qStep.setFromAxisAngle(CHAR_Z, rollZ * roleInvert);
+      _qDeltaChar.premultiply(_qStep);
+    }
+    if (Math.abs(pitchX) > 0.0001) {
+      _qStep.setFromAxisAngle(CHAR_X, pitchX * mirrorSwing);
+      _qDeltaChar.premultiply(_qStep);
+    }
+    if (Math.abs(yawY) > 0.0001) {
+      _qStep.setFromAxisAngle(CHAR_Y, yawY);
+      _qDeltaChar.premultiply(_qStep);
+    }
+
+    _qDeltaLocal
+      .copy(_qParentLiveInv)
+      .multiply(_qDeltaChar)
+      .multiply(cap.parentCharQuat);
+
+    cap.node.quaternion.copy(_qDeltaLocal).multiply(cap.restQuat);
+  }
+
+  /**
    * Aligns a limb segment (from `role` to `childRole`) to point along an exact character-space
    * direction vector regardless of A-pose / T-pose bind spread or bone roll.
    */
@@ -5254,10 +5345,7 @@ export class ProceduralRigController {
     slot: CustomClipSlot,
     extraSpreadDeg = 0
   ): number {
-    const activeSpreadDeg =
-      slot === 'idle'
-        ? (this.settings.idleArmSpreadAngle ?? 0)
-        : (this.settings.armSpreadAngle ?? 0);
+    const activeSpreadDeg = this.resolveActiveArmSpreadDeg(slot);
     const effectiveSpread =
       extraSpreadDeg > 0 && this.settings.armRelaxAngle > 0
         ? Math.max(activeSpreadDeg, Math.min(this.settings.armRelaxAngle + 24, activeSpreadDeg + extraSpreadDeg))
@@ -5277,13 +5365,12 @@ export class ProceduralRigController {
 
   /**
    * Applies additive upper-arm clearance on top of embedded AnimationMixer clips,
-   * using idleArmSpreadAngle when Idle and armSpreadAngle when Walking/Moving.
+   * inheriting rest arm clearance when no separate walk/action spread is set and layering
+   * any per-slot Motion Maker armSideOffsetDeg cleanly on top.
    */
   public applyPostClipAdjustments(slot: CustomClipSlot = 'walk', dt = 0.016) {
-    const spreadDeg =
-      slot === 'idle'
-        ? (this.settings.idleArmSpreadAngle ?? 0)
-        : (this.settings.armSpreadAngle ?? 0);
+    const slotTuning = resolveSlotMotionTuning(this.settings, slot);
+    const spreadDeg = this.resolveActiveArmSpreadDeg(slot) + slotTuning.armSideOffsetDeg;
     const roles: ('leftUpperArm' | 'rightUpperArm')[] = ['leftUpperArm', 'rightUpperArm'];
 
     // Restore prior base quaternion first if mixer did not overwrite the bone (e.g. paused or no arm track)
@@ -6487,10 +6574,35 @@ export class ProceduralRigController {
 
       this.runBlend = THREE.MathUtils.damp(this.runBlend, 0, 8, clampedDt);
       const strideBias = 0.03 * strength * slotTuning.strideLength;
-      this.applyCharSpacePose('leftUpperLeg', -0.04 * kneeSoft * strength - strideBias, 0, 0, false);
-      this.applyCharSpacePose('rightUpperLeg', -0.02 * kneeSoft * strength + strideBias, 0, 0, true);
-      this.applyCharSpacePose('leftLowerLeg', 0.09 * kneeSoft * strength, 0, 0, false);
-      this.applyCharSpacePose('rightLowerLeg', 0.06 * kneeSoft * strength, 0, 0, true);
+      const idleFeetSpreadRad = THREE.MathUtils.degToRad(slotTuning.feetSpreadDeg);
+      const lIdleLegCap = this.settings.boneMap.leftUpperLeg
+        ? this.allBones.get(this.settings.boneMap.leftUpperLeg)
+        : undefined;
+      const rIdleLegCap = this.settings.boneMap.rightUpperLeg
+        ? this.allBones.get(this.settings.boneMap.rightUpperLeg)
+        : undefined;
+      const lIdleOutSign =
+        lIdleLegCap && Math.abs(lIdleLegCap.charPosX) > 0.01 ? Math.sign(lIdleLegCap.charPosX) : 1;
+      const rIdleOutSign =
+        rIdleLegCap && Math.abs(rIdleLegCap.charPosX) > 0.01 ? Math.sign(rIdleLegCap.charPosX) : -1;
+      this.applyCharSpacePoseDecoupled(
+        'leftUpperLeg',
+        -0.04 * kneeSoft * strength - strideBias,
+        0,
+        lIdleOutSign * idleFeetSpreadRad,
+        false
+      );
+      this.applyCharSpacePoseDecoupled(
+        'rightUpperLeg',
+        -0.02 * kneeSoft * strength + strideBias,
+        0,
+        rIdleOutSign * idleFeetSpreadRad,
+        true
+      );
+      this.applyCharSpacePoseLiveParent('leftLowerLeg', 0.09 * kneeSoft * strength, 0, 0, false);
+      this.applyCharSpacePoseLiveParent('rightLowerLeg', 0.06 * kneeSoft * strength, 0, 0, true);
+      this.applyCharSpacePoseDecoupled('leftFoot', 0, 0, 0, false);
+      this.applyCharSpacePoseDecoupled('rightFoot', 0, 0, 0, true);
       this.pinFeetToGround();
       return 16;
     }
@@ -6505,6 +6617,7 @@ export class ProceduralRigController {
       const speedMult = THREE.MathUtils.lerp(walkTuning.speedMultiplier, runTuning.speedMultiplier, rb);
       const strideScale = THREE.MathUtils.lerp(walkTuning.strideLength, runTuning.strideLength, rb);
       const kneeScale = THREE.MathUtils.lerp(walkTuning.kneeBend, runTuning.kneeBend, rb);
+      const feetSpreadDeg = THREE.MathUtils.lerp(walkTuning.feetSpreadDeg, runTuning.feetSpreadDeg, rb);
       const armSwingScale = THREE.MathUtils.lerp(walkTuning.armSwing, runTuning.armSwing, rb);
       const armSideOffset = THREE.MathUtils.lerp(walkTuning.armSideOffsetDeg, runTuning.armSideOffsetDeg, rb);
       const bounceScale = THREE.MathUtils.lerp(walkTuning.bounce, runTuning.bounce, rb);
@@ -6540,12 +6653,9 @@ export class ProceduralRigController {
         hipsCap.node.position.y = hipsCap.restPos.y + bounce;
       }
 
-      this.applyCharSpacePose(
-        'hips',
-        lean * 0.25,
-        -swingSin * THREE.MathUtils.lerp(0.065, 0.1, rb) * strength,
-        swingSin * THREE.MathUtils.lerp(0.032, 0.042, rb) * strength
-      );
+      const hipsYawY = -swingSin * THREE.MathUtils.lerp(0.065, 0.1, rb) * strength;
+      const hipsRollZ = swingSin * THREE.MathUtils.lerp(0.032, 0.042, rb) * strength;
+      this.applyCharSpacePose('hips', lean * 0.25, hipsYawY, hipsRollZ);
       this.applyCharSpacePose(
         'spine',
         lean * 0.48,
@@ -6566,7 +6676,7 @@ export class ProceduralRigController {
         0
       );
 
-      // Compute symmetric Contact -> Down -> Passing -> Up thigh & knee angles
+      // Compute symmetric Contact -> Down -> Passing -> Up thigh, knee, and foot pitch angles
       const evalLeg = (phi: number) => {
         const thigh = -Math.cos(phi) * legAmp - 0.025 * legAmp;
         // Stance weight-absorption bend around Down (~0.28*PI)
@@ -6577,15 +6687,68 @@ export class ProceduralRigController {
         const stanceAmp = THREE.MathUtils.lerp(0.42, 0.52, rb);
         const swingPassAmp = THREE.MathUtils.lerp(0.95, 1.24, rb);
         const knee = (baseKnee + stanceDown * stanceAmp + swingPass * swingPassAmp) * kneeAmp;
-        return { thigh, knee };
+
+        // Ankle pitch in character space: gentle heel-strike, flat planted sole through stance, smooth toe-off
+        const heelStrike = Math.pow(Math.max(0, Math.cos(phi - 0.02 * Math.PI)), 5.0);
+        const toeOff = Math.pow(Math.max(0, Math.cos(phi - 1.08 * Math.PI)), 3.2);
+        const swingLift = Math.pow(Math.max(0, Math.cos(phi - 1.55 * Math.PI)), 2.2);
+        const footPitch =
+          (-heelStrike * THREE.MathUtils.lerp(0.12, 0.16, rb) +
+            toeOff * THREE.MathUtils.lerp(0.22, 0.34, rb) -
+            swingLift * THREE.MathUtils.lerp(0.07, 0.11, rb)) *
+          strength;
+        return { thigh, knee, footPitch };
       };
 
       const leftLeg = evalLeg(phiL);
       const rightLeg = evalLeg(phiR);
-      this.applyCharSpacePose('leftUpperLeg', leftLeg.thigh, 0, 0, false);
-      this.applyCharSpacePose('rightUpperLeg', rightLeg.thigh, 0, 0, true);
-      this.applyCharSpacePose('leftLowerLeg', leftLeg.knee, 0, 0, false);
-      this.applyCharSpacePose('rightLowerLeg', rightLeg.knee, 0, 0, true);
+
+      // Keep feet tracking cleanly straight ahead (no side-to-side slide from pelvis roll/yaw)
+      // with subtle natural biped inward track bias (-2°) plus the user's Walk Feel Feet Spread slider.
+      const lLegCap = this.settings.boneMap.leftUpperLeg
+        ? this.allBones.get(this.settings.boneMap.leftUpperLeg)
+        : undefined;
+      const rLegCap = this.settings.boneMap.rightUpperLeg
+        ? this.allBones.get(this.settings.boneMap.rightUpperLeg)
+        : undefined;
+      const lLegOutSign = lLegCap && Math.abs(lLegCap.charPosX) > 0.01 ? Math.sign(lLegCap.charPosX) : 1;
+      const rLegOutSign = rLegCap && Math.abs(rLegCap.charPosX) > 0.01 ? Math.sign(rLegCap.charPosX) : -1;
+      const effectiveLegSpreadRad = THREE.MathUtils.degToRad(feetSpreadDeg - 2.0);
+
+      // Analytically cancel lateral hip-socket shift caused by pelvis roll/yaw so planted feet stay locked in X
+      const minFootY =
+        this.footAnchors.length > 0
+          ? Math.min(...this.footAnchors.map((a) => a.restCharY))
+          : 0;
+      const computeSocketCompRoll = (legCap: CapturedBone | undefined): number => {
+        if (!hipsCap || !legCap) return 0;
+        const hipsDropY = hipsCap.charRestY - legCap.charRestY;
+        const legLen = Math.max(0.25, legCap.charRestY - minFootY);
+        const deltaSocketX =
+          hipsDropY * Math.sin(hipsRollZ) + legCap.charPosX * (Math.cos(hipsYawY) - 1);
+        return THREE.MathUtils.clamp(-deltaSocketX / legLen, -0.18, 0.18);
+      };
+      const leftSocketComp = computeSocketCompRoll(lLegCap);
+      const rightSocketComp = computeSocketCompRoll(rLegCap);
+
+      this.applyCharSpacePoseDecoupled(
+        'leftUpperLeg',
+        leftLeg.thigh,
+        0,
+        lLegOutSign * effectiveLegSpreadRad + leftSocketComp,
+        false
+      );
+      this.applyCharSpacePoseDecoupled(
+        'rightUpperLeg',
+        rightLeg.thigh,
+        0,
+        rLegOutSign * effectiveLegSpreadRad + rightSocketComp,
+        true
+      );
+      this.applyCharSpacePoseLiveParent('leftLowerLeg', leftLeg.knee, 0, 0, false);
+      this.applyCharSpacePoseLiveParent('rightLowerLeg', rightLeg.knee, 0, 0, true);
+      this.applyCharSpacePoseDecoupled('leftFoot', leftLeg.footPitch, 0, 0, false);
+      this.applyCharSpacePoseDecoupled('rightFoot', rightLeg.footPitch, 0, 0, true);
 
       // Arms counter-swing naturally when empty, or carry weapons/tools steadily clear of thighs when held
       const hasRightItem = this.hasRightHeldItem();
@@ -6633,7 +6796,11 @@ export class ProceduralRigController {
           radial: -0.07,
         });
       }
-      this.preventFootPenetration();
+      if (rb < 0.15) {
+        this.pinFeetToGround();
+      } else {
+        this.preventFootPenetration();
+      }
 
       return 16;
     }

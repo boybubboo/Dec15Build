@@ -12,6 +12,7 @@ import {
   Map as MapIcon,
   RefreshCw,
   Save,
+  Star,
   Trash2,
   Trees,
   Upload,
@@ -232,10 +233,67 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
   const [assignLoadedCharAsHero, setAssignLoadedCharAsHero] = useState(false);
   const [replaceMatchingChar, setReplaceMatchingChar] = useState(true);
   const charLoadInputRef = useRef<HTMLInputElement | null>(null);
+  const [repoDefaultStatus, setRepoDefaultStatus] = useState<{
+    writable: boolean;
+    filename: string | null;
+    exists: boolean;
+    bytes: number;
+    repoPath: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (selectedChar) setCharFilename(selectedChar.name);
   }, [selectedChar?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (category !== 'character') return;
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch('/api/defaults/status', { cache: 'no-cache' });
+        if (!res.ok) {
+          if (active) {
+            setRepoDefaultStatus({
+              writable: false,
+              filename: null,
+              exists: false,
+              bytes: 0,
+              repoPath: null,
+            });
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          writable?: boolean;
+          filename?: string | null;
+          exists?: boolean;
+          bytes?: number;
+          repoPath?: string | null;
+        };
+        if (!active) return;
+        setRepoDefaultStatus({
+          writable: Boolean(data.writable),
+          filename: typeof data.filename === 'string' ? data.filename : null,
+          exists: Boolean(data.exists),
+          bytes: typeof data.bytes === 'number' ? data.bytes : 0,
+          repoPath: typeof data.repoPath === 'string' ? data.repoPath : null,
+        });
+      } catch {
+        if (active) {
+          setRepoDefaultStatus({
+            writable: false,
+            filename: null,
+            exists: false,
+            bytes: 0,
+            repoPath: null,
+          });
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [category]);
 
   // ---------------- WORLD BUILD STATE ----------------
   const [worldScope, setWorldScope] = useState<Exclude<SavePresetScope, 'fullGame'>>('worldLevel');
@@ -357,6 +415,65 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
       setFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Failed to save character package.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSaveCharacterAsRepoDefault = async () => {
+    if (!selectedChar) return;
+    setBusy('char-repo-default');
+    setFeedback(null);
+    try {
+      const buffer = await getAssetBlob(selectedChar.id);
+      if (!buffer || buffer.byteLength === 0) {
+        throw new Error('Could not find the 3D model binary for this character in storage.');
+      }
+      const exportMeta = enrichCustomAssetVoiceMeta(selectedChar);
+      const archive = await buildCharacterArchive(exportMeta, buffer, charFilename);
+      const res = await fetch('/api/defaults/character', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/zip',
+          'X-Requested-With': 'MakerStudio',
+          'X-Character-Filename': archive.filename,
+        },
+        body: archive.blob,
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        filename?: string;
+        characterName?: string;
+        bytes?: number;
+        repoPath?: string;
+        error?: string;
+      };
+      if (!res.ok || !payload.ok || !payload.filename) {
+        throw new Error(
+          payload.error || 'Could not save default character into the project workspace.'
+        );
+      }
+      const savedBytes = payload.bytes ?? archive.zipBytes;
+      store.markBundledDefaultCharacter(selectedChar.id, `${payload.filename}:${savedBytes}`);
+      setRepoDefaultStatus({
+        writable: true,
+        filename: payload.filename,
+        exists: true,
+        bytes: savedBytes,
+        repoPath: payload.repoPath ?? `public/defaults/${payload.filename}`,
+      });
+      setFeedback({
+        kind: 'ok',
+        text: `"${selectedChar.name}" is now permanently saved in the project (${payload.repoPath ?? `public/defaults/${payload.filename}`}, ${formatBytes(savedBytes)}). Push/sync to GitHub and ${selectedChar.name} will load automatically as the default Story character everywhere!`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Failed to save character as permanent app default.',
       });
     } finally {
       setBusy(null);
@@ -1152,6 +1269,39 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
                         </span>
                       </button>
                     </div>
+
+                    {repoDefaultStatus?.writable !== false && (
+                      <div className="pt-1 space-y-2">
+                        <button
+                          type="button"
+                          disabled={!selectedChar || busy !== null}
+                          onClick={() => void handleSaveCharacterAsRepoDefault()}
+                          className="w-full flex flex-col items-start gap-1 p-3 rounded-xl bg-[#7C5CFF] hover:bg-[#6A48F5] text-white text-left disabled:opacity-50 transition-colors"
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                            <Star size={14} />
+                            <span>
+                              {busy === 'char-repo-default'
+                                ? 'Saving Directly Into Project…'
+                                : `Save "${selectedChar?.name ?? 'Character'}" as Permanent App Default (For GitHub)`}
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-white/85">
+                            One-click save straight into the project folder — no manual file copying needed. Once saved, sync to GitHub and this character opens automatically in Story mode everywhere.
+                          </span>
+                        </button>
+
+                        {repoDefaultStatus?.exists && repoDefaultStatus.filename && (
+                          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#20B46A]/10 border border-[#20B46A]/30 text-[11px] font-semibold text-[#15804A] dark:text-[#4ADE80]">
+                            <CheckCircle2 size={14} className="shrink-0" />
+                            <span className="truncate">
+                              Currently bundled in project: {repoDefaultStatus.filename} (
+                              {formatBytes(repoDefaultStatus.bytes)}) — ready to sync to GitHub
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
               </section>

@@ -517,6 +517,7 @@ export interface SlotMotionTuning {
   speedMultiplier: number;
   strideLength: number;
   kneeBend: number;
+  feetSpreadDeg: number;
   armSwing: number;
   armSideOffsetDeg: number;
   bounce: number;

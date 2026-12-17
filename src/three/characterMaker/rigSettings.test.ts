@@ -202,3 +202,135 @@ test('hoof mitten and non-sculpted characters capture independent left and right
     );
   }
 });
+
+test('idleArmSpreadAngle carries into walk when armSpreadAngle is unset and layers with slotTuning.walk.armSideOffsetDeg', () => {
+  const doc = createCharacterPresetDoc('storyHorse');
+  const built = buildCharacterRigAndMesh(doc, 24, true);
+  const holder = new THREE.Group();
+  holder.add(built.root);
+  const info = inspectModelSkeleton(built.root);
+  const baseDefaults = createDefaultRigSettings(info, false);
+
+  const baselineRig = {
+    ...baseDefaults,
+    idleArmSpreadAngle: 0,
+    armSpreadAngle: 0,
+  };
+  const rigCtrl = new ProceduralRigController(holder, built.root, baselineRig);
+  const baseWalk = measureLiveArmAnglesFromDownDeg(built.root, holder, rigCtrl, 'walk');
+
+  const idleSpreadOnlyRig = {
+    ...baseDefaults,
+    idleArmSpreadAngle: 16,
+    armSpreadAngle: 0,
+  };
+  rigCtrl.updateSettings(idleSpreadOnlyRig);
+  const spreadWalk = measureLiveArmAnglesFromDownDeg(built.root, holder, rigCtrl, 'walk');
+
+  assert.ok(
+    spreadWalk.leftDeg > baseWalk.leftDeg + 10,
+    `Expected walk arm clearance to inherit idleArmSpreadAngle (+16°): base=${baseWalk.leftDeg.toFixed(1)}°, spread=${spreadWalk.leftDeg.toFixed(1)}°`
+  );
+
+  const slotTunedRig = {
+    ...idleSpreadOnlyRig,
+    slotTuning: {
+      walk: {
+        speedMultiplier: 1,
+        strideLength: 1,
+        kneeBend: 1,
+        feetSpreadDeg: 0,
+        armSwing: 1,
+        armSideOffsetDeg: 8,
+        bounce: 1,
+        torsoLean: 0,
+      },
+    },
+  };
+  rigCtrl.updateSettings(slotTunedRig);
+  const tunedWalk = measureLiveArmAnglesFromDownDeg(built.root, holder, rigCtrl, 'walk');
+
+  assert.ok(
+    tunedWalk.leftDeg > spreadWalk.leftDeg + 4,
+    `Expected per-slot walk armSideOffsetDeg (+8°) to layer on top: spread=${spreadWalk.leftDeg.toFixed(1)}°, tuned=${tunedWalk.leftDeg.toFixed(1)}°`
+  );
+});
+
+test('walk cycle prevents side-to-side foot sliding and feetSpreadDeg narrows/widens foot track symmetrically', () => {
+  const doc = createCharacterPresetDoc('storyHorse');
+  const built = buildCharacterRigAndMesh(doc, 24, true);
+  const holder = new THREE.Group();
+  holder.add(built.root);
+  const info = inspectModelSkeleton(built.root);
+  const baseDefaults = createDefaultRigSettings(info, false);
+  const rigSettings = computeCharacterMakerRigSettings(doc, baseDefaults, undefined, true);
+  const rigCtrl = new ProceduralRigController(holder, built.root, rigSettings);
+
+  const lFoot = built.root.getObjectByName('LeftFoot');
+  const rFoot = built.root.getObjectByName('RightFoot');
+  assert.ok(lFoot && rFoot, 'Expected LeftFoot and RightFoot bones');
+
+  const sampleCycleFootX = (feetSpreadDeg: number) => {
+    rigCtrl.updateSettings({
+      ...rigSettings,
+      slotTuning: {
+        walk: {
+          speedMultiplier: 1,
+          strideLength: 1,
+          kneeBend: 1,
+          feetSpreadDeg,
+          armSwing: 1,
+          armSideOffsetDeg: 0,
+          bounce: 1,
+          torsoLean: 0,
+        },
+      },
+    });
+    // Warm up damping
+    for (let i = 0; i < 30; i++) rigCtrl.update(1 / 30, 'walk', 1.0);
+
+    let minLX = Infinity;
+    let maxLX = -Infinity;
+    let sumLX = 0;
+    let sumRX = 0;
+    const steps = 45;
+    const pL = new THREE.Vector3();
+    const pR = new THREE.Vector3();
+    for (let i = 0; i < steps; i++) {
+      rigCtrl.update(1 / 30, 'walk', 1.0);
+      holder.updateMatrixWorld(true);
+      lFoot.getWorldPosition(pL);
+      rFoot.getWorldPosition(pR);
+      minLX = Math.min(minLX, pL.x);
+      maxLX = Math.max(maxLX, pL.x);
+      sumLX += pL.x;
+      sumRX += pR.x;
+    }
+    return {
+      lateralSlideX: maxLX - minLX,
+      meanLX: sumLX / steps,
+      meanRX: sumRX / steps,
+    };
+  };
+
+  const neutral = sampleCycleFootX(0);
+  const narrow = sampleCycleFootX(-10);
+  const wide = sampleCycleFootX(12);
+
+  // Side-to-side lateral foot slide across the full walk cycle should stay negligible (< 1.5 cm)
+  assert.ok(
+    neutral.lateralSlideX < 0.015,
+    `Expected minimal side-to-side foot slide during walk, got ${(neutral.lateralSlideX * 100).toFixed(2)} cm`
+  );
+
+  // Negative feetSpreadDeg brings both feet closer to centerline; positive spreads them wider
+  assert.ok(
+    narrow.meanLX < neutral.meanLX - 0.04 && wide.meanLX > neutral.meanLX + 0.05,
+    `Expected left foot X to narrow/widen cleanly: narrow=${narrow.meanLX.toFixed(3)}, neutral=${neutral.meanLX.toFixed(3)}, wide=${wide.meanLX.toFixed(3)}`
+  );
+  assert.ok(
+    narrow.meanRX > neutral.meanRX + 0.04 && wide.meanRX < neutral.meanRX - 0.05,
+    `Expected right foot X to narrow/widen symmetrically: narrow=${narrow.meanRX.toFixed(3)}, neutral=${neutral.meanRX.toFixed(3)}, wide=${wide.meanRX.toFixed(3)}`
+  );
+});
+

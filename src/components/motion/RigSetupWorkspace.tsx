@@ -1416,7 +1416,16 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
                     {Math.abs(effectiveRig.idleArmSpreadAngle ?? 0) >= 1 && (
                       <button
                         type="button"
-                        onClick={() => updateRig({ idleArmSpreadAngle: 0 })}
+                        onClick={() => {
+                          const prevIdle = effectiveRig.idleArmSpreadAngle ?? 0;
+                          const prevWalk = effectiveRig.armSpreadAngle ?? 0;
+                          const synced = Math.abs(prevWalk - prevIdle) < 0.5;
+                          updateRig(
+                            synced
+                              ? { idleArmSpreadAngle: 0, armSpreadAngle: 0 }
+                              : { idleArmSpreadAngle: 0 }
+                          );
+                        }}
                         className="text-[10px] font-black text-[#B87D14] dark:text-[#F3C454] hover:underline"
                       >
                         Reset
@@ -1435,49 +1444,66 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
                   step={1}
                   value={effectiveRig.idleArmSpreadAngle ?? 0}
                   onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    const prevIdle = effectiveRig.idleArmSpreadAngle ?? 0;
+                    const prevWalk = effectiveRig.armSpreadAngle ?? 0;
+                    const shouldSyncWalk =
+                      Math.abs(prevWalk) < 0.25 || Math.abs(prevWalk - prevIdle) < 0.5;
                     onChangeTestOverride(null);
                     onChangePreviewSlot('idle');
-                    updateRig({ idleArmSpreadAngle: Number(e.target.value) });
+                    updateRig(
+                      shouldSyncWalk
+                        ? { idleArmSpreadAngle: nextVal, armSpreadAngle: nextVal }
+                        : { idleArmSpreadAngle: nextVal }
+                    );
                   }}
                   className="w-full accent-[#F3C454]"
                 />
               </div>
 
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span>Walk / Action Arm Spread</span>
-                  <div className="flex items-center gap-2">
-                    {Math.abs(effectiveRig.armSpreadAngle ?? 0) >= 1 && (
-                      <button
-                        type="button"
-                        onClick={() => updateRig({ armSpreadAngle: 0 })}
-                        className="text-[10px] font-black text-[#B87D14] dark:text-[#F3C454] hover:underline"
-                      >
-                        Reset
-                      </button>
-                    )}
-                    <span className="tabular-nums">
-                      {(effectiveRig.armSpreadAngle ?? 0) > 0 ? '+' : ''}
-                      {Math.round(effectiveRig.armSpreadAngle ?? 0)}°
-                    </span>
+              {(() => {
+                const rawWalkSpread = effectiveRig.armSpreadAngle ?? 0;
+                const rawIdleSpread = effectiveRig.idleArmSpreadAngle ?? 0;
+                const effectiveWalkSpread =
+                  Math.abs(rawWalkSpread) < 0.25 ? rawIdleSpread : rawWalkSpread;
+                return (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span>Walk / Action Arm Spread</span>
+                      <div className="flex items-center gap-2">
+                        {Math.abs(effectiveWalkSpread) >= 1 && (
+                          <button
+                            type="button"
+                            onClick={() => updateRig({ armSpreadAngle: 0 })}
+                            className="text-[10px] font-black text-[#B87D14] dark:text-[#F3C454] hover:underline"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <span className="tabular-nums">
+                          {effectiveWalkSpread > 0 ? '+' : ''}
+                          {Math.round(effectiveWalkSpread)}°
+                        </span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={-25}
+                      max={55}
+                      step={1}
+                      value={Math.max(-25, Math.min(55, effectiveWalkSpread))}
+                      onChange={(e) => {
+                        if (previewSlot === 'idle') {
+                          onChangeTestOverride(null);
+                          onChangePreviewSlot('walk');
+                        }
+                        updateRig({ armSpreadAngle: Number(e.target.value) });
+                      }}
+                      className="w-full accent-[#F3C454]"
+                    />
                   </div>
-                </div>
-                <input
-                  type="range"
-                  min={-25}
-                  max={55}
-                  step={1}
-                  value={effectiveRig.armSpreadAngle ?? 0}
-                  onChange={(e) => {
-                    if (previewSlot === 'idle') {
-                      onChangeTestOverride(null);
-                      onChangePreviewSlot('walk');
-                    }
-                    updateRig({ armSpreadAngle: Number(e.target.value) });
-                  }}
-                  className="w-full accent-[#F3C454]"
-                />
-              </div>
+                );
+              })()}
             </div>
           )}
 

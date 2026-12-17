@@ -37,6 +37,7 @@ import {
   type StoryViewportStats,
 } from '../../types/maker';
 import { AudioEngine } from '../../utils/audio/audio';
+import { upgradeDefaultStorySceneWithCharacter } from '../../utils/storage/bundledDefaultCharacter';
 import { uid } from '../../utils/terrain';
 import { StoryLeftPanel } from '../story/StoryLeftPanel';
 import { StoryRightPanel } from '../story/StoryRightPanel';
@@ -79,10 +80,16 @@ import {
   mergeLayerDown,
 } from '../story/storyLayerCurveHelpers';
 
-function normalizeStorySceneState(raw: StorySceneState | undefined): StorySceneState {
-  const base = createDefaultStoryScene();
+function normalizeStorySceneState(
+  raw: StorySceneState | undefined,
+  bundledDefaultCharacter?: import('../../types/maker').CustomAssetMeta | null
+): StorySceneState {
+  const defaultBase = createDefaultStoryScene();
+  const base = bundledDefaultCharacter
+    ? upgradeDefaultStorySceneWithCharacter(defaultBase, bundledDefaultCharacter)
+    : defaultBase;
   if (!raw) return base;
-  return {
+  const normalized: StorySceneState = {
     ...base,
     ...raw,
     lights: raw.lights && raw.lights.length > 0 ? raw.lights : createDefaultStoryLights(),
@@ -97,14 +104,25 @@ function normalizeStorySceneState(raw: StorySceneState | undefined): StorySceneS
     beats: raw.beats ?? base.beats ?? [],
     customVisemeOverrides: raw.customVisemeOverrides ?? {},
   };
+  return bundledDefaultCharacter
+    ? upgradeDefaultStorySceneWithCharacter(normalized, bundledDefaultCharacter)
+    : normalized;
 }
 
 export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
-  const { currentProject, currentLevel, customAssets } = store;
+  const { currentProject, currentLevel, customAssets, bundledDefaultCharacterId } = store;
+
+  const bundledDefaultCharacter = useMemo(
+    () =>
+      bundledDefaultCharacterId
+        ? customAssets.find((a) => a.id === bundledDefaultCharacterId) ?? null
+        : null,
+    [bundledDefaultCharacterId, customAssets]
+  );
 
   const sceneState: StorySceneState = useMemo(
-    () => normalizeStorySceneState(currentProject?.storyScene),
-    [currentProject?.storyScene]
+    () => normalizeStorySceneState(currentProject?.storyScene, bundledDefaultCharacter),
+    [currentProject?.storyScene, bundledDefaultCharacter]
   );
 
   const updateStoryScene = useCallback(
@@ -125,12 +143,12 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         label,
         (p) => ({
           ...p,
-          storyScene: updater(normalizeStorySceneState(p.storyScene)),
+          storyScene: updater(normalizeStorySceneState(p.storyScene, bundledDefaultCharacter)),
         }),
         undoOpt
       );
     },
-    [store]
+    [store, bundledDefaultCharacter]
   );
 
   const [leftTab, setLeftTab] = useState<StoryLeftTab>('scene');

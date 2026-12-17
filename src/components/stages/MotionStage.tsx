@@ -5547,6 +5547,14 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                       fmt: (v: number) => `${Math.round(v * 100)}%`,
                     },
                     {
+                      key: 'feetSpreadDeg',
+                      label: 'Feet Spread (Closer / Wider)',
+                      min: -20,
+                      max: 25,
+                      step: 1,
+                      fmt: (v: number) => `${v > 0 ? '+' : ''}${Math.round(v)}°`,
+                    },
+                    {
                       key: 'armSwing',
                       label: draft.slot === 'idle' ? 'Idle Arm Sway' : 'Arm Swing',
                       min: 0,
