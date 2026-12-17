@@ -371,6 +371,57 @@ export interface StorySceneItem {
   keyframes: StorySceneKeyframe[];
 }
 
+export type StoryPinAnchorPart = 'butt' | 'hips' | 'feet';
+
+export type StoryPinLocomotionStyle =
+  | 'natural'
+  | 'optimistic'
+  | 'happy'
+  | 'sad'
+  | 'babySteps'
+  | 'slow'
+  | 'strut'
+  | 'sneaky'
+  | 'crouchSneak'
+  | 'run'
+  | 'sprint';
+
+export type StoryPinEndAction = 'sit' | 'stand';
+
+export interface StoryPinPathPlan {
+  id: string;
+  charId: string;
+  enabled: boolean;
+  showInViewport: boolean;
+  anchorPart: StoryPinAnchorPart;
+  /** Local offset in character root space when standing (relative to hips/butt or root) */
+  greenLocalOffset: [number, number, number];
+  /** Green cross rotation offset relative to character local forward (+Z) */
+  greenYawOffsetDeg: number;
+  /** World-space target coordinate for the Red Cross Marker (e.g. top middle of fallen log) */
+  redTargetPos: [number, number, number];
+  /** World-space facing direction of Red Cross 'F' arm in degrees (0 = +Z, 90 = +X) */
+  redTargetYawDeg: number;
+  /** Optional scene object/prop ID under the Red Target Marker */
+  redTargetItemId?: string | null;
+  /** Surface normal at the Red Target Marker */
+  redSurfaceNormal?: [number, number, number];
+  locomotionStyle: StoryPinLocomotionStyle;
+  endAction: StoryPinEndAction;
+  /** Intermediate adjustable ground waypoints [x, z] along the walk path */
+  waypoints: [number, number][];
+  /** Normalized start time (0..0.9) on the scene timeline */
+  startTimeNorm: number;
+  /** Distance in front of the Red Marker's F direction where the character stops to turn & back onto the seat */
+  approachDistance: number;
+  /** Whether to walk to approach spot in front of target, pivot to match F, and back up as sitting */
+  backupBeforeSit: boolean;
+  /** Speed multiplier (0.4..2.0) */
+  speedMultiplier: number;
+  /** Fine vertical contact offset (meters) when seated/landed */
+  seatHeightFineTune: number;
+}
+
 export interface StorySceneState {
   cameras: StoryCameraItem[];
   lights: StoryLightItem[];
@@ -391,6 +442,7 @@ export interface StorySceneState {
   look: StoryLookSettings;
   visemeStrength?: number;
   customVisemeOverrides?: Record<string, Partial<MouthShape>>;
+  pinPathPlans?: Record<string, StoryPinPathPlan>;
 }
 
 export type StoryTimelineTrackCategory = 'camLook' | 'audio' | 'character' | 'prop';

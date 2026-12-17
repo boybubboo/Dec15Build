@@ -27,6 +27,7 @@ import {
   type StoryLightItem,
   type StoryLookSettings,
   type StoryMotionChainStep,
+  type StoryPinPathPlan,
   type StoryPuppetJointPose,
   type StoryPuppetPartId,
   type StorySavedSetPreset,
@@ -41,6 +42,11 @@ import { AudioEngine } from '../../utils/audio/audio';
 import { upgradeDefaultStorySceneWithCharacter } from '../../utils/storage/bundledDefaultCharacter';
 import { uid } from '../../utils/terrain';
 import { StoryLeftPanel } from '../story/StoryLeftPanel';
+import type { StoryAnimateSubTab } from '../story/leftPanel/StoryLeftAnimateTab';
+import {
+  createDefaultPinPathPlan,
+  synthesizePinPathAnimation,
+} from '../story/storyPinPathPlanner';
 import { StoryRightPanel } from '../story/StoryRightPanel';
 import {
   StoryTimeline,
@@ -113,6 +119,7 @@ function normalizeStorySceneState(
     cameraLookCues: raw.cameraLookCues ?? [],
     beats: raw.beats ?? base.beats ?? [],
     customVisemeOverrides: raw.customVisemeOverrides ?? {},
+    pinPathPlans: raw.pinPathPlans ?? {},
   };
   return bundledDefaultCharacter
     ? upgradeDefaultStorySceneWithCharacter(normalized, bundledDefaultCharacter)
@@ -162,6 +169,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   );
 
   const [leftTab, setLeftTab] = useState<StoryLeftTab>('scene');
+  const [animateSubTab, setAnimateSubTab] = useState<StoryAnimateSubTab>('mannequin');
+  const [pinClickMode, setPinClickMode] = useState<'none' | 'placeRed' | 'addWaypoint'>('none');
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
     const first = sceneState.items[0]?.id;
     return first ? [first] : [];
@@ -3127,6 +3136,404 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [sceneState.duration, updateStoryScene]
   );
 
+  // Contact Pinning & Path Blocking (Green Character Pin -> Red Target Pin)
+  useEffect(() => {
+    if (leftTab !== 'animate' || animateSubTab !== 'pinPath' || isPreviewMode) {
+      setPinClickMode('none');
+    }
+  }, [animateSubTab, isPreviewMode, leftTab]);
+
+  const buildInitialPinPlan = useCallback(
+    (prev: StorySceneState, charId: string, explicitPropId?: string | null): StoryPinPathPlan | null => {
+      const charItem = prev.items.find((i) => i.id === charId && i.kind === 'character');
+      if (!charItem) return null;
+
+      const seatProp =
+        (explicitPropId
+          ? prev.items.find((i) => i.id === explicitPropId && i.kind !== 'audio')
+          : null) ??
+        prev.items.find(
+          (i) =>
+            i.kind === 'object' &&
+            i.visible &&
+            /log|bench|chair|seat|stump|crate|sofa|couch/i.test(i.name)
+        ) ??
+        prev.items.find((i) => i.kind === 'object' && i.visible) ??
+        null;
+
+      let redTargetPos: [number, number, number] | undefined;
+      let redTargetItemId: string | null = seatProp?.id ?? null;
+      if (seatProp) {
+        const bounds = viewportActionsRef.current?.measureItemBounds(seatProp.id);
+        if (bounds) {
+          redTargetPos = [
+            Number(bounds.center[0].toFixed(3)),
+            Number(bounds.max[1].toFixed(3)),
+            Number(bounds.center[2].toFixed(3)),
+          ];
+        } else {
+          const propXform = evaluateLayeredItemTransform(
+            seatProp,
+            playheadRef.current,
+            prev.duration
+          );
+          redTargetPos = [
+            Number(propXform.position[0].toFixed(3)),
+            Number((propXform.position[1] + 0.45).toFixed(3)),
+            Number(propXform.position[2].toFixed(3)),
+          ];
+        }
+      }
+
+      const targetRef = redTargetPos ?? [
+        Number((charItem.position[0] + 1.8).toFixed(3)),
+        0.42,
+        Number((charItem.position[2] - 1.4).toFixed(3)),
+      ];
+      const camPose = viewportActionsRef.current?.getCameraPose();
+      const redTargetYawDeg = camPose
+        ? Number(
+            (
+              (Math.atan2(
+                camPose.position[0] - targetRef[0],
+                camPose.position[2] - targetRef[2]
+              ) *
+                180) /
+              Math.PI
+            ).toFixed(1)
+          )
+        : charItem.rotationDeg[1];
+
+      return createDefaultPinPathPlan({
+        charItem,
+        redTargetPos: targetRef,
+        redTargetYawDeg,
+        redTargetItemId,
+        startTimeNorm: clampNum(playheadRef.current, 0, 0.78),
+      });
+    },
+    []
+  );
+
+  const handleInitOrUpdatePinPlan = useCallback(
+    (charId: string, patch?: Partial<StoryPinPathPlan>) => {
+      updateStoryScene(
+        (prev) => {
+          const existing = prev.pinPathPlans?.[charId];
+          const basePlan = existing ?? buildInitialPinPlan(prev, charId);
+          if (!basePlan) return prev;
+          const nextPlan: StoryPinPathPlan = {
+            ...basePlan,
+            ...(patch ?? {}),
+            charId,
+            enabled: true,
+          };
+          return {
+            ...prev,
+            pinPathPlans: {
+              ...(prev.pinPathPlans ?? {}),
+              [charId]: nextPlan,
+            },
+          };
+        },
+        {
+          label: 'Adjust Contact Pin',
+          coalesceKey: `story:pin:${charId}`,
+          coalesceWindowMs: 450,
+        }
+      );
+    },
+    [buildInitialPinPlan, updateStoryScene]
+  );
+
+  const handleDeletePinPlan = useCallback(
+    (charId: string) => {
+      setPinClickMode('none');
+      updateStoryScene(
+        (prev) => {
+          const next = { ...(prev.pinPathPlans ?? {}) };
+          delete next[charId];
+          return { ...prev, pinPathPlans: next };
+        },
+        { label: 'Clear Contact Pin' }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleSnapRedToPropTop = useCallback(
+    (charId: string, propId: string) => {
+      const propItem = sceneState.items.find((i) => i.id === propId && i.kind !== 'audio');
+      if (!propItem) return;
+      const bounds = viewportActionsRef.current?.measureItemBounds(propId);
+      const propPos = evaluateLayeredItemTransform(
+        propItem,
+        playheadRef.current,
+        sceneState.duration
+      ).position;
+      const nextRedPos: [number, number, number] = bounds
+        ? [
+            Number(bounds.center[0].toFixed(3)),
+            Number(bounds.max[1].toFixed(3)),
+            Number(bounds.center[2].toFixed(3)),
+          ]
+        : [
+            Number(propPos[0].toFixed(3)),
+            Number((propPos[1] + 0.45).toFixed(3)),
+            Number(propPos[2].toFixed(3)),
+          ];
+      handleInitOrUpdatePinPlan(charId, {
+        redTargetPos: nextRedPos,
+        redTargetItemId: propId,
+        showInViewport: true,
+      });
+    },
+    [handleInitOrUpdatePinPlan, sceneState.duration, sceneState.items]
+  );
+
+  const handleMatchRedFrontToCamera = useCallback(
+    (charId: string) => {
+      const camPose = viewportActionsRef.current?.getCameraPose();
+      if (!camPose) return;
+      updateStoryScene(
+        (prev) => {
+          const plan = prev.pinPathPlans?.[charId] ?? buildInitialPinPlan(prev, charId);
+          if (!plan) return prev;
+          const yaw = Number(
+            (
+              (Math.atan2(
+                camPose.position[0] - plan.redTargetPos[0],
+                camPose.position[2] - plan.redTargetPos[2]
+              ) *
+                180) /
+              Math.PI
+            ).toFixed(1)
+          );
+          return {
+            ...prev,
+            pinPathPlans: {
+              ...(prev.pinPathPlans ?? {}),
+              [charId]: { ...plan, redTargetYawDeg: yaw },
+            },
+          };
+        },
+        { label: 'Face Red Marker to Camera' }
+      );
+    },
+    [buildInitialPinPlan, updateStoryScene]
+  );
+
+  const handleProcessPinPath = useCallback(
+    (charId: string, jumpToEnd = false) => {
+      const charItem = sceneState.items.find((i) => i.id === charId && i.kind === 'character');
+      if (!charItem) return;
+      const plan =
+        sceneState.pinPathPlans?.[charId] ?? buildInitialPinPlan(sceneState, charId);
+      if (!plan) return;
+
+      const startNorm = clampNum(plan.startTimeNorm, 0, 0.85);
+      const startTr = evaluateLayeredItemTransform(charItem, startNorm, sceneState.duration);
+      const metrics = viewportActionsRef.current?.measureCharacterPinMetrics(charId);
+      const targetBounds = plan.redTargetItemId
+        ? viewportActionsRef.current?.measureItemBounds(plan.redTargetItemId) ?? null
+        : null;
+
+      const baked = synthesizePinPathAnimation({
+        item: charItem,
+        plan,
+        startPos: startTr.position,
+        startYawDeg: startTr.rotationDeg[1],
+        sceneDurationSec: sceneState.duration,
+        metrics,
+        targetBounds,
+        sampleGroundY: viewportActionsRef.current
+          ? (x, z) => viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, charId) ?? 0
+          : undefined,
+      });
+
+      const oldDur = Math.max(0.5, sceneState.duration);
+      const newDur = Math.max(oldDur, baked.computed.recommendedSceneDurationSec);
+      const timeScale = oldDur / newDur;
+
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          duration: newDur,
+          beats:
+            timeScale < 0.999
+              ? (prev.beats ?? []).map((b) => ({
+                  ...b,
+                  time: clampNum(b.time * timeScale, 0, 1),
+                }))
+              : prev.beats,
+          cameraLookCues:
+            timeScale < 0.999
+              ? (prev.cameraLookCues ?? []).map((c) => ({
+                  ...c,
+                  time: clampNum(c.time * timeScale, 0, 1),
+                }))
+              : prev.cameraLookCues,
+          pinPathPlans: {
+            ...(prev.pinPathPlans ?? {}),
+            [charId]: { ...plan },
+          },
+          items: prev.items.map((it) => {
+            if (it.id === charId) {
+              const scaledUpperLayers = (it.animationLayers ?? [])
+                .filter((l) => !l.isBase && l.id !== BASE_LAYER_ID)
+                .map((l) => ({
+                  ...l,
+                  keyframes:
+                    timeScale < 0.999
+                      ? l.keyframes.map((k) => ({ ...k, time: clampNum(k.time * timeScale, 0, 1) }))
+                      : l.keyframes,
+                }));
+              const hasBase = (it.animationLayers ?? []).some(
+                (l) => l.isBase || l.id === BASE_LAYER_ID
+              );
+              const nextLayers = hasBase
+                ? (it.animationLayers ?? []).map((l) =>
+                    l.isBase || l.id === BASE_LAYER_ID
+                      ? { ...l, keyframes: baked.keyframes, puppetPose: undefined }
+                      : {
+                          ...l,
+                          keyframes:
+                            timeScale < 0.999
+                              ? l.keyframes.map((k) => ({
+                                  ...k,
+                                  time: clampNum(k.time * timeScale, 0, 1),
+                                }))
+                              : l.keyframes,
+                        }
+                  )
+                : scaledUpperLayers.length > 0
+                ? scaledUpperLayers
+                : it.animationLayers;
+
+              return {
+                ...it,
+                position: baked.position,
+                rotationDeg: baked.rotationDeg,
+                animSlot: baked.computed.slot,
+                keepFeetPlanted: baked.keepFeetPlanted,
+                puppetPose: undefined,
+                keyframes: baked.keyframes,
+                motionChain: baked.motionChain,
+                animationLayers: nextLayers,
+              };
+            }
+            if (timeScale >= 0.999) return it;
+            return {
+              ...it,
+              clipStart: clampNum(it.clipStart * timeScale, 0, 1),
+              clipDuration: clampNum(it.clipDuration * timeScale, 0.02, 1),
+              dialogueStartNorm:
+                typeof it.dialogueStartNorm === 'number'
+                  ? clampNum(it.dialogueStartNorm * timeScale, 0, 1)
+                  : it.dialogueStartNorm,
+              dialogueDurationNorm:
+                typeof it.dialogueDurationNorm === 'number'
+                  ? clampNum(it.dialogueDurationNorm * timeScale, 0.02, 1)
+                  : it.dialogueDurationNorm,
+              keyframes: (it.keyframes ?? []).map((k) => ({
+                ...k,
+                time: clampNum(k.time * timeScale, 0, 1),
+              })),
+              motionChain: (it.motionChain ?? []).map((st) => ({
+                ...st,
+                startTime:
+                  typeof st.startTime === 'number'
+                    ? clampNum(st.startTime * timeScale, 0, 1)
+                    : st.startTime,
+                durationNorm:
+                  typeof st.durationNorm === 'number'
+                    ? clampNum(st.durationNorm * timeScale, 0.02, 1)
+                    : st.durationNorm,
+              })),
+            };
+          }),
+        }),
+        { label: `Process Pinned Path (${charItem.name})` }
+      );
+
+      setPinClickMode('none');
+      setIsPlaying(false);
+      setPlayhead(jumpToEnd ? baked.computed.settleEndNorm : baked.computed.startTimeNorm);
+    },
+    [buildInitialPinPlan, sceneState, updateStoryScene]
+  );
+
+  const handlePreviewSeatContact = useCallback(
+    (charId: string) => {
+      handleProcessPinPath(charId, true);
+    },
+    [handleProcessPinPath]
+  );
+
+  const handleOpenPinPathPlanner = useCallback(
+    (charId: string, targetPropId?: string | null) => {
+      setLeftTab('animate');
+      setAnimateSubTab('pinPath');
+      setSelectedIds([charId]);
+      setModifyContext({ kind: 'sceneItem', itemId: charId });
+      updateStoryScene(
+        (prev) => {
+          const existing = prev.pinPathPlans?.[charId];
+          if (existing && !targetPropId) {
+            return {
+              ...prev,
+              pinPathPlans: {
+                ...(prev.pinPathPlans ?? {}),
+                [charId]: { ...existing, enabled: true, showInViewport: true },
+              },
+            };
+          }
+          const base = existing ?? buildInitialPinPlan(prev, charId, targetPropId);
+          if (!base) return prev;
+          if (targetPropId) {
+            const prop = prev.items.find((i) => i.id === targetPropId);
+            const bounds = viewportActionsRef.current?.measureItemBounds(targetPropId);
+            const nextPos: [number, number, number] = bounds
+              ? [
+                  Number(bounds.center[0].toFixed(3)),
+                  Number(bounds.max[1].toFixed(3)),
+                  Number(bounds.center[2].toFixed(3)),
+                ]
+              : prop
+              ? [
+                  Number(prop.position[0].toFixed(3)),
+                  Number((prop.position[1] + 0.45).toFixed(3)),
+                  Number(prop.position[2].toFixed(3)),
+                ]
+              : base.redTargetPos;
+            return {
+              ...prev,
+              pinPathPlans: {
+                ...(prev.pinPathPlans ?? {}),
+                [charId]: {
+                  ...base,
+                  enabled: true,
+                  showInViewport: true,
+                  redTargetItemId: targetPropId,
+                  redTargetPos: nextPos,
+                },
+              },
+            };
+          }
+          return {
+            ...prev,
+            pinPathPlans: {
+              ...(prev.pinPathPlans ?? {}),
+              [charId]: base,
+            },
+          };
+        },
+        { label: 'Open Contact Pin & Path' }
+      );
+    },
+    [buildInitialPinPlan, updateStoryScene]
+  );
+
   // Saved Recurring Sets & Cast Library + New Episode Reset
   const handleSaveStorySet = useCallback(
     (name: string) => {
@@ -3547,6 +3954,31 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onLoadStorySet={handleLoadStorySet}
               onDeleteStorySet={handleDeleteStorySet}
               onResetAnimationKeepSet={handleResetAnimationKeepSet}
+              animateSubTab={animateSubTab}
+              onChangeAnimateSubTab={setAnimateSubTab}
+              pinClickMode={pinClickMode}
+              onInitOrUpdatePinPlan={handleInitOrUpdatePinPlan}
+              onDeletePinPlan={handleDeletePinPlan}
+              onSetPinClickMode={setPinClickMode}
+              onSnapRedToPropTop={handleSnapRedToPropTop}
+              onMatchRedFrontToCamera={handleMatchRedFrontToCamera}
+              onProcessPinPath={(charId) => handleProcessPinPath(charId, false)}
+              onPreviewSeatContact={handlePreviewSeatContact}
+              measureCharacterPinMetrics={(charId) =>
+                viewportActionsRef.current?.measureCharacterPinMetrics(charId) ?? {
+                  standingHipsY: 0.84,
+                  standingButtLocal: [0, 0.77, -0.09],
+                  sittingButtLocal: [0, 0.115, -0.025],
+                  legLengthMeters: 0.78,
+                  scaleY: 1,
+                }
+              }
+              measureItemBounds={(itemId) =>
+                viewportActionsRef.current?.measureItemBounds(itemId) ?? null
+              }
+              getSurfaceHeightBelow={(x, z, startY, excludeId) =>
+                viewportActionsRef.current?.getSurfaceHeightBelow(x, z, startY, excludeId) ?? 0
+              }
             />
           )}
 
@@ -3580,6 +4012,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onBatchUpdatePuppetJoints={handleBatchUpdatePuppetJoints}
             onDropAssetAt={(asset, pos) => handleAddAssetToScene(asset, pos)}
             onCollisionTriggered={handleCollisionTriggered}
+            activePinCharId={activeCharacter?.id ?? null}
+            pinClickMode={pinClickMode}
+            onUpdatePinPathPlan={handleInitOrUpdatePinPlan}
+            onFinishPinClickMode={() => setPinClickMode('none')}
           />
 
           {!isPreviewMode && (
@@ -3663,6 +4099,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onQuickWalkToTarget={handleQuickWalkToTarget}
               onQuickSitOnProp={handleQuickSitOnProp}
               onQuickConverseOverlay={handleQuickConverseOverlay}
+              onOpenPinPathPlanner={handleOpenPinPathPlanner}
             />
           )}
         </div>

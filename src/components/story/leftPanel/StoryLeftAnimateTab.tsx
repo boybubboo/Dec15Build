@@ -8,6 +8,7 @@ import {
   Mic,
   Play,
   RotateCcw,
+  Route,
   Scale,
   Square,
   Trash2,
@@ -18,11 +19,15 @@ import type {
   AudioClipMeta,
   StoryAnimationLayer,
   StoryMotionChainStep,
+  StoryPinPathPlan,
   StoryPuppetJointPose,
   StoryPuppetPartId,
   StorySceneItem,
+  StorySceneState,
 } from '../../../types/maker';
 import { StoryMannequinPoser } from '../StoryMannequinPoser';
+import type { CharacterPinMetrics, TargetPropBounds } from '../storyPinPathPlanner';
+import { StoryLeftPinPathTab } from './StoryLeftPinPathTab';
 import { getActiveTargetLayer } from '../storyLayerCurveHelpers';
 import {
   EMBOSSED_TAB_BASE,
@@ -42,10 +47,15 @@ import { PlantedFeetIcon, VisemeMouthGlyph } from './StoryLeftShared';
 
 type MotionCategoryFilter = 'All' | 'Idles' | 'Walks' | 'Runs' | 'Reactions' | 'Gestures';
 
+export type StoryAnimateSubTab = 'mannequin' | 'motion' | 'pinPath' | 'face';
+
 export interface StoryLeftAnimateTabProps {
+  sceneState?: StorySceneState;
   activeCharacter: StorySceneItem | null;
   modifyContext: StoryModifyContext;
   audioClips: AudioClipMeta[];
+  animateSubTab?: StoryAnimateSubTab;
+  onChangeAnimateSubTab?: (sub: StoryAnimateSubTab) => void;
   onImportFiles: (files: FileList | null, tieToSpeech?: boolean) => Promise<void>;
   onSelectMotionPreset: (preset: StoryMotionPresetDef) => void;
   onReorderMotionChain: (fromIdx: number, toIdx: number) => void;
@@ -72,12 +82,26 @@ export interface StoryLeftAnimateTabProps {
     mirrorOpposite?: boolean
   ) => void;
   onResetPuppetJoint?: (charId: string, partId: StoryPuppetPartId) => void;
+  pinClickMode?: 'none' | 'placeRed' | 'addWaypoint';
+  onInitOrUpdatePinPlan?: (charId: string, patch?: Partial<StoryPinPathPlan>) => void;
+  onDeletePinPlan?: (charId: string) => void;
+  onSetPinClickMode?: (mode: 'none' | 'placeRed' | 'addWaypoint') => void;
+  onSnapRedToPropTop?: (charId: string, propId: string) => void;
+  onMatchRedFrontToCamera?: (charId: string) => void;
+  onProcessPinPath?: (charId: string) => void;
+  onPreviewSeatContact?: (charId: string) => void;
+  measureCharacterPinMetrics?: (charId: string) => CharacterPinMetrics;
+  measureItemBounds?: (itemId: string) => TargetPropBounds | null;
+  getSurfaceHeightBelow?: (x: number, z: number, startY?: number, excludeId?: string) => number;
 }
 
 export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
+  sceneState,
   activeCharacter,
   modifyContext,
   audioClips,
+  animateSubTab: controlledSubTab,
+  onChangeAnimateSubTab,
   onImportFiles,
   onSelectMotionPreset,
   onReorderMotionChain,
@@ -99,8 +123,24 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
   onResetPuppetPose,
   onUpdatePuppetJoint,
   onResetPuppetJoint,
+  pinClickMode = 'none',
+  onInitOrUpdatePinPlan,
+  onDeletePinPlan,
+  onSetPinClickMode,
+  onSnapRedToPropTop,
+  onMatchRedFrontToCamera,
+  onProcessPinPath,
+  onPreviewSeatContact,
+  measureCharacterPinMetrics,
+  measureItemBounds,
+  getSurfaceHeightBelow,
 }) => {
-  const [animateSubTab, setAnimateSubTab] = useState<'mannequin' | 'motion' | 'face'>('mannequin');
+  const [localSubTab, setLocalSubTab] = useState<StoryAnimateSubTab>('mannequin');
+  const animateSubTab = controlledSubTab ?? localSubTab;
+  const setAnimateSubTab = (sub: StoryAnimateSubTab) => {
+    setLocalSubTab(sub);
+    onChangeAnimateSubTab?.(sub);
+  };
   const [motionCat, setMotionCat] = useState<MotionCategoryFilter>('All');
   const [dragChainIdx, setDragChainIdx] = useState<number | null>(null);
   const speechAudioInputRef = useRef<HTMLInputElement | null>(null);
@@ -142,12 +182,13 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* 3 Sub-Tabs at Top of ANIMATE: Mannequin (default), Motion, Facial */}
-      <div className="grid grid-cols-3 gap-1 p-1 bg-[#D3E3D0] dark:bg-[#0F1C14] rounded-xl border border-[#365B43]">
+      {/* 4 Sub-Tabs at Top of ANIMATE: Mannequin, Motion, Pin & Path, Facial */}
+      <div className="grid grid-cols-4 gap-1 p-1 bg-[#D3E3D0] dark:bg-[#0F1C14] rounded-xl border border-[#365B43]">
         {(
           [
-            { id: 'mannequin', label: 'Mannequin', icon: User },
+            { id: 'mannequin', label: 'Pose', icon: User },
             { id: 'motion', label: 'Motion', icon: Play },
+            { id: 'pinPath', label: 'Pin&Path', icon: Route },
             { id: 'face', label: 'Facial', icon: Mic },
           ] as const
         ).map((sub) => {
@@ -158,11 +199,11 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
               key={sub.id}
               type="button"
               onClick={() => setAnimateSubTab(sub.id)}
-              className={`py-1.5 px-1 rounded-lg text-[10px] sm:text-[11px] font-black uppercase inline-flex items-center justify-center gap-1 transition-colors ${EMBOSSED_TAB_BASE} ${
+              className={`py-1.5 px-1 rounded-lg text-[9.5px] sm:text-[10px] font-black uppercase inline-flex items-center justify-center gap-0.5 transition-colors ${EMBOSSED_TAB_BASE} ${
                 active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
               }`}
             >
-              <Icon size={12} />
+              <Icon size={11} />
               <span className="truncate">{sub.label}</span>
             </button>
           );
@@ -452,7 +493,27 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
         </div>
       )}
 
-      {/* Sub-Tab 3: Facial */}
+      {/* Sub-Tab 3: Contact Pinning & Path Blocking */}
+      {animateSubTab === 'pinPath' && sceneState && onInitOrUpdatePinPlan && onDeletePinPlan && onSetPinClickMode && onSnapRedToPropTop && onMatchRedFrontToCamera && onProcessPinPath && onPreviewSeatContact && (
+        <StoryLeftPinPathTab
+          sceneState={sceneState}
+          activeCharacter={activeCharacter}
+          pinPlan={activeCharacter ? sceneState.pinPathPlans?.[activeCharacter.id] ?? null : null}
+          pinClickMode={pinClickMode}
+          onInitOrUpdatePlan={onInitOrUpdatePinPlan}
+          onDeletePlan={onDeletePinPlan}
+          onSetPinClickMode={onSetPinClickMode}
+          onSnapRedToPropTop={onSnapRedToPropTop}
+          onMatchRedFrontToCamera={onMatchRedFrontToCamera}
+          onProcessPinPath={onProcessPinPath}
+          onPreviewSeatContact={onPreviewSeatContact}
+          measureCharacterPinMetrics={measureCharacterPinMetrics}
+          measureItemBounds={measureItemBounds}
+          getSurfaceHeightBelow={getSurfaceHeightBelow}
+        />
+      )}
+
+      {/* Sub-Tab 4: Facial */}
       {animateSubTab === 'face' && (
         <div className="p-2.5 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
           {/* Expression Presets */}

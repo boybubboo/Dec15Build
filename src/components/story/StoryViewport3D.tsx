@@ -53,6 +53,7 @@ import {
   type StoryCameraItem,
   type StoryLightItem,
   type StoryMaterialFinish,
+  type StoryPinPathPlan,
   type StoryPuppetJointPose,
   type StoryPuppetPartId,
   type StoryRenderStyle,
@@ -84,6 +85,13 @@ import {
   getActiveTargetLayer,
 } from './storyLayerCurveHelpers';
 import { computeAutoTravelOffsetAtTime } from './storyWalkGait';
+import {
+  computePinPathPlanPreview,
+  DEFAULT_CHARACTER_PIN_METRICS,
+  resolvePinAnchorLocals,
+  type CharacterPinMetrics,
+  type TargetPropBounds,
+} from './storyPinPathPlanner';
 
 export interface StoryViewportActions {
   snapViewAngle: (angle: StoryViewAngle) => void;
@@ -109,6 +117,7 @@ export interface StoryViewportActions {
     startY?: number,
     excludeItemId?: string
   ) => number;
+  measureCharacterPinMetrics: (charId: string) => CharacterPinMetrics;
   captureThumbnail: () => string | null;
 }
 
@@ -157,6 +166,10 @@ interface StoryViewport3DProps {
   ) => void;
   onDropAssetAt: (asset: StoryAssetPreviewTarget, position: [number, number, number]) => void;
   onCollisionTriggered?: (sourceItemId: string, ruleId: string) => void;
+  activePinCharId?: string | null;
+  pinClickMode?: 'none' | 'placeRed' | 'addWaypoint';
+  onUpdatePinPathPlan?: (charId: string, patch: Partial<StoryPinPathPlan>) => void;
+  onFinishPinClickMode?: () => void;
 }
 
 const _raycaster = new THREE.Raycaster();
@@ -742,6 +755,258 @@ function resolvePuppetPartBoneNode(
   return null;
 }
 
+function makePinLabelSprite(letter: string, bgColor: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 64, 64);
+    ctx.beginPath();
+    ctx.arc(32, 32, 26, 0, Math.PI * 2);
+    ctx.fillStyle = bgColor;
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(letter, 32, 34);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.14, 0.14, 0.14);
+  sprite.renderOrder = 998;
+  return sprite;
+}
+
+function createPinCrossMarkerGroup(variant: 'green' | 'red'): THREE.Group {
+  const colorHex = variant === 'green' ? '#22FF66' : '#FF3B4E';
+  const badgeBg = variant === 'green' ? '#129A45' : '#C92032';
+  const group = new THREE.Group();
+  group.name = variant === 'green' ? 'StoryContactPinGreen' : 'StoryContactPinRed';
+
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const armMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.85,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  // Glowing center sphere / target puck
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.055, 16, 16), coreMat);
+  core.renderOrder = 997;
+  if (variant === 'red') core.userData.isRedPinHandle = true;
+  group.add(core);
+
+  // Outer flat orientation halo ring
+  const ringGeo = new THREE.RingGeometry(0.13, 0.165, 28);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ring = new THREE.Mesh(
+    ringGeo,
+    new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    })
+  );
+  ring.renderOrder = 996;
+  if (variant === 'red') ring.userData.isRedPinHandle = true;
+  group.add(ring);
+
+  // 4-arm directional cross: +Z = F (Front), -Z = B (Back), +X = L (Left), -X = R (Right)
+  const fwdArm = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.014, 0.24), armMat);
+  fwdArm.position.set(0, 0, 0.14);
+  fwdArm.renderOrder = 996;
+  group.add(fwdArm);
+
+  const fwdTip = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.1, 10), coreMat);
+  fwdTip.rotation.x = Math.PI / 2;
+  fwdTip.position.set(0, 0, 0.28);
+  fwdTip.renderOrder = 997;
+  group.add(fwdTip);
+
+  const backArm = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.014, 0.18), armMat);
+  backArm.position.set(0, 0, -0.11);
+  backArm.renderOrder = 996;
+  group.add(backArm);
+
+  const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.014, 0.022), armMat);
+  leftArm.position.set(0.11, 0, 0);
+  leftArm.renderOrder = 996;
+  group.add(leftArm);
+
+  const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.014, 0.022), armMat);
+  rightArm.position.set(-0.11, 0, 0);
+  rightArm.renderOrder = 996;
+  group.add(rightArm);
+
+  const lblF = makePinLabelSprite('F', badgeBg);
+  lblF.position.set(0, 0.06, 0.36);
+  const lblB = makePinLabelSprite('B', badgeBg);
+  lblB.position.set(0, 0.06, -0.25);
+  const lblL = makePinLabelSprite('L', badgeBg);
+  lblL.position.set(0.25, 0.06, 0);
+  const lblR = makePinLabelSprite('R', badgeBg);
+  lblR.position.set(-0.25, 0.06, 0);
+  group.add(lblF, lblB, lblL, lblR);
+
+  return group;
+}
+
+function buildRibbonMeshGeometry(
+  pts: [number, number, number][],
+  halfWidth = 0.055,
+  yOffset = 0.032
+): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  if (pts.length < 2) {
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+    return geo;
+  }
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i < pts.length; i++) {
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(pts.length - 1, i + 1)];
+    let dx = next[0] - prev[0];
+    let dz = next[2] - prev[2];
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-5) {
+      dx = 0;
+      dz = 1;
+    } else {
+      dx /= len;
+      dz /= len;
+    }
+    const nx = -dz * halfWidth;
+    const nz = dx * halfWidth;
+    const py = pts[i][1] + yOffset;
+    positions.push(pts[i][0] + nx, py, pts[i][2] + nz);
+    positions.push(pts[i][0] - nx, py, pts[i][2] - nz);
+
+    if (i > 0) {
+      const base = (i - 1) * 2;
+      indices.push(base, base + 2, base + 1);
+      indices.push(base + 1, base + 2, base + 3);
+    }
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+interface PinPathVisualRig {
+  root: THREE.Group;
+  greenCross: THREE.Group;
+  redCross: THREE.Group;
+  approachRing: THREE.Mesh;
+  walkRibbon: THREE.Mesh;
+  backupRibbon: THREE.Mesh;
+  chevronsGroup: THREE.Group;
+  waypointsGroup: THREE.Group;
+  waypointMeshes: THREE.Mesh[];
+  lastPathSig: string;
+}
+
+function createPinPathVisualRig(): PinPathVisualRig {
+  const root = new THREE.Group();
+  root.name = 'StoryPinPathVisualRig';
+  root.visible = false;
+
+  const greenCross = createPinCrossMarkerGroup('green');
+  const redCross = createPinCrossMarkerGroup('red');
+
+  const approachGeo = new THREE.RingGeometry(0.18, 0.24, 28);
+  approachGeo.rotateX(-Math.PI / 2);
+  const approachRing = new THREE.Mesh(
+    approachGeo,
+    new THREE.MeshBasicMaterial({
+      color: '#F59E0B',
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    })
+  );
+  approachRing.renderOrder = 994;
+
+  const walkRibbon = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({
+      color: '#22D3EE',
+      transparent: true,
+      opacity: 0.68,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    })
+  );
+  walkRibbon.renderOrder = 992;
+
+  const backupRibbon = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({
+      color: '#F59E0B',
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    })
+  );
+  backupRibbon.renderOrder = 993;
+
+  const chevronsGroup = new THREE.Group();
+  const waypointsGroup = new THREE.Group();
+
+  root.add(
+    walkRibbon,
+    backupRibbon,
+    chevronsGroup,
+    approachRing,
+    waypointsGroup,
+    greenCross,
+    redCross
+  );
+
+  return {
+    root,
+    greenCross,
+    redCross,
+    approachRing,
+    walkRibbon,
+    backupRibbon,
+    chevronsGroup,
+    waypointsGroup,
+    waypointMeshes: [],
+    lastPathSig: '',
+  };
+}
+
 export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   project,
   currentLevel,
@@ -772,6 +1037,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onBatchUpdatePuppetJoints,
   onDropAssetAt,
   onCollisionTriggered,
+  activePinCharId = null,
+  pinClickMode = 'none',
+  onUpdatePinPathPlan,
+  onFinishPinClickMode,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
 
@@ -802,6 +1071,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onUserOrbitStart,
     onStatsChange,
     onCollisionTriggered,
+    activePinCharId,
+    pinClickMode,
+    onUpdatePinPathPlan,
+    onFinishPinClickMode,
   });
 
   stateRef.current = {
@@ -831,6 +1104,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onUserOrbitStart,
     onStatsChange,
     onCollisionTriggered,
+    activePinCharId,
+    pinClickMode,
+    onUpdatePinPathPlan,
+    onFinishPinClickMode,
   };
 
   const stageRef = useRef<{
@@ -862,6 +1139,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         sig: string;
         rigSig?: string;
         restBonePositions: Map<string, THREE.Vector3>;
+        standingHipsLocalY?: number;
         lastMatSig: string;
       }
     >;
@@ -890,6 +1168,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     selectionBox: THREE.BoxHelper;
     jointIndicator: THREE.Group;
     boneProxy: THREE.Object3D;
+    pinRig: PinPathVisualRig;
     camGoalPos: THREE.Vector3 | null;
     camGoalTarget: THREE.Vector3 | null;
     camGoalDist: number | null;
@@ -1103,6 +1382,35 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         _downRayTargets.length = 0;
         return Math.round(Math.max(0, bestY) * 100) / 100;
       },
+      measureCharacterPinMetrics: (charId: string): CharacterPinMetrics => {
+        const refs = stageRef.current;
+        if (!refs) return { ...DEFAULT_CHARACTER_PIN_METRICS };
+        const entry = refs.itemGroups.get(charId);
+        if (!entry || entry.kind !== 'character') return { ...DEFAULT_CHARACTER_PIN_METRICS };
+        const scaleY = Math.max(0.2, Math.abs(entry.group.scale.y || 1));
+        const scaleZ = Math.max(0.2, Math.abs(entry.group.scale.z || 1));
+        const baseHipsY =
+          typeof entry.standingHipsLocalY === 'number' && entry.standingHipsLocalY > 0.15
+            ? entry.standingHipsLocalY
+            : (entry.runtime?.boundsSize.y ?? 1.72) * 0.48;
+        const standingHipsY = Number((baseHipsY * scaleY).toFixed(3));
+        const legLen = entry.runtime?.instance.getMeasuredLegLengthMeters?.() ?? 0.78;
+        return {
+          standingHipsY,
+          standingButtLocal: [
+            0,
+            Number((standingHipsY * 0.91).toFixed(3)),
+            Number((-0.09 * scaleZ).toFixed(3)),
+          ],
+          sittingButtLocal: [
+            0,
+            Number(Math.max(0.035, standingHipsY * 0.145).toFixed(3)),
+            Number((-0.025 * scaleZ).toFixed(3)),
+          ],
+          legLengthMeters: Number(legLen.toFixed(3)),
+          scaleY,
+        };
+      },
       captureThumbnail: () => {
         const refs = stageRef.current;
         if (!refs) return null;
@@ -1234,6 +1542,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     boneProxy.userData.isBoneProxy = true;
     scene.add(boneProxy);
 
+    const pinRig = createPinPathVisualRig();
+    scene.add(pinRig.root);
+
     let transformControls!: TransformControls;
     let controls!: OrbitControls;
 
@@ -1249,6 +1560,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       transformControls,
       jointIndicator,
       boneProxy,
+      pinRig,
       gizmoDragging: false,
       lastGizmoDragEndMs: 0,
       hemiLight,
@@ -1270,7 +1582,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           kind: 'character' | 'object' | 'audio';
           runtime?: StudioActorRuntime;
           sig: string;
+          rigSig?: string;
           restBonePositions: Map<string, THREE.Vector3>;
+          standingHipsLocalY?: number;
           lastMatSig: string;
         }
       >(),
@@ -1328,6 +1642,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     const syncCursor = (dragging = false) => {
       const domEl = refs.renderer?.domElement;
       if (!domEl) return;
+      if (stateRef.current.pinClickMode && stateRef.current.pinClickMode !== 'none') {
+        domEl.style.cursor = 'crosshair';
+        return;
+      }
       if (stateRef.current.viewLocked) {
         domEl.style.cursor = 'default';
         return;
@@ -1829,6 +2147,73 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       }
     };
 
+    let pinDragState:
+      | {
+          kind: 'waypoint';
+          charId: string;
+          waypointIdx: number;
+          isAutoPromote: boolean;
+        }
+      | {
+          kind: 'redPin';
+          charId: string;
+        }
+      | null = null;
+
+    const raycastPinSurface = (
+      clientX: number,
+      clientY: number
+    ): { point: [number, number, number]; targetItemId: string | null } | null => {
+      const rect = refs.renderer.domElement.getBoundingClientRect();
+      _ndc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      _ndc.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+      _raycaster.setFromCamera(_ndc, camera);
+
+      const surfaceTargets: THREE.Object3D[] = [];
+      refs.itemGroups.forEach((entry) => {
+        if (entry.group.visible && entry.kind === 'object') {
+          surfaceTargets.push(entry.group);
+        }
+      });
+      if (stateRef.current.sceneState.worldImported && refs.worldHandles?.group) {
+        surfaceTargets.push(refs.worldHandles.group);
+      }
+
+      if (surfaceTargets.length > 0) {
+        const surfHits = _raycaster.intersectObjects(surfaceTargets, true);
+        if (surfHits.length > 0) {
+          const hit = surfHits[0];
+          let hitItemId: string | null = null;
+          let obj: THREE.Object3D | null = hit.object;
+          while (obj) {
+            if (typeof obj.userData.storyItemId === 'string') {
+              hitItemId = obj.userData.storyItemId;
+              break;
+            }
+            obj = obj.parent;
+          }
+          const r3 = (n: number) => Math.round(n * 1000) / 1000;
+          return {
+            point: [r3(hit.point.x), r3(Math.max(0, hit.point.y)), r3(hit.point.z)],
+            targetItemId: hitItemId,
+          };
+        }
+      }
+
+      if (_raycaster.ray.intersectPlane(_groundPlane, _groundHit)) {
+        const r3 = (n: number) => Math.round(n * 1000) / 1000;
+        return {
+          point: [
+            r3(THREE.MathUtils.clamp(_groundHit.x, -30, 30)),
+            0,
+            r3(THREE.MathUtils.clamp(_groundHit.z, -30, 30)),
+          ],
+          targetItemId: null,
+        };
+      }
+      return null;
+    };
+
     const onPointerDown = (ev: PointerEvent) => {
       downX = ev.clientX;
       downY = ev.clientY;
@@ -1836,10 +2221,69 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       ctrlHeld = ev.ctrlKey;
       const hasOrbitMod = ev.ctrlKey || ev.metaKey || ev.shiftKey;
       const wantsPan = stateRef.current.panMode || ev.ctrlKey;
-
-      // Direct drag on the glowing selected joint dot when not clicking a gizmo handle
       const cur = stateRef.current;
       const gizmoAxis = (refs.transformControls as unknown as { axis?: string | null })?.axis;
+
+      // Dragging Red Target Pin or Waypoint Handle in 3D Viewport
+      if (
+        ev.button === 0 &&
+        !hasOrbitMod &&
+        !wantsPan &&
+        !cur.isPreviewMode &&
+        cur.pinClickMode === 'none' &&
+        refs.pinRig.root.visible &&
+        !refs.gizmoDragging &&
+        !gizmoAxis &&
+        cur.onUpdatePinPathPlan
+      ) {
+        const pinCharId =
+          cur.activePinCharId ??
+          cur.selectedIds.find((id) => Boolean(cur.sceneState.pinPathPlans?.[id])) ??
+          null;
+        const plan = pinCharId ? cur.sceneState.pinPathPlans?.[pinCharId] : undefined;
+        if (pinCharId && plan && plan.enabled && plan.showInViewport) {
+          const rect = refs.renderer.domElement.getBoundingClientRect();
+          _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+          _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+          _raycaster.setFromCamera(_ndc, camera);
+
+          if (refs.pinRig.waypointMeshes.length > 0) {
+            const wpHits = _raycaster.intersectObjects(refs.pinRig.waypointMeshes, false);
+            if (wpHits.length > 0) {
+              const hitMesh = wpHits[0].object;
+              const wpIdx = typeof hitMesh.userData.pinWaypointIdx === 'number'
+                ? hitMesh.userData.pinWaypointIdx
+                : -1;
+              if (wpIdx >= 0) {
+                pinDragState = {
+                  kind: 'waypoint',
+                  charId: pinCharId,
+                  waypointIdx: wpIdx,
+                  isAutoPromote: Boolean(hitMesh.userData.isAutoDetour),
+                };
+                refs.gizmoDragging = true;
+                if (refs.controls) refs.controls.enabled = false;
+                ev.stopPropagation();
+                return;
+              }
+            }
+          }
+
+          const redHits = _raycaster.intersectObject(refs.pinRig.redCross, true);
+          if (redHits.length > 0) {
+            pinDragState = {
+              kind: 'redPin',
+              charId: pinCharId,
+            };
+            refs.gizmoDragging = true;
+            if (refs.controls) refs.controls.enabled = false;
+            ev.stopPropagation();
+            return;
+          }
+        }
+      }
+
+      // Direct drag on the glowing selected joint dot when not clicking a gizmo handle
       if (
         ev.button === 0 &&
         !hasOrbitMod &&
@@ -1905,6 +2349,40 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     };
 
     const onWindowPointerMove = (ev: PointerEvent) => {
+      if (pinDragState) {
+        const cur = stateRef.current;
+        const plan = cur.sceneState.pinPathPlans?.[pinDragState.charId];
+        if (!plan || !cur.onUpdatePinPathPlan) return;
+        if (pinDragState.kind === 'waypoint') {
+          const rect = refs.renderer.domElement.getBoundingClientRect();
+          _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+          _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+          _raycaster.setFromCamera(_ndc, camera);
+          if (_raycaster.ray.intersectPlane(_groundPlane, _groundHit)) {
+            const wx = Number(THREE.MathUtils.clamp(_groundHit.x, -30, 30).toFixed(2));
+            const wz = Number(THREE.MathUtils.clamp(_groundHit.z, -30, 30).toFixed(2));
+            const nextWaypoints = [...plan.waypoints];
+            if (pinDragState.isAutoPromote && nextWaypoints.length === 0) {
+              nextWaypoints.push([wx, wz]);
+              pinDragState.waypointIdx = 0;
+              pinDragState.isAutoPromote = false;
+            } else if (pinDragState.waypointIdx >= 0 && pinDragState.waypointIdx < nextWaypoints.length) {
+              nextWaypoints[pinDragState.waypointIdx] = [wx, wz];
+            }
+            cur.onUpdatePinPathPlan(pinDragState.charId, { waypoints: nextWaypoints });
+          }
+        } else if (pinDragState.kind === 'redPin') {
+          const hitSurf = raycastPinSurface(ev.clientX, ev.clientY);
+          if (hitSurf) {
+            cur.onUpdatePinPathPlan(pinDragState.charId, {
+              redTargetPos: hitSurf.point,
+              redTargetItemId: hitSurf.targetItemId,
+            });
+          }
+        }
+        return;
+      }
+
       if (!dotDragState) return;
       const dx = ev.clientX - dotDragState.startClientX;
       const dy = ev.clientY - dotDragState.startClientY;
@@ -1942,6 +2420,13 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     };
 
     const finishDotDrag = () => {
+      if (pinDragState) {
+        pinDragState = null;
+        refs.gizmoDragging = false;
+        refs.lastGizmoDragEndMs = performance.now();
+        if (refs.controls) refs.controls.enabled = true;
+        return true;
+      }
       if (!dotDragState) return false;
       const hadMoved = dotDragState.moved;
       dotDragState = null;
@@ -1960,6 +2445,48 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       if (wasGizmoDown || performance.now() - refs.lastGizmoDragEndMs < 120) return;
       if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 6) return;
       if (ev.button !== 0) return;
+
+      const cur = stateRef.current;
+      // Armed 3D Click-to-Place Red Marker or Ground Waypoint
+      if (!cur.isPreviewMode && cur.pinClickMode && cur.pinClickMode !== 'none' && cur.onUpdatePinPathPlan) {
+        const pinCharId =
+          cur.activePinCharId ??
+          cur.selectedIds.find((id) => cur.sceneState.items.some((i) => i.id === id && i.kind === 'character')) ??
+          cur.sceneState.items.find((i) => i.kind === 'character')?.id ??
+          null;
+        if (pinCharId) {
+          if (cur.pinClickMode === 'placeRed') {
+            const hitSurf = raycastPinSurface(ev.clientX, ev.clientY);
+            if (hitSurf) {
+              cur.onUpdatePinPathPlan(pinCharId, {
+                enabled: true,
+                showInViewport: true,
+                redTargetPos: hitSurf.point,
+                redTargetItemId: hitSurf.targetItemId,
+              });
+              cur.onFinishPinClickMode?.();
+              return;
+            }
+          } else if (cur.pinClickMode === 'addWaypoint') {
+            const rect = refs.renderer.domElement.getBoundingClientRect();
+            _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+            _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+            _raycaster.setFromCamera(_ndc, camera);
+            if (_raycaster.ray.intersectPlane(_groundPlane, _groundHit)) {
+              const plan = cur.sceneState.pinPathPlans?.[pinCharId];
+              const wx = Number(THREE.MathUtils.clamp(_groundHit.x, -30, 30).toFixed(2));
+              const wz = Number(THREE.MathUtils.clamp(_groundHit.z, -30, 30).toFixed(2));
+              cur.onUpdatePinPathPlan(pinCharId, {
+                enabled: true,
+                showInViewport: true,
+                waypoints: [...(plan?.waypoints ?? []), [wx, wz]],
+              });
+              cur.onFinishPinClickMode?.();
+              return;
+            }
+          }
+        }
+      }
 
       const rect = refs.renderer.domElement.getBoundingClientRect();
       _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
@@ -1998,7 +2525,6 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
       }
 
-      const cur = stateRef.current;
       if (!pickedId) {
         if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
           cur.onSelectIds([]);
@@ -2231,7 +2757,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           obj === refs.gridHelper ||
           obj === refs.originMarker ||
           obj === refs.jointIndicator ||
-          obj === refs.boneProxy
+          obj === refs.boneProxy ||
+          obj === refs.pinRig.root
         ) {
           continue;
         }
@@ -2270,7 +2797,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           obj === refs.gridHelper ||
           obj === refs.originMarker ||
           obj === refs.jointIndicator ||
-          obj === refs.boneProxy
+          obj === refs.boneProxy ||
+          obj === refs.pinRig.root
         ) {
           continue;
         }
@@ -3269,6 +3797,250 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           }
         }
 
+        // Contact-Pin & Ground Walk Path Viewport Rig (strictly hidden in Play Show / Preview Mode!)
+        const activePinCharId =
+          cur.activePinCharId ??
+          cur.selectedIds.find((id) => Boolean(cur.sceneState.pinPathPlans?.[id])) ??
+          null;
+        const activePlan = activePinCharId ? cur.sceneState.pinPathPlans?.[activePinCharId] : undefined;
+        const pinCharEntry = activePinCharId ? refs.itemGroups.get(activePinCharId) : undefined;
+        const pinCharItem = activePinCharId
+          ? cur.sceneState.items.find((i) => i.id === activePinCharId && i.kind === 'character')
+          : undefined;
+
+        if (
+          !cur.isPreviewMode &&
+          activePlan &&
+          activePlan.enabled &&
+          activePlan.showInViewport &&
+          pinCharEntry &&
+          pinCharItem &&
+          pinCharEntry.group.visible
+        ) {
+          refs.pinRig.root.visible = true;
+          pinCharEntry.group.updateMatrixWorld(true);
+
+          const scaleY = Math.max(0.2, Math.abs(pinCharEntry.group.scale.y || 1));
+          const scaleZ = Math.max(0.2, Math.abs(pinCharEntry.group.scale.z || 1));
+          const baseHipsY =
+            typeof pinCharEntry.standingHipsLocalY === 'number' && pinCharEntry.standingHipsLocalY > 0.15
+              ? pinCharEntry.standingHipsLocalY
+              : (pinCharEntry.runtime?.boundsSize.y ?? 1.72) * 0.48;
+          const pinMetrics: CharacterPinMetrics = {
+            standingHipsY: baseHipsY * scaleY,
+            standingButtLocal: [0, baseHipsY * scaleY * 0.91, -0.09 * scaleZ],
+            sittingButtLocal: [0, Math.max(0.035, baseHipsY * scaleY * 0.145), -0.025 * scaleZ],
+            legLengthMeters: pinCharEntry.runtime?.instance.getMeasuredLegLengthMeters?.() ?? 0.78,
+            scaleY,
+          };
+
+          // Place Green Marker dynamically on the character's butt/hips/feet so user sees it stick & land on the Red Marker
+          const evalMotionNow = evaluateLayeredCharacterMotionAndFace(
+            pinCharItem,
+            cur.playhead,
+            cur.sceneState.duration
+          );
+          const { visualStandingLocal, finalPoseContactLocal } = resolvePinAnchorLocals(
+            activePlan,
+            pinMetrics
+          );
+          if (activePlan.anchorPart === 'feet') {
+            _localPos.set(
+              visualStandingLocal[0],
+              visualStandingLocal[1],
+              visualStandingLocal[2]
+            );
+            _localPos.applyQuaternion(pinCharEntry.group.quaternion);
+            refs.pinRig.greenCross.position.copy(pinCharEntry.group.position).add(_localPos);
+          } else {
+            const hipsNode = resolveCharacterBoneNode(pinCharEntry, 'hips');
+            if (hipsNode) {
+              hipsNode.getWorldPosition(_jointWorldPos);
+              const isSeated = evalMotionNow.slot === 'sit';
+              const offY = isSeated
+                ? -0.05 * scaleY + activePlan.greenLocalOffset[1] + activePlan.seatHeightFineTune
+                : -0.06 * scaleY + activePlan.greenLocalOffset[1];
+              const offZ = (isSeated ? -0.025 : -0.09) * scaleZ + activePlan.greenLocalOffset[2];
+              _localPos.set(activePlan.greenLocalOffset[0], offY, offZ);
+              _localPos.applyQuaternion(pinCharEntry.group.quaternion);
+              refs.pinRig.greenCross.position.copy(_jointWorldPos).add(_localPos);
+            } else {
+              const fallbackLocal = evalMotionNow.slot === 'sit' ? finalPoseContactLocal : visualStandingLocal;
+              _localPos.set(fallbackLocal[0], fallbackLocal[1], fallbackLocal[2]);
+              _localPos.applyQuaternion(pinCharEntry.group.quaternion);
+              refs.pinRig.greenCross.position.copy(pinCharEntry.group.position).add(_localPos);
+            }
+          }
+          refs.pinRig.greenCross.rotation.set(
+            0,
+            pinCharEntry.group.rotation.y + THREE.MathUtils.degToRad(activePlan.greenYawOffsetDeg),
+            0
+          );
+
+          // Place Red Target Marker on log / prop / destination
+          refs.pinRig.redCross.position.set(
+            activePlan.redTargetPos[0],
+            activePlan.redTargetPos[1],
+            activePlan.redTargetPos[2]
+          );
+          refs.pinRig.redCross.rotation.set(
+            0,
+            THREE.MathUtils.degToRad(activePlan.redTargetYawDeg),
+            0
+          );
+
+          // Measure optional obstacle prop bounds & rebuild ground walk spline preview when changed
+          let targetBounds: TargetPropBounds | null = null;
+          if (activePlan.redTargetItemId) {
+            const tgtEntry = refs.itemGroups.get(activePlan.redTargetItemId);
+            if (tgtEntry) {
+              tgtEntry.group.updateMatrixWorld(true);
+              _box.setFromObject(tgtEntry.group);
+              if (!_box.isEmpty()) {
+                _box.getCenter(_boxCenter);
+                _box.getSize(_boxSize);
+                targetBounds = {
+                  min: [_box.min.x, _box.min.y, _box.min.z],
+                  max: [_box.max.x, _box.max.y, _box.max.z],
+                  center: [_boxCenter.x, _boxCenter.y, _boxCenter.z],
+                  size: [_boxSize.x, _boxSize.y, _boxSize.z],
+                };
+              }
+            }
+          }
+
+          const startTransform = evaluateLayeredItemTransform(
+            pinCharItem,
+            clampNum(activePlan.startTimeNorm, 0, 0.85),
+            cur.sceneState.duration
+          );
+          const pathSig = JSON.stringify([
+            startTransform.position,
+            activePlan.redTargetPos,
+            activePlan.redTargetYawDeg,
+            activePlan.greenYawOffsetDeg,
+            activePlan.greenLocalOffset,
+            activePlan.anchorPart,
+            activePlan.endAction,
+            activePlan.waypoints,
+            activePlan.approachDistance,
+            activePlan.backupBeforeSit,
+            activePlan.seatHeightFineTune,
+            activePlan.locomotionStyle,
+            activePlan.speedMultiplier,
+            targetBounds?.center ?? null,
+          ]);
+
+          if (refs.pinRig.lastPathSig !== pathSig) {
+            refs.pinRig.lastPathSig = pathSig;
+            const computed = computePinPathPlanPreview({
+              plan: activePlan,
+              startPos: startTransform.position,
+              startYawDeg: startTransform.rotationDeg[1],
+              sceneDurationSec: cur.sceneState.duration,
+              metrics: pinMetrics,
+              targetBounds,
+              sampleGroundY: (x, z) =>
+                viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, pinCharItem.id) ?? 0,
+            });
+
+            refs.pinRig.walkRibbon.geometry.dispose();
+            refs.pinRig.walkRibbon.geometry = buildRibbonMeshGeometry(
+              computed.walkPathPoints,
+              0.06,
+              0.032
+            );
+
+            refs.pinRig.backupRibbon.geometry.dispose();
+            if (computed.backupSegment) {
+              refs.pinRig.backupRibbon.visible = true;
+              refs.pinRig.backupRibbon.geometry = buildRibbonMeshGeometry(
+                [computed.backupSegment.from, computed.backupSegment.to],
+                0.048,
+                0.038
+              );
+              refs.pinRig.approachRing.visible = true;
+              refs.pinRig.approachRing.position.set(
+                computed.approachPos[0],
+                computed.approachPos[1] + 0.035,
+                computed.approachPos[2]
+              );
+            } else {
+              refs.pinRig.backupRibbon.visible = false;
+              refs.pinRig.backupRibbon.geometry = new THREE.BufferGeometry();
+              refs.pinRig.approachRing.visible = false;
+            }
+
+            // Directional chevrons along the ground walk path
+            disposeObject3D(refs.pinRig.chevronsGroup);
+            refs.pinRig.chevronsGroup.clear();
+            const wPts = computed.walkPathPoints;
+            if (wPts.length >= 4) {
+              const strideStep = Math.max(3, Math.floor(wPts.length / 6));
+              const chevMat = new THREE.MeshBasicMaterial({
+                color: '#A7F3D0',
+                transparent: true,
+                opacity: 0.9,
+                depthTest: false,
+                depthWrite: false,
+              });
+              for (let ci = strideStep; ci < wPts.length - 1; ci += strideStep) {
+                const p0 = wPts[ci - 1];
+                const p1 = wPts[ci];
+                const dx = p1[0] - p0[0];
+                const dz = p1[2] - p0[2];
+                if (Math.hypot(dx, dz) < 0.02) continue;
+                const cone = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.16, 8), chevMat);
+                cone.rotation.x = Math.PI / 2;
+                const chevWrap = new THREE.Group();
+                chevWrap.position.set(p1[0], p1[1] + 0.055, p1[2]);
+                chevWrap.rotation.y = Math.atan2(dx, dz);
+                cone.renderOrder = 995;
+                chevWrap.add(cone);
+                refs.pinRig.chevronsGroup.add(chevWrap);
+              }
+            }
+
+            // Waypoint handles (draggable spheres on ground)
+            disposeObject3D(refs.pinRig.waypointsGroup);
+            refs.pinRig.waypointsGroup.clear();
+            refs.pinRig.waypointMeshes = [];
+            const wpList: { pt: [number, number]; idx: number; isAuto: boolean }[] =
+              activePlan.waypoints.length > 0
+                ? activePlan.waypoints.map((pt, idx) => ({ pt, idx, isAuto: false }))
+                : computed.autoDetourWaypoint
+                ? [{ pt: computed.autoDetourWaypoint, idx: 0, isAuto: true }]
+                : [];
+            for (const wp of wpList) {
+              const wpSphere = new THREE.Mesh(
+                new THREE.SphereGeometry(0.11, 14, 14),
+                new THREE.MeshBasicMaterial({
+                  color: wp.isAuto ? '#38BDF8' : '#FACC15',
+                  transparent: true,
+                  opacity: wp.isAuto ? 0.72 : 0.94,
+                  depthTest: false,
+                  depthWrite: false,
+                })
+              );
+              const wy =
+                viewportActionsRef.current?.getSurfaceHeightBelow(
+                  wp.pt[0],
+                  wp.pt[1],
+                  20,
+                  pinCharItem.id
+                ) ?? 0;
+              wpSphere.position.set(wp.pt[0], wy + 0.09, wp.pt[1]);
+              wpSphere.renderOrder = 997;
+              wpSphere.userData.pinWaypointIdx = wp.idx;
+              wpSphere.userData.isAutoDetour = wp.isAuto;
+              refs.pinRig.waypointsGroup.add(wpSphere);
+              refs.pinRig.waypointMeshes.push(wpSphere);
+            }
+          }
+        } else {
+          refs.pinRig.root.visible = false;
+        }
+
         // Smooth camera goal interpolation (spherical arc orbit so 180-deg switches never stall)
         const hasCamGoal = Boolean(refs.camGoalPos && refs.camGoalTarget);
         if (refs.camGoalPos && refs.camGoalTarget) {
@@ -3613,6 +4385,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       disposeObject3D(itemsContainer);
       disposeObject3D(lightsContainer);
       disposeObject3D(camerasContainer);
+      disposeObject3D(pinRig.root);
       disposeObject3D(groundMesh);
       disposeObject3D(gridHelper);
       disposeObject3D(originMarker);
@@ -3759,6 +4532,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         root.scale.set(item.scale[0], item.scale[1], item.scale[2]);
 
         let runtime: StudioActorRuntime | undefined;
+        let standingHipsLocalY: number | undefined;
         if (item.kind === 'character' && item.actorTarget) {
           if (item.actorTarget.kind === 'customAsset') {
             const targetAssetId = item.actorTarget.assetId;
@@ -3783,6 +4557,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           );
           if (built) {
             runtime = built;
+            built.instance.setAction('idle', 0);
+            built.instance.group.updateMatrixWorld(true);
+            const restHips = built.instance.proceduralRig?.getRoleBoneNode('hips');
+            if (restHips) {
+              const hp = new THREE.Vector3();
+              const gp = new THREE.Vector3();
+              restHips.getWorldPosition(hp);
+              built.instance.group.getWorldPosition(gp);
+              standingHipsLocalY = Math.max(0.2, hp.y - gp.y);
+            } else {
+              standingHipsLocalY = (built.boundsSize?.y ?? 1.72) * 0.48;
+            }
             built.instance.setAction(item.animSlot, 0);
             root.add(built.instance.group);
           }
@@ -3819,6 +4605,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           sig,
           rigSig,
           restBonePositions: new Map(),
+          standingHipsLocalY,
           lastMatSig: '',
         });
       }

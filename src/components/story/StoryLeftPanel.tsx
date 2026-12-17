@@ -8,6 +8,7 @@ import type {
   StoryHandPose,
   StoryLeftTab,
   StoryLookSettings,
+  StoryPinPathPlan,
   StoryPuppetJointPose,
   StoryPuppetPartId,
   StorySavedSetPreset,
@@ -35,7 +36,8 @@ import type {
 import type { AssetCategoryTab } from './leftPanel/StoryLeftShared';
 import { StoryLeftSceneTab } from './leftPanel/StoryLeftSceneTab';
 import { StoryLeftAssetsTab } from './leftPanel/StoryLeftAssetsTab';
-import { StoryLeftAnimateTab } from './leftPanel/StoryLeftAnimateTab';
+import { StoryLeftAnimateTab, type StoryAnimateSubTab } from './leftPanel/StoryLeftAnimateTab';
+import type { CharacterPinMetrics, TargetPropBounds } from './storyPinPathPlanner';
 import { StoryLeftLookTab } from './leftPanel/StoryLeftLookTab';
 
 interface StoryLeftPanelProps {
@@ -116,6 +118,19 @@ interface StoryLeftPanelProps {
   onLoadStorySet?: (setId: string, clearAnimation?: boolean) => void;
   onDeleteStorySet?: (setId: string) => void;
   onResetAnimationKeepSet?: () => void;
+  animateSubTab?: StoryAnimateSubTab;
+  onChangeAnimateSubTab?: (sub: StoryAnimateSubTab) => void;
+  pinClickMode?: 'none' | 'placeRed' | 'addWaypoint';
+  onInitOrUpdatePinPlan?: (charId: string, patch?: Partial<StoryPinPathPlan>) => void;
+  onDeletePinPlan?: (charId: string) => void;
+  onSetPinClickMode?: (mode: 'none' | 'placeRed' | 'addWaypoint') => void;
+  onSnapRedToPropTop?: (charId: string, propId: string) => void;
+  onMatchRedFrontToCamera?: (charId: string) => void;
+  onProcessPinPath?: (charId: string) => void;
+  onPreviewSeatContact?: (charId: string) => void;
+  measureCharacterPinMetrics?: (charId: string) => CharacterPinMetrics;
+  measureItemBounds?: (itemId: string) => TargetPropBounds | null;
+  getSurfaceHeightBelow?: (x: number, z: number, startY?: number, excludeId?: string) => number;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
@@ -190,6 +205,19 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onLoadStorySet,
   onDeleteStorySet,
   onResetAnimationKeepSet,
+  animateSubTab,
+  onChangeAnimateSubTab,
+  pinClickMode,
+  onInitOrUpdatePinPlan,
+  onDeletePinPlan,
+  onSetPinClickMode,
+  onSnapRedToPropTop,
+  onMatchRedFrontToCamera,
+  onProcessPinPath,
+  onPreviewSeatContact,
+  measureCharacterPinMetrics,
+  measureItemBounds,
+  getSurfaceHeightBelow,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [assetTab, setAssetTab] = useState<AssetCategoryTab>('all');
@@ -317,9 +345,12 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
 
         {activeTab === 'animate' && (
           <StoryLeftAnimateTab
+            sceneState={sceneState}
             activeCharacter={activeCharacter}
             modifyContext={modifyContext}
             audioClips={audioClips}
+            animateSubTab={animateSubTab}
+            onChangeAnimateSubTab={onChangeAnimateSubTab}
             onImportFiles={handleImportFiles}
             onSelectMotionPreset={onSelectMotionPreset}
             onReorderMotionChain={onReorderMotionChain}
@@ -341,6 +372,17 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onResetPuppetPose={onResetPuppetPose}
             onUpdatePuppetJoint={onUpdatePuppetJoint}
             onResetPuppetJoint={onResetPuppetJoint}
+            pinClickMode={pinClickMode}
+            onInitOrUpdatePinPlan={onInitOrUpdatePinPlan}
+            onDeletePinPlan={onDeletePinPlan}
+            onSetPinClickMode={onSetPinClickMode}
+            onSnapRedToPropTop={onSnapRedToPropTop}
+            onMatchRedFrontToCamera={onMatchRedFrontToCamera}
+            onProcessPinPath={onProcessPinPath}
+            onPreviewSeatContact={onPreviewSeatContact}
+            measureCharacterPinMetrics={measureCharacterPinMetrics}
+            measureItemBounds={measureItemBounds}
+            getSurfaceHeightBelow={getSurfaceHeightBelow}
           />
         )}
 

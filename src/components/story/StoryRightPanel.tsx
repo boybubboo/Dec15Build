@@ -112,6 +112,7 @@ interface StoryRightPanelProps {
   onQuickWalkToTarget?: (charId: string, targetId: string) => void;
   onQuickSitOnProp?: (charId: string, propId: string, faceTargetId?: string | null) => void;
   onQuickConverseOverlay?: (charId: string, listenerId: string) => void;
+  onOpenPinPathPlanner?: (charId: string, targetPropId?: string | null) => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -159,6 +160,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onQuickWalkToTarget,
   onQuickSitOnProp,
   onQuickConverseOverlay,
+  onOpenPinPathPlanner,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [smoothStrength, setSmoothStrength] = useState(
@@ -334,6 +336,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             onQuickWalkToTarget={onQuickWalkToTarget}
             onQuickSitOnProp={onQuickSitOnProp}
             onQuickConverseOverlay={onQuickConverseOverlay}
+            onOpenPinPathPlanner={onOpenPinPathPlanner}
           />
         )}
 

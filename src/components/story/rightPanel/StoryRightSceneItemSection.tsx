@@ -14,6 +14,7 @@ import {
   Palette,
   Plus,
   Repeat,
+  Route,
   Sparkles,
   Trash2,
   Unlock,
@@ -69,6 +70,7 @@ interface StoryRightSceneItemSectionProps {
   onQuickWalkToTarget?: (charId: string, targetId: string) => void;
   onQuickSitOnProp?: (charId: string, propId: string, faceTargetId?: string | null) => void;
   onQuickConverseOverlay?: (charId: string, listenerId: string) => void;
+  onOpenPinPathPlanner?: (charId: string, targetPropId?: string | null) => void;
 }
 
 export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProps> = ({
@@ -87,6 +89,7 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
   onQuickWalkToTarget,
   onQuickSitOnProp,
   onQuickConverseOverlay,
+  onOpenPinPathPlanner,
 }) => {
   const [newRuleTargetId, setNewRuleTargetId] = useState('');
   const [newRuleActionKind, setNewRuleActionKind] = useState<'motion' | 'expression' | 'sound'>('expression');
@@ -279,6 +282,20 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
                     </button>
                   )}
                 </div>
+
+                {onOpenPinPathPlanner && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenPinPathPlanner(sceneItem.id, resolvedBlockId || null)
+                    }
+                    className={`w-full py-1.5 px-2 rounded-lg text-[10px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+                    title="Open Contact Pinning & Path Blocking (Green character cross -> Red log cross)"
+                  >
+                    <Route size={12} />
+                    <span>Contact Pin &amp; Path (Walk → Sit on Mark)</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
