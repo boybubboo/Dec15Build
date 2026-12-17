@@ -345,9 +345,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   const speechAudioInputRef = useRef<HTMLInputElement | null>(null);
 
   // ANIMATE tab local state
-  const [openPoseMotion, setOpenPoseMotion] = useState(false);
-  const [openFaceSpeech, setOpenFaceSpeech] = useState(false);
-  const [openPuppet, setOpenPuppet] = useState(true);
+  const [animateSubTab, setAnimateSubTab] = useState<'mannequin' | 'motion' | 'face'>('mannequin');
   const [poserSubTab, setPoserSubTab] = useState<'body' | 'hands'>('body');
   const [motionCat, setMotionCat] = useState<MotionCategoryFilter>('All');
   const [dragChainIdx, setDragChainIdx] = useState<number | null>(null);
@@ -1259,24 +1257,36 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
         {/* ================= 3. ANIMATE PANEL ================= */}
         {activeTab === 'animate' && (
           <div className="space-y-3">
-            {/* Section 1 (Top): Puppet Manipulation / Poser */}
-            <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOpenPuppet((v) => !v)}
-                className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
-              >
-                <div className="flex items-center gap-1.5">
-                  <User size={13} className="text-[#D99B26] dark:text-[#F3C454]" />
-                  <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-                    Poser / Mannequin
-                  </span>
-                </div>
-                {openPuppet ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              </button>
+            {/* 3 Sub-Tabs at Top of ANIMATE: Mannequin (default), Pose / Motion, Face / Speech */}
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#D3E3D0] dark:bg-[#0F1C14] rounded-xl border border-[#365B43]">
+              {(
+                [
+                  { id: 'mannequin', label: 'Mannequin', icon: User },
+                  { id: 'motion', label: 'Pose / Motion', icon: Play },
+                  { id: 'face', label: 'Face / Speech', icon: Mic },
+                ] as const
+              ).map((sub) => {
+                const active = animateSubTab === sub.id;
+                const Icon = sub.icon;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setAnimateSubTab(sub.id)}
+                    className={`py-1.5 px-1 rounded-lg text-[10px] sm:text-[11px] font-black uppercase inline-flex items-center justify-center gap-1 transition-colors ${EMBOSSED_TAB_BASE} ${
+                      active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+                    }`}
+                  >
+                    <Icon size={12} />
+                    <span className="truncate">{sub.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-              {openPuppet && (
-                <div className="p-2.5 space-y-2">
+            {/* Sub-Tab 1: Poser / Mannequin */}
+            {animateSubTab === 'mannequin' && (
+              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
                   {/* Compressed Single-Row Icon Toolbar */}
                   <div className="flex items-center gap-1 flex-wrap">
                     <div className="inline-flex items-center p-0.5 rounded-lg bg-[#C3D7C0]/70 dark:bg-[#13241A] border border-[#365B43]">
@@ -1412,25 +1422,12 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
                       }
                     }}
                   />
-                </div>
-              )}
-            </section>
+              </div>
+            )}
 
-            {/* Section 2: Pose / Motion (Collapsed by default) */}
-            <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOpenPoseMotion((v) => !v)}
-                className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
-              >
-                <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-                  Pose / Motion
-                </span>
-                {openPoseMotion ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              </button>
-
-              {openPoseMotion && (
-                <div className="p-2.5 space-y-3">
+            {/* Sub-Tab 2: Pose / Motion */}
+            {animateSubTab === 'motion' && (
+              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
                   <div className="flex flex-wrap gap-1">
                     {(['All', 'Idles', 'Walks', 'Runs', 'Reactions', 'Gestures'] as const).map(
                       (cat) => (
@@ -1567,25 +1564,12 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
                       </div>
                     )}
                   </div>
-                </div>
-              )}
-            </section>
+              </div>
+            )}
 
-            {/* Section 3: Face Key / Speech (Collapsed by default) */}
-            <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOpenFaceSpeech((v) => !v)}
-                className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
-              >
-                <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-                  Face Key / Speech
-                </span>
-                {openFaceSpeech ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              </button>
-
-              {openFaceSpeech && (
-                <div className="p-2.5 space-y-3">
+            {/* Sub-Tab 3: Face / Speech */}
+            {animateSubTab === 'face' && (
+              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
                   {/* Expression Presets */}
                   <div className="space-y-1.5">
                     <div className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
@@ -1697,9 +1681,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
                       })}
                     </div>
                   </div>
-                </div>
-              )}
-            </section>
+              </div>
+            )}
           </div>
         )}
 
