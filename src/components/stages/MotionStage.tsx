@@ -1110,13 +1110,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const handleChangeFaceRigSettings = useCallback(
     (nextFaceRig: ProceduralFaceRigSettings | undefined) => {
       if (!selectedAsset || !effectiveRig) return;
-      void store.updateCustomAssetMeta({
-        ...selectedAsset,
+      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+        ...cur,
         rigSettings: {
-          ...effectiveRig,
+          ...(cur.rigSettings ?? effectiveRig),
           proceduralFaceRig: nextFaceRig,
         },
-      });
+      }));
     },
     [selectedAsset, effectiveRig, store]
   );
@@ -3186,10 +3186,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setUploading(true);
     try {
       const file = files[0];
-      if (!/\.(glb|gltf)$/i.test(file.name)) {
-        throw new Error(`"${file.name}" is not a .glb or .gltf file.`);
+      const isZip = /\.zip$/i.test(file.name);
+      if (!isZip && !/\.(glb|gltf)$/i.test(file.name)) {
+        throw new Error(`"${file.name}" is not a .character.zip, .glb, or .gltf file.`);
       }
-      const meta = await store.uploadCustomGlb(file, 'character');
+      const meta = isZip
+        ? await store.importSavedCharacterZip(file, { replaceExisting: true })
+        : await store.uploadCustomGlb(file, 'character');
       setSelectedActorId(`customAsset:${meta.id}`);
       store.setMotionAssetId(meta.id);
       store.setMotionActorTarget({
@@ -3200,8 +3203,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       });
       setRigFootedMode('twoFooted');
       setStudioMode('rig');
-      setShowSkeleton(true);
-      flashToast(`Imported "${meta.name}" · Auto-detected skeleton`);
+      if (isZip && meta.rigSettings?.proceduralFaceRig?.enabled) {
+        switchRigSubTab('facial');
+        flashToast(`Loaded "${meta.name}" with face rig, eyes, teeth, tongue & visemes`);
+      } else {
+        setShowSkeleton(true);
+        flashToast(`Imported "${meta.name}" · Auto-detected skeleton`);
+      }
     } catch (err) {
       setUploadErr(err instanceof Error ? err.message : 'Could not load 3D model.');
     } finally {
@@ -3429,7 +3437,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".glb,.gltf"
+        accept=".glb,.gltf,.zip"
         className="hidden"
         onChange={(e) => {
           void handleUploadGlb(e.target.files);

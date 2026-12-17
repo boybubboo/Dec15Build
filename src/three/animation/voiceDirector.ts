@@ -7,6 +7,7 @@ import {
 } from '../characterMaker/mouthAnimator';
 import type {
   ActorVoiceDefaultsBundle,
+  CustomRigSettings,
   FaceExpressionLandmarkId,
   FacePinOffsets,
   JawHingeAxis,
@@ -14,6 +15,7 @@ import type {
   SavedPhonemeEntry,
   SavedVoiceMoodPreset,
 } from '../../types/motion';
+import type { CustomAssetMeta } from '../../types/maker/assets';
 
 /** Mouth shape described with the six morph channels the mouth animator understands. */
 export interface MouthShape {
@@ -1238,6 +1240,114 @@ export function saveMoodPresetsForCharacter(
     /* ignore storage quota errors */
     return false;
   }
+}
+
+/**
+ * Ensures any viseme library, mouth intensity, or expression presets stored in localStorage for a custom character
+ * are merged into `meta.rigSettings` before exporting a `.character.zip` or project archive.
+ */
+export function enrichCustomAssetVoiceMeta(meta: CustomAssetMeta): CustomAssetMeta {
+  if (typeof localStorage === 'undefined') return meta;
+  const actorKey = `customAsset:${meta.id}`;
+  const existingRig = meta.rigSettings;
+  let nextVisemes = existingRig?.visemeLibrary;
+  let nextIntensity = existingRig?.visemeMouthIntensity;
+  let nextMoods = existingRig?.voiceMoodPresets;
+
+  const hasSavedVisemes = Boolean(Array.isArray(nextVisemes) && nextVisemes.length > 0);
+  const hasSavedMoods = Boolean(Array.isArray(nextMoods) && nextMoods.length > 0);
+  const hasSavedIntensity = typeof nextIntensity === 'number' && Number.isFinite(nextIntensity);
+
+  if (!hasSavedVisemes) {
+    const rawById = localStorage.getItem(`${CHAR_LIB_PREFIX}${actorKey}`);
+    let raw = rawById;
+    if (!raw) {
+      for (const nameKey of getCandidateCharLabelKeys(meta.name)) {
+        raw = localStorage.getItem(`${CHAR_NAME_LIB_PREFIX}${nameKey}`);
+        if (raw) break;
+      }
+    }
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as SavedPhonemeEntry[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          nextVisemes = parsed;
+        }
+      } catch {
+        // ignore malformed localStorage cache
+      }
+    }
+  }
+
+  if (!hasSavedIntensity) {
+    let rawInt = localStorage.getItem(`${CHAR_INTENSITY_PREFIX}${actorKey}`);
+    if (rawInt === null) {
+      for (const nameKey of getCandidateCharLabelKeys(meta.name)) {
+        rawInt = localStorage.getItem(`${CHAR_INTENSITY_PREFIX}name:${nameKey}`);
+        if (rawInt !== null) break;
+      }
+    }
+    if (rawInt !== null) {
+      const parsedInt = Number(rawInt);
+      if (Number.isFinite(parsedInt)) {
+        nextIntensity = THREE.MathUtils.clamp(parsedInt, 0.15, 1.5);
+      }
+    }
+  }
+
+  if (!hasSavedMoods) {
+    let rawMood = localStorage.getItem(`${CHAR_MOOD_PREFIX}${actorKey}`);
+    if (!rawMood) {
+      for (const nameKey of getCandidateCharLabelKeys(meta.name)) {
+        rawMood = localStorage.getItem(`${CHAR_NAME_MOOD_PREFIX}${nameKey}`);
+        if (rawMood) break;
+      }
+    }
+    if (rawMood) {
+      try {
+        const parsedMood = JSON.parse(rawMood) as SavedVoiceMoodPreset[];
+        if (Array.isArray(parsedMood) && parsedMood.length > 0) {
+          nextMoods = parsedMood;
+        }
+      } catch {
+        // ignore malformed localStorage cache
+      }
+    }
+  }
+
+  if (
+    nextVisemes === existingRig?.visemeLibrary &&
+    nextIntensity === existingRig?.visemeMouthIntensity &&
+    nextMoods === existingRig?.voiceMoodPresets
+  ) {
+    return meta;
+  }
+
+  const baseRig: CustomRigSettings = existingRig ?? {
+    mode: 'procedural',
+    boneMap: {},
+    limbSwingAxis: 'auto',
+    armRelaxAngle: 0,
+    armSpreadAngle: 0,
+    idleArmSpreadAngle: 0,
+    mirrorArmRelax: true,
+    mirrorLimbSwing: false,
+    motionStrength: 1,
+    headMotion: 1,
+    facingOffsetDeg: 0,
+  };
+
+  return {
+    ...meta,
+    rigSettings: {
+      ...baseRig,
+      ...(nextVisemes && nextVisemes.length > 0 ? { visemeLibrary: nextVisemes } : {}),
+      ...(typeof nextIntensity === 'number' && Number.isFinite(nextIntensity)
+        ? { visemeMouthIntensity: nextIntensity }
+        : {}),
+      ...(nextMoods && nextMoods.length > 0 ? { voiceMoodPresets: nextMoods } : {}),
+    },
+  };
 }
 
 export function isMoodPresetCustomized(preset: MoodPreset): boolean {

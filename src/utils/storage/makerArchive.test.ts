@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { CustomAssetMeta } from '../../types/maker';
 import { createDefaultProceduralFaceRigSettings } from '../../three/facialRig/proceduralFaceRig';
+import { enrichCustomAssetVoiceMeta } from '../../three/animation/voiceDirector';
 import {
   buildCharacterArchive,
   characterToGlbFilename,
@@ -9,7 +10,7 @@ import {
   parseCharacterArchiveZip,
 } from './makerArchive';
 
-test('buildCharacterArchive & parseCharacterArchiveZip round-trip character metadata, face rig, and GLB binary', async () => {
+test('buildCharacterArchive & parseCharacterArchiveZip round-trip character metadata, face rig, pins, visemes, expressions, and GLB binary', async () => {
   const faceRig = createDefaultProceduralFaceRigSettings();
   faceRig.enabled = true;
   faceRig.showEyes = true;
@@ -48,6 +49,65 @@ test('buildCharacterArchive & parseCharacterArchiveZip round-trip character meta
     upperTeethCloseSlide: 0.45,
     upperTeethCloseDepth: 0.3,
   };
+  if (faceRig.landmarks) {
+    faceRig.landmarks = {
+      ...faceRig.landmarks,
+      browInnerL: { position: [0.021, 0.092, 0.078], radius: 0.018 },
+      upperLipMid: { position: [0.0, 0.028, 0.112], radius: 0.02 },
+      lowerLipMid: { position: [0.0, 0.014, 0.109], radius: 0.02 },
+    };
+  }
+
+  const sampleVisemes = [
+    {
+      id: 'ah',
+      shape: {
+        openAh: 0.85,
+        roundOo: 0.1,
+        wideEe: 0,
+        close: 0,
+        smile: 0.15,
+        snarl: 0,
+        useDirectMorphs: true,
+        jawBoneAmount: 0.62,
+        pinOffsets: {
+          upperLipMid: [0, 0.004, 0.002],
+          lowerLipMid: [0, -0.008, -0.001],
+        },
+      },
+    },
+    {
+      id: 'cp_horse_whinny',
+      label: 'Whinny',
+      sounds: 'custom',
+      custom: true,
+      shape: {
+        openAh: 0.4,
+        roundOo: 0,
+        wideEe: 0.9,
+        close: 0,
+        smile: 0.6,
+        snarl: 0.35,
+        teeth: 0.8,
+      },
+    },
+  ];
+
+  const sampleMoodPresets = [
+    {
+      id: 'happy',
+      label: 'Happy',
+      face: {
+        smile: 0.85,
+        browRaise: 0.45,
+        pinOffsets: {
+          browInnerL: [0.001, 0.006, 0],
+          mouthCornerL: [0.004, 0.005, -0.002],
+        },
+      },
+      head: { nodAmount: 0.4 },
+    },
+  ];
 
   const meta: CustomAssetMeta = {
     id: 'asset_donkey_test',
@@ -76,6 +136,9 @@ test('buildCharacterArchive & parseCharacterArchiveZip round-trip character meta
       headMotion: 1,
       facingOffsetDeg: 0,
       proceduralFaceRig: faceRig,
+      visemeLibrary: sampleVisemes,
+      visemeMouthIntensity: 0.95,
+      voiceMoodPresets: sampleMoodPresets,
     },
   };
 
@@ -85,7 +148,7 @@ test('buildCharacterArchive & parseCharacterArchiveZip round-trip character meta
   assert.equal(characterToZipFilename('Donkey Buddy!'), 'donkey-buddy.character.zip');
   assert.equal(characterToGlbFilename('Donkey Buddy!'), 'donkey-buddy.glb');
 
-  const packed = await buildCharacterArchive(meta, glbBuffer);
+  const packed = await buildCharacterArchive(enrichCustomAssetVoiceMeta(meta), glbBuffer);
   assert.equal(packed.filename, 'donkey-buddy.character.zip');
   assert.equal(packed.glbFilename, 'donkey-buddy.glb');
   assert.ok(packed.zipBytes > 0);
@@ -114,6 +177,11 @@ test('buildCharacterArchive & parseCharacterArchiveZip round-trip character meta
   assert.deepEqual(restoredFace.eyeSocketFillL, faceRig.eyeSocketFillL);
   assert.deepEqual(restoredFace.eyeSocketFillR, faceRig.eyeSocketFillR);
   assert.deepEqual(restoredFace.savedClosedMouthPose, faceRig.savedClosedMouthPose);
+  assert.deepEqual(restoredFace.landmarks?.browInnerL, faceRig.landmarks?.browInnerL);
+  assert.deepEqual(restoredFace.landmarks?.upperLipMid, faceRig.landmarks?.upperLipMid);
+  assert.deepEqual(unpacked.meta.rigSettings?.visemeLibrary, sampleVisemes);
+  assert.equal(unpacked.meta.rigSettings?.visemeMouthIntensity, 0.95);
+  assert.deepEqual(unpacked.meta.rigSettings?.voiceMoodPresets, sampleMoodPresets);
 
   const extractedBytes = new Uint8Array(unpacked.buffer);
   assert.deepEqual(Array.from(extractedBytes), Array.from(rawBytes));

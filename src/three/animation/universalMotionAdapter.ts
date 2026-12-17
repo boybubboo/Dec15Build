@@ -520,7 +520,13 @@ function createVirtualInstanceWrapper(opts: {
       if (Object.keys(next.boneMap).length > 0 || Object.keys(rigSettings.boneMap).length === 0) {
         rigSettings.boneMap = { ...next.boneMap };
       }
+      rigSettings.invertedRoles = next.invertedRoles ? { ...next.invertedRoles } : undefined;
       rigSettings.limbSwingAxis = next.limbSwingAxis;
+      rigSettings.jawHingeAxis = next.jawHingeAxis;
+      rigSettings.meshJawRig = next.meshJawRig ? { ...next.meshJawRig } : undefined;
+      rigSettings.proceduralFaceRig = next.proceduralFaceRig
+        ? { ...next.proceduralFaceRig }
+        : undefined;
       rigSettings.armRelaxAngle = next.armRelaxAngle;
       rigSettings.armSpreadAngle = next.armSpreadAngle;
       rigSettings.idleArmSpreadAngle = next.idleArmSpreadAngle;

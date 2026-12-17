@@ -579,6 +579,8 @@ export async function buildCharacterArchive(
   zip.file('character.json', JSON.stringify(manifest, null, 2));
 
   const faceRigOn = Boolean(meta.rigSettings?.proceduralFaceRig?.enabled);
+  const visemeCount = meta.rigSettings?.visemeLibrary?.length ?? 0;
+  const moodCount = meta.rigSettings?.voiceMoodPresets?.length ?? 0;
   const readmeLines = [
     `${meta.name}`,
     `${'='.repeat(Math.max(8, meta.name.length))}`,
@@ -586,14 +588,15 @@ export async function buildCharacterArchive(
     `Category:   ${meta.category}`,
     `Bones:      ${meta.boneNames?.length ?? 0}`,
     `Animations: ${meta.animationClips.length} clip(s), ${meta.customAnimations?.length ?? 0} custom slot(s)`,
-    `Face Rig:   ${faceRigOn ? 'Active (eyes, jaw bones, teeth, tongue & expression morphs saved)' : 'Not enabled'}`,
+    `Face Rig:   ${faceRigOn ? 'Active (eyes, eyelids, socket fill, jaw bones, teeth, tongue & pins saved)' : 'Not enabled'}`,
+    `Voice:      ${visemeCount} viseme preset(s), ${moodCount} expression preset(s)`,
     '',
     'Contents:',
     `  - ${glbFilename}       Standalone 3D GLB model`,
-    '  - character.json   Complete character rig, facial setup, skills & metadata',
+    '  - character.json   Complete character rig, facial setup, pins, visemes & metadata',
     '',
     'How to reload:',
-    '  Open Settings -> Save Character to Desktop -> Load Character, and select this .zip file.',
+    '  Open Load / Save -> Character -> Load from Desktop, and select this .character.zip file.',
     '  You can also extract the .glb file directly for Blender, Tripo, or other 3D tools.',
     '',
   ];

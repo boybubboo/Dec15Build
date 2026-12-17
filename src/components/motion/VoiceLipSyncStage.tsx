@@ -589,11 +589,21 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
   const embeddedClipNames = asset?.animationClips ?? [];
   const voiceRigSettings = useMemo<CustomRigSettings>(() => {
     let base: CustomRigSettings;
-    if (runtime?.rigSettings) {
-      base = runtime.rigSettings;
-    } else if (asset) {
+    if (asset) {
       const cached = getCachedAssetSync(asset.id);
-      base = cached ? resolveRigSettings(cached, asset) : (asset.rigSettings ?? DEFAULT_RIG);
+      const resolved = cached ? resolveRigSettings(cached, asset) : (asset.rigSettings ?? DEFAULT_RIG);
+      base = runtime?.rigSettings
+        ? {
+            ...runtime.rigSettings,
+            ...resolved,
+            boneMap:
+              resolved.boneMap && Object.keys(resolved.boneMap).length > 0
+                ? resolved.boneMap
+                : runtime.rigSettings.boneMap,
+          }
+        : resolved;
+    } else if (runtime?.rigSettings) {
+      base = runtime.rigSettings;
     } else {
       base = DEFAULT_RIG;
     }
@@ -676,10 +686,21 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
         rigSettings: nextRig,
       }));
       if (asset) {
-        void store.updateCustomAssetMeta({
-          ...asset,
-          boneNames: availableBoneNames.length > 0 ? availableBoneNames : asset.boneNames,
-          rigSettings: nextRig,
+        void store.patchCustomAssetMeta(asset.id, (cur) => {
+          const curRig = cur.rigSettings ?? nextRig;
+          return {
+            ...cur,
+            boneNames: availableBoneNames.length > 0 ? availableBoneNames : cur.boneNames,
+            rigSettings: {
+              ...curRig,
+              ...nextRig,
+              boneMap: nextBoneMap,
+              invertedRoles: nextRig.invertedRoles,
+              jawHingeAxis: nextRig.jawHingeAxis,
+              meshJawRig: nextRig.meshJawRig,
+              proceduralFaceRig: nextRig.proceduralFaceRig,
+            },
+          };
         });
       }
     },
@@ -809,11 +830,35 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
           visemeMouthIntensity: nextIntensity,
           voiceMoodPresets: nextMoods,
         };
-        setRuntime((cur) => (cur ? { ...cur, rigSettings: nextRig } : cur));
-        void store.updateCustomAssetMeta({
-          ...asset,
-          boneNames: availableBoneNames.length > 0 ? availableBoneNames : asset.boneNames,
-          rigSettings: nextRig,
+        setRuntime((cur) =>
+          cur
+            ? {
+                ...cur,
+                rigSettings: {
+                  ...cur.rigSettings,
+                  visemeLibrary: nextVisemeLib,
+                  visemeMouthIntensity: nextIntensity,
+                  voiceMoodPresets: nextMoods,
+                },
+              }
+            : cur
+        );
+        void store.patchCustomAssetMeta(asset.id, (cur) => {
+          const curRig = cur.rigSettings ?? nextRig;
+          return {
+            ...cur,
+            boneNames: availableBoneNames.length > 0 ? availableBoneNames : cur.boneNames,
+            rigSettings: {
+              ...curRig,
+              boneMap:
+                curRig.boneMap && Object.keys(curRig.boneMap).length > 0
+                  ? { ...curRig.boneMap }
+                  : { ...nextRig.boneMap },
+              visemeLibrary: nextVisemeLib,
+              visemeMouthIntensity: nextIntensity,
+              voiceMoodPresets: nextMoods,
+            },
+          };
         });
       } else if (store.currentProject) {
         store.updateProject(
@@ -845,6 +890,64 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
       voiceRigSettings,
     ]
   );
+
+  const flushDirtyVoiceEditsRef = useRef<() => void>(() => {});
+  flushDirtyVoiceEditsRef.current = () => {
+    const dirty = dirtyVoiceStateRef.current;
+    if (!dirty.lib && !dirty.intensity && !dirty.moods) return;
+    if (!actor) return;
+
+    const patch: {
+      library?: Phoneme[];
+      mouthIntensity?: number;
+      moodPresets?: MoodPreset[];
+    } = {};
+
+    if (dirty.lib) {
+      dirty.lib = false;
+      saveLibraryAsDefault(library, actor.id, actor.label);
+      patch.library = library;
+    }
+    if (dirty.intensity) {
+      dirty.intensity = false;
+      saveCharacterMouthIntensity(mouthIntensity, actor.id, actor.label);
+      patch.mouthIntensity = mouthIntensity;
+    }
+    if (dirty.moods) {
+      dirty.moods = false;
+      const cleanFace = normalizeFaceParams(face);
+      const cleanHead: Partial<HeadParams> = { ...head };
+      const nextPresets = moodPresets.map((p) =>
+        p.id === mood ? { ...p, face: cleanFace, head: cleanHead } : p
+      );
+      setMoodPresets(nextPresets);
+      saveMoodPresetsForCharacter(nextPresets, actor.id, actor.label);
+      patch.moodPresets = nextPresets;
+    }
+    if (patch.library || patch.mouthIntensity !== undefined || patch.moodPresets) {
+      persistVoiceDefaultsBundle(patch);
+    }
+  };
+
+  useEffect(() => {
+    const dirty = dirtyVoiceStateRef.current;
+    if (!dirty.lib && !dirty.intensity && !dirty.moods) return;
+    const timer = window.setTimeout(() => {
+      flushDirtyVoiceEditsRef.current();
+    }, 280);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [library, mouthIntensity, face, head]);
+
+  useEffect(() => {
+    const onHide = () => flushDirtyVoiceEditsRef.current();
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      flushDirtyVoiceEditsRef.current();
+    };
+  }, [actor?.id]);
 
   const hasExternalMorphs = Boolean(
     rigReport &&
@@ -4571,7 +4674,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                       hidePresetSelector
                       hideKeyButton
                       onSelectPreset={applyMood}
-                      onChangeFace={(next) => setFace(next)}
+                      onChangeFace={(next) => {
+                        dirtyVoiceStateRef.current.moods = true;
+                        setFace(next);
+                      }}
                       onToggleAutoBlink={setAutoBlink}
                       onTriggerBlink={() => {
                         manualBlinkStartRef.current = performance.now();
@@ -4589,7 +4695,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                           lo={s.lo}
                           hi={s.hi}
                           value={head[s.key]}
-                          onChange={(v) => setHead((h) => ({ ...h, [s.key]: v }))}
+                          onChange={(v) => {
+                            dirtyVoiceStateRef.current.moods = true;
+                            setHead((h) => ({ ...h, [s.key]: v }));
+                          }}
                         />
                       ))}
                     </div>
@@ -4630,7 +4739,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                dirtyVoiceStateRef.current.moods = true;
                                 setFace((cur) => ({
                                   ...normalizeFaceParams(cur),
                                   attachMouth: true,
@@ -4638,8 +4748,8 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                                   upperLipLift: 0,
                                   lowerLipDrop: 0,
                                   upperTeethSlide: Math.min(cur.upperTeethSlide ?? 0, -0.35),
-                                }))
-                              }
+                                }));
+                              }}
                               className="rounded-lg bg-[#22473e] border border-[#4fb59a]/60 px-2 py-0.5 text-[10px] font-black text-[#9be4cb] hover:border-[#f2b84b]"
                               title="Close mouth & slide upper teeth up behind lips"
                             >
@@ -4654,6 +4764,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                                 checked={mouthAttachedToExpr}
                                 onChange={(e) => {
                                   const on = e.target.checked;
+                                  dirtyVoiceStateRef.current.moods = true;
                                   setFace((cur) => ({ ...normalizeFaceParams(cur), attachMouth: on }));
                                 }}
                                 className="accent-[#f2b84b]"
@@ -4695,13 +4806,14 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                             lo={s.lo}
                             hi={s.hi}
                             value={(nfLive[s.key] as number | undefined) ?? 0}
-                            onChange={(v) =>
+                            onChange={(v) => {
+                              dirtyVoiceStateRef.current.moods = true;
                               setFace((cur) => ({
                                 ...normalizeFaceParams(cur),
                                 attachMouth: true,
                                 [s.key]: v,
-                              }))
-                            }
+                              }));
+                            }}
                           />
                         ))}
                       </div>
@@ -4725,14 +4837,15 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                               <button
                                 key={lbl}
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  dirtyVoiceStateRef.current.moods = true;
                                   setFace((cur) => ({
                                     ...normalizeFaceParams(cur),
                                     eyeOpen: (up + lo) * 0.5,
                                     upperLidOpen: up,
                                     lowerLidOpen: lo,
-                                  }))
-                                }
+                                  }));
+                                }}
                                 className="rounded bg-[#0e1d18] border border-[#2d584b] px-1.5 py-0.5 text-[10px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
                               >
                                 {lbl}
@@ -4772,15 +4885,16 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                             lo={s.lo}
                             hi={s.hi}
                             value={(nfLive[s.key] as number | undefined) ?? 0}
-                            onChange={(v) =>
+                            onChange={(v) => {
+                              dirtyVoiceStateRef.current.moods = true;
                               setFace((cur) => {
                                 const next = { ...normalizeFaceParams(cur), [s.key]: v };
                                 if (s.key === 'upperLidOpen' || s.key === 'lowerLidOpen') {
                                   next.eyeOpen = (next.upperLidOpen + next.lowerLidOpen) * 0.5;
                                 }
                                 return next;
-                              })
-                            }
+                              });
+                            }}
                           />
                         ))}
                       </div>
@@ -4800,7 +4914,10 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({
                             lo={s.lo}
                             hi={s.hi}
                             value={head[s.key]}
-                            onChange={(v) => setHead((h) => ({ ...h, [s.key]: v }))}
+                            onChange={(v) => {
+                              dirtyVoiceStateRef.current.moods = true;
+                              setHead((h) => ({ ...h, [s.key]: v }));
+                            }}
                           />
                         ))}
                       </div>

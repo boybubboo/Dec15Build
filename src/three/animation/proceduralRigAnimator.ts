@@ -18,6 +18,7 @@ import type {
   RigBoneRole,
   RigSwingAxis,
   SlotMotionTuning,
+  StoryAnimLayerMask,
 } from '../../types/maker';
 import {
   HAND_BEND_MIN,
@@ -1655,6 +1656,14 @@ export class ProceduralRigController {
   private runtimeLogicPreset: { preset: CustomMotionPreset; elapsed: number; fadeSec?: number } | null = null;
   private readonly chainBlendQuatsA = new Map<string, THREE.Quaternion>();
   private readonly chainBlendQuatsB = new Map<string, THREE.Quaternion>();
+  private readonly maskBaseQuats = new Map<string, THREE.Quaternion>();
+  private readonly maskBasePos = new Map<string, THREE.Vector3>();
+  private readonly scrubCrossfadeQuats = new Map<string, THREE.Quaternion>();
+  private readonly scrubCrossfadePos = new Map<string, THREE.Vector3>();
+  private readonly overlayMaskNodes = new Set<THREE.Object3D>();
+  private readonly breathSpineAngles: BonePoseAngles = [0, 0, 0];
+  private readonly breathChestAngles: BonePoseAngles = [0, 0, 0];
+  private readonly breathHeadAngles: BonePoseAngles = [0, 0, 0];
   private readonly transitionFromQuats = new Map<string, THREE.Quaternion>();
   private transitionFromHipsPos = new THREE.Vector3();
   private hasTransitionFromHipsPos = false;
@@ -2937,7 +2946,8 @@ export class ProceduralRigController {
    * Captures current live bone quaternions & hips height into the smoother and arms a
    * smooth time-based crossfade so driver switches (clip <-> procedural <-> custom) never snap.
    */
-  public syncSmoothFromLivePose() {
+  public syncSmoothFromLivePose(fadeSec = 0.24) {
+    const safeFade = THREE.MathUtils.clamp(fadeSec, 0.06, 0.65);
     this.allBones.forEach((b) => {
       b.smoothQuat.copy(b.node.quaternion);
       b.hasSmoothQuat = true;
@@ -2948,10 +2958,309 @@ export class ProceduralRigController {
       this.smoothHipsPos.copy(hipsCap.node.position);
       this.hasSmoothHipsPos = true;
     }
-    this.beginPoseTransition(0.24);
+    this.beginPoseTransition(safeFade);
     this.lastMotionDriverKey = '__clip__';
-    this.lastMotionBlendOutSec = 0.24;
+    this.lastMotionBlendOutSec = safeFade;
     this.hasLivePoseForTransition = true;
+  }
+
+  public enforceFootPlanting() {
+    this.pinFeetToGround();
+  }
+
+  public applySubtleBreathing(timeSec: number, intensity = 1) {
+    if (this.allBones.size === 0 || intensity <= 0.01) return;
+    const clamped = THREE.MathUtils.clamp(intensity, 0, 1.5);
+    const waveA = Math.sin(timeSec * 1.85);
+    const waveB = Math.sin(timeSec * 1.85 - 0.55);
+    const sway = Math.sin(timeSec * 0.72);
+    this.breathSpineAngles[0] = waveA * 0.85 * clamped;
+    this.breathSpineAngles[1] = 0;
+    this.breathSpineAngles[2] = sway * 0.35 * clamped;
+    this.breathChestAngles[0] = waveB * 1.35 * clamped;
+    this.breathChestAngles[1] = 0;
+    this.breathChestAngles[2] = -sway * 0.22 * clamped;
+    this.breathHeadAngles[0] = -waveB * 0.6 * clamped;
+    this.breathHeadAngles[1] = sway * 0.55 * clamped;
+    this.breathHeadAngles[2] = 0;
+
+    const spineName = this.settings.boneMap.spine ?? 'spine';
+    const chestName = this.settings.boneMap.chest ?? 'chest';
+    const headName = this.settings.boneMap.head ?? 'head';
+    this.applyCharSpaceAdditiveBoneAngles(spineName, this.breathSpineAngles);
+    this.applyCharSpaceAdditiveBoneAngles(chestName, this.breathChestAngles);
+    this.applyCharSpaceAdditiveBoneAngles(headName, this.breathHeadAngles);
+  }
+
+  private collectMaskedBoneNodes(mask: StoryAnimLayerMask, outSet: Set<THREE.Object3D>) {
+    outSet.clear();
+    if (mask === 'fullBody') {
+      this.allBones.forEach((b) => outSet.add(b.node));
+      return;
+    }
+    const addRole = (role: RigBoneRole) => {
+      const cap = this.resolvePresetBoneTarget(role);
+      if (cap) outSet.add(cap.node);
+    };
+    const addSkeletalHand = (side: 'left' | 'right') => {
+      const hand = this.skeletalHands[side];
+      if (!hand) return;
+      (['thumb', 'index', 'middle', 'ring', 'pinky'] as const).forEach((finger) => {
+        const segs = hand[finger];
+        for (let i = 0; i < segs.length; i++) {
+          outSet.add(segs[i].capture.node);
+        }
+      });
+    };
+
+    if (mask === 'legsOnly') {
+      addRole('hips');
+      addRole('leftUpperLeg');
+      addRole('leftLowerLeg');
+      addRole('leftFoot');
+      addRole('rightUpperLeg');
+      addRole('rightLowerLeg');
+      addRole('rightFoot');
+      return;
+    }
+    if (mask === 'headFace') {
+      addRole('neck');
+      addRole('head');
+      addRole('jaw');
+      addRole('leftEye');
+      addRole('rightEye');
+      addRole('leftUpperEyelid');
+      addRole('rightUpperEyelid');
+      addRole('leftLowerEyelid');
+      addRole('rightLowerEyelid');
+      addRole('leftBrow');
+      addRole('rightBrow');
+      addRole('upperTeeth');
+      addRole('lowerTeeth');
+      addRole('tongue');
+      return;
+    }
+    if (mask === 'upperBody') {
+      addRole('spine');
+      addRole('chest');
+      addRole('neck');
+      addRole('head');
+    }
+    // upperBody & armsOnly both include shoulders, arms, hands, and skeletal fingers
+    addRole('leftShoulder');
+    addRole('leftUpperArm');
+    addRole('leftLowerArm');
+    addRole('leftHand');
+    addRole('rightShoulder');
+    addRole('rightUpperArm');
+    addRole('rightLowerArm');
+    addRole('rightHand');
+    addSkeletalHand('left');
+    addSkeletalHand('right');
+  }
+
+  private mirrorPoseAcrossX() {
+    const mirrorPairs: [RigBoneRole, RigBoneRole][] = [
+      ['leftShoulder', 'rightShoulder'],
+      ['leftUpperArm', 'rightUpperArm'],
+      ['leftLowerArm', 'rightLowerArm'],
+      ['leftHand', 'rightHand'],
+      ['leftUpperLeg', 'rightUpperLeg'],
+      ['leftLowerLeg', 'rightLowerLeg'],
+      ['leftFoot', 'rightFoot'],
+    ];
+    const centerRoles: RigBoneRole[] = ['hips', 'spine', 'chest', 'neck', 'head'];
+
+    const readCharDelta = (cap: CapturedBone, out: THREE.Quaternion) => {
+      _qStep.copy(cap.restQuat).invert();
+      _qPoseA.copy(cap.node.quaternion).multiply(_qStep);
+      out.copy(cap.parentCharQuat).multiply(_qPoseA).multiply(cap.parentCharQuatInv);
+    };
+    const writeCharDelta = (cap: CapturedBone, qChar: THREE.Quaternion) => {
+      _qPoseB.copy(cap.parentCharQuatInv).multiply(qChar).multiply(cap.parentCharQuat);
+      cap.node.quaternion.copy(_qPoseB).multiply(cap.restQuat);
+    };
+
+    for (let i = 0; i < centerRoles.length; i++) {
+      const cap = this.resolvePresetBoneTarget(centerRoles[i]);
+      if (!cap) continue;
+      readCharDelta(cap, _qDeltaChar);
+      _qDeltaChar.set(_qDeltaChar.x, -_qDeltaChar.y, -_qDeltaChar.z, _qDeltaChar.w);
+      writeCharDelta(cap, _qDeltaChar);
+    }
+
+    for (let i = 0; i < mirrorPairs.length; i++) {
+      const capL = this.resolvePresetBoneTarget(mirrorPairs[i][0]);
+      const capR = this.resolvePresetBoneTarget(mirrorPairs[i][1]);
+      if (!capL && !capR) continue;
+      if (capL && capR) {
+        readCharDelta(capL, _qSavedArmA);
+        readCharDelta(capR, _qSavedArmB);
+        _qSavedArmA.set(_qSavedArmA.x, -_qSavedArmA.y, -_qSavedArmA.z, _qSavedArmA.w);
+        _qSavedArmB.set(_qSavedArmB.x, -_qSavedArmB.y, -_qSavedArmB.z, _qSavedArmB.w);
+        writeCharDelta(capR, _qSavedArmA);
+        writeCharDelta(capL, _qSavedArmB);
+      } else {
+        const single = capL ?? capR;
+        if (single) {
+          readCharDelta(single, _qDeltaChar);
+          _qDeltaChar.set(_qDeltaChar.x, -_qDeltaChar.y, -_qDeltaChar.z, _qDeltaChar.w);
+          writeCharDelta(single, _qDeltaChar);
+        }
+      }
+    }
+  }
+
+  private evaluateSlotRawAtLocalTime(
+    slot: CustomClipSlot,
+    timeSec: number,
+    speed: number,
+    holdPose: boolean,
+    mirror: boolean
+  ) {
+    const prevElapsed = this.elapsed;
+    const prevSlotElapsed = this.slotElapsed;
+    const prevAttackElapsed = this.attackElapsed;
+    const prevDrinkVis = this.drinkPropVisible;
+    const prevDrinkSip = this.drinkSipWeight;
+
+    const safeSpeed = Math.max(0.15, speed);
+    const effTime = Math.max(0, timeSec) * safeSpeed;
+    this.elapsed = effTime;
+    this.slotElapsed = effTime;
+    this.attackElapsed = effTime;
+
+    this.resetToRestPose();
+    const customPreset = this.getDefaultPresetForSlot(slot);
+    if (customPreset) {
+      const dur = Math.max(0.15, customPreset.duration);
+      const rawNorm = effTime / dur;
+      const tNorm = holdPose || !customPreset.loop ? Math.min(1, rawNorm) : rawNorm % 1;
+      this.applyCustomPresetAtTime(customPreset, tNorm);
+    } else {
+      this.evaluateProceduralSlotRaw(slot, effTime, 0.016, safeSpeed);
+    }
+
+    if (mirror) {
+      this.mirrorPoseAcrossX();
+    }
+
+    this.elapsed = prevElapsed;
+    this.slotElapsed = prevSlotElapsed;
+    this.attackElapsed = prevAttackElapsed;
+    this.drinkPropVisible = prevDrinkVis;
+    this.drinkSipWeight = prevDrinkSip;
+  }
+
+  public evaluateSlotAtTimeForMask(
+    slot: CustomClipSlot,
+    timeSec: number,
+    speed: number,
+    mask: StoryAnimLayerMask,
+    weight: number,
+    mirror = false,
+    holdPose = false
+  ) {
+    const w = THREE.MathUtils.clamp(weight, 0, 1);
+    if (w <= 0.001 || this.allBones.size === 0) return;
+
+    this.allBones.forEach((b, name) => {
+      let q = this.maskBaseQuats.get(name);
+      if (!q) {
+        q = b.node.quaternion.clone();
+        this.maskBaseQuats.set(name, q);
+      } else {
+        q.copy(b.node.quaternion);
+      }
+      let p = this.maskBasePos.get(name);
+      if (!p) {
+        p = b.node.position.clone();
+        this.maskBasePos.set(name, p);
+      } else {
+        p.copy(b.node.position);
+      }
+    });
+
+    this.evaluateSlotRawAtLocalTime(slot, timeSec, speed, holdPose, mirror);
+    this.collectMaskedBoneNodes(mask, this.overlayMaskNodes);
+    const allowHipsPos = mask === 'fullBody' || mask === 'legsOnly';
+
+    this.allBones.forEach((b, name) => {
+      const qBase = this.maskBaseQuats.get(name);
+      const pBase = this.maskBasePos.get(name);
+      if (!qBase || !pBase) return;
+
+      if (!this.overlayMaskNodes.has(b.node)) {
+        b.node.quaternion.copy(qBase);
+        b.node.position.copy(pBase);
+        return;
+      }
+
+      if (w < 0.999) {
+        _qPoseA.copy(qBase).slerp(b.node.quaternion, w);
+        b.node.quaternion.copy(_qPoseA);
+        if (allowHipsPos) {
+          b.node.position.lerpVectors(pBase, b.node.position, w);
+        } else {
+          b.node.position.copy(pBase);
+        }
+      } else if (!allowHipsPos) {
+        b.node.position.copy(pBase);
+      }
+
+      b.smoothQuat.copy(b.node.quaternion);
+      b.hasSmoothQuat = true;
+    });
+  }
+
+  public crossfadeScrubPoseFrom(
+    fromSlot: CustomClipSlot,
+    fromTimeSec: number,
+    fromSpeed: number,
+    fromHoldPose: boolean,
+    fromMirror: boolean,
+    blendAlpha: number
+  ) {
+    const a = smooth01(THREE.MathUtils.clamp(blendAlpha, 0, 1));
+    if (a >= 0.999 || this.allBones.size === 0) return;
+
+    this.allBones.forEach((b, name) => {
+      let q = this.scrubCrossfadeQuats.get(name);
+      if (!q) {
+        q = b.node.quaternion.clone();
+        this.scrubCrossfadeQuats.set(name, q);
+      } else {
+        q.copy(b.node.quaternion);
+      }
+      let p = this.scrubCrossfadePos.get(name);
+      if (!p) {
+        p = b.node.position.clone();
+        this.scrubCrossfadePos.set(name, p);
+      } else {
+        p.copy(b.node.position);
+      }
+    });
+
+    this.evaluateSlotRawAtLocalTime(
+      fromSlot,
+      fromTimeSec,
+      fromSpeed,
+      fromHoldPose,
+      fromMirror
+    );
+
+    this.allBones.forEach((b, name) => {
+      const qTarget = this.scrubCrossfadeQuats.get(name);
+      const pTarget = this.scrubCrossfadePos.get(name);
+      if (qTarget) {
+        b.node.quaternion.slerp(qTarget, a);
+        b.smoothQuat.copy(b.node.quaternion);
+        b.hasSmoothQuat = true;
+      }
+      if (pTarget) {
+        b.node.position.lerp(pTarget, a);
+      }
+    });
   }
 
   /**
@@ -4134,6 +4443,31 @@ export class ProceduralRigController {
     cap.node.quaternion.copy(_qDeltaLocal).multiply(cap.restQuat);
   }
 
+  /**
+   * Layers a character-space Euler delta [rxDeg, ryDeg, rzDeg] additively on top of
+   * a bone's current live animated pose without resetting the rest of the skeleton.
+   */
+  public applyCharSpaceAdditiveBoneAngles(boneName: string, angles: BonePoseAngles) {
+    const cap = this.resolvePresetBoneTarget(boneName);
+    if (!cap) return;
+    const [rxDeg, ryDeg, rzDeg] = angles;
+    if (Math.abs(rxDeg) < 0.05 && Math.abs(ryDeg) < 0.05 && Math.abs(rzDeg) < 0.05) {
+      return;
+    }
+    _euler.set(
+      THREE.MathUtils.degToRad(rxDeg),
+      THREE.MathUtils.degToRad(ryDeg),
+      THREE.MathUtils.degToRad(rzDeg),
+      'XYZ'
+    );
+    _qDeltaChar.setFromEuler(_euler);
+    _qDeltaLocal
+      .copy(cap.parentCharQuatInv)
+      .multiply(_qDeltaChar)
+      .multiply(cap.parentCharQuat);
+    cap.node.quaternion.premultiply(_qDeltaLocal);
+  }
+
   private resolvePresetBoneTarget(presetBoneName: string): CapturedBone | undefined {
     const direct = this.allBones.get(presetBoneName);
     if (direct) return direct;
@@ -4963,15 +5297,18 @@ export class ProceduralRigController {
       }
     };
 
+    const safeDt = Math.min(0.08, Math.max(0, dt));
     if (Math.abs(spreadDeg) < 0.25) {
       for (const role of roles) {
         const boneName = this.settings.boneMap[role];
         const cap = boneName ? this.allBones.get(boneName) : undefined;
         if (cap) restoreIfUnchanged(cap);
       }
+      this.applyActivePoseTransition(safeDt);
+      this.applyHeadLookOverlay(safeDt);
       this.updateSculptedHandGrips(dt, slot);
-      this.updateEyelidBlinks(Math.min(0.08, Math.max(0, dt)));
-      this.updateSpeechAnimation(dt, false);
+      this.updateEyelidBlinks(safeDt);
+      this.updateSpeechAnimation(dt, this.voiceOverride !== null);
       return;
     }
 
@@ -5019,9 +5356,11 @@ export class ProceduralRigController {
       cap.postClipQuat.copy(cap.node.quaternion);
       cap.hasPostClipQuat = true;
     }
+    this.applyActivePoseTransition(safeDt);
+    this.applyHeadLookOverlay(safeDt);
     this.updateSculptedHandGrips(dt, slot);
-    this.updateEyelidBlinks(Math.min(0.08, Math.max(0, dt)));
-    this.updateSpeechAnimation(dt, false);
+    this.updateEyelidBlinks(safeDt);
+    this.updateSpeechAnimation(dt, this.voiceOverride !== null);
   }
 
   private evaluateLogicChainStepRaw(

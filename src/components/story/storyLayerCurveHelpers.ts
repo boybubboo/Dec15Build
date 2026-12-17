@@ -5,6 +5,7 @@ import type {
   StoryCurveInterpolation,
   StoryHandPose,
   StoryKeyframeChannelCurve,
+  StoryMotionChainStep,
   StoryPuppetJointPose,
   StoryPuppetPartId,
   StorySceneItem,
@@ -670,22 +671,158 @@ export function evaluateLayeredCharacterPoseAndFace(
   };
 }
 
+function smoothstep01(u: number): number {
+  const c = clampNum(u, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+function calcSpanFadeWeight(
+  startTime: number,
+  durationNorm: number,
+  blendInSec: number,
+  blendOutSec: number,
+  timeNorm: number,
+  durationSec: number
+): number {
+  const dur = Math.max(0.5, durationSec);
+  const inNorm = Math.min(durationNorm * 0.45, Math.max(0.01, blendInSec) / dur);
+  const outNorm = Math.min(durationNorm * 0.45, Math.max(0.01, blendOutSec) / dur);
+  const relIn = inNorm > 0.0005 ? smoothstep01((timeNorm - startTime) / inNorm) : 1;
+  const relOut =
+    outNorm > 0.0005 ? smoothstep01((startTime + durationNorm - timeNorm) / outNorm) : 1;
+  return clampNum(Math.min(relIn, relOut), 0, 1);
+}
+
+export interface EvaluatedMotionOverlayClip {
+  step: StoryMotionChainStep;
+  mask: StoryAnimLayerMask;
+  weight: number;
+  localTimeSec: number;
+  localTimeNorm: number;
+}
+
+export interface EvaluatedOutgoingBaseClip {
+  slot: StorySceneItem['animSlot'];
+  speed: number;
+  mirror: boolean;
+  holdPose: boolean;
+  localTimeSec: number;
+  blendAlpha: number;
+}
+
 export function evaluateLayeredCharacterMotionAndFace(
   item: StorySceneItem,
   timeNorm: number,
   durationSec = 8
 ) {
+  const safeDur = Math.max(0.5, durationSec);
   const spans = resolveMotionChainSpans(item.motionChain ?? []);
-  const activeSpan = spans.find(
-    (s) => timeNorm >= s.startTime && timeNorm <= s.startTime + s.durationNorm
-  );
-  const layered = evaluateLayeredCharacterPoseAndFace(item, timeNorm, durationSec);
+
+  const baseSpans = spans.filter((s) => {
+    const mask = s.step.bodyMask ?? 'fullBody';
+    return mask === 'fullBody' || mask === 'legsOnly';
+  });
+  const overlaySpans = spans.filter((s) => {
+    const mask = s.step.bodyMask ?? 'fullBody';
+    return mask === 'upperBody' || mask === 'armsOnly' || mask === 'headFace';
+  });
+
+  // Pick the latest-starting active base span at timeNorm
+  let activeBaseIdx = -1;
+  for (let i = 0; i < baseSpans.length; i++) {
+    const s = baseSpans[i];
+    if (timeNorm >= s.startTime && timeNorm <= s.startTime + s.durationNorm) {
+      activeBaseIdx = i;
+    }
+  }
+  const activeSpan = activeBaseIdx >= 0 ? baseSpans[activeBaseIdx] : undefined;
+
+  // Compute smooth scrub crossfade info if we're within activeSpan's blendIn window
+  let outgoingBase: EvaluatedOutgoingBaseClip | null = null;
+  if (activeSpan && activeSpan.step.blendIn > 0.02) {
+    const inNorm = Math.min(
+      activeSpan.durationNorm * 0.5,
+      activeSpan.step.blendIn / safeDur
+    );
+    const intoSpan = timeNorm - activeSpan.startTime;
+    if (inNorm > 0.001 && intoSpan >= 0 && intoSpan < inNorm) {
+      const blendAlpha = smoothstep01(intoSpan / inNorm);
+      const prevSpan = activeBaseIdx > 0 ? baseSpans[activeBaseIdx - 1] : null;
+      if (prevSpan && activeSpan.startTime - (prevSpan.startTime + prevSpan.durationNorm) <= 0.12) {
+        const prevLocalSec = Math.max(
+          0,
+          (timeNorm - prevSpan.startTime) * safeDur * prevSpan.step.speed
+        );
+        outgoingBase = {
+          slot: prevSpan.step.slot,
+          speed: prevSpan.step.speed,
+          mirror: prevSpan.step.mirror,
+          holdPose: Boolean(prevSpan.step.holdPose),
+          localTimeSec: prevLocalSec,
+          blendAlpha,
+        };
+      } else if (activeSpan.startTime > 0.005) {
+        outgoingBase = {
+          slot: item.animSlot,
+          speed: item.animSpeed,
+          mirror: Boolean(item.animMirror),
+          holdPose: false,
+          localTimeSec: timeNorm * safeDur * item.animSpeed,
+          blendAlpha,
+        };
+      }
+    }
+  }
+
+  // Evaluate all overlapping upper-body / arms-only / head-only masked clips
+  const overlayClips: EvaluatedMotionOverlayClip[] = [];
+  for (const ov of overlaySpans) {
+    if (timeNorm < ov.startTime || timeNorm > ov.startTime + ov.durationNorm) continue;
+    const w = calcSpanFadeWeight(
+      ov.startTime,
+      ov.durationNorm,
+      ov.step.blendIn,
+      ov.step.blendOut,
+      timeNorm,
+      safeDur
+    );
+    if (w <= 0.005) continue;
+    const localTimeSec = Math.max(
+      0,
+      (timeNorm - ov.startTime) * safeDur * Math.max(0.1, ov.step.speed)
+    );
+    const localTimeNorm = clampNum(
+      (timeNorm - ov.startTime) / Math.max(0.01, ov.durationNorm),
+      0,
+      1
+    );
+    overlayClips.push({
+      step: ov.step,
+      mask: ov.step.bodyMask ?? 'upperBody',
+      weight: w,
+      localTimeSec,
+      localTimeNorm,
+    });
+  }
+
+  const activeLocalTimeNorm = activeSpan
+    ? clampNum((timeNorm - activeSpan.startTime) / Math.max(0.01, activeSpan.durationNorm), 0, 1)
+    : timeNorm;
+  const activeLocalTimeSec = activeSpan
+    ? Math.max(0, (timeNorm - activeSpan.startTime) * safeDur * Math.max(0.1, activeSpan.step.speed))
+    : timeNorm * safeDur * Math.max(0.1, item.animSpeed);
+
+  const layered = evaluateLayeredCharacterPoseAndFace(item, timeNorm, safeDur);
   return {
     slot: activeSpan ? activeSpan.step.slot : item.animSlot,
     speed: activeSpan ? activeSpan.step.speed : item.animSpeed,
     mirror: activeSpan ? activeSpan.step.mirror : Boolean(item.animMirror),
     holdPose: Boolean(activeSpan?.step.holdPose),
     activeStep: activeSpan?.step ?? null,
+    activeLocalTimeNorm,
+    activeLocalTimeSec,
+    outgoingBase,
+    overlayClips,
     expressionId: layered.expressionId,
     visemeId: layered.visemeId,
     puppetPose: layered.puppetPose,

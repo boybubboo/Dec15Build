@@ -12,6 +12,7 @@ export type AiStudioContextId =
   | 'plant'
   | 'tree'
   | 'cast'
+  | 'story'
   | 'interface'
   | 'audio';
 
@@ -319,7 +320,7 @@ export function subscribeOpenContextualAiModal(
 }
 
 export function resolveContextFromStage(selectedTab: StageTab): AiStudioContextId {
-  if (selectedTab === 'story') return 'motion';
+  if (selectedTab === 'story') return 'story';
   if (selectedTab === 'world') return 'world';
   if (selectedTab === 'cast') return 'cast';
   if (selectedTab === 'motion') return 'motion';

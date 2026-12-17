@@ -41,6 +41,7 @@ import {
   saveBlobToDesktop,
 } from '../../utils/storage/makerArchive';
 import { serializeSavePresetsFile } from '../../utils/vaults/presetVault';
+import { enrichCustomAssetVoiceMeta } from '../../three/animation/voiceDirector';
 import { formatRelativeTime } from '../ui/MakerUI';
 
 export type LoadSaveHubCategory =
@@ -229,6 +230,7 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
   );
   const [charFilename, setCharFilename] = useState<string>(selectedChar?.name ?? '');
   const [assignLoadedCharAsHero, setAssignLoadedCharAsHero] = useState(false);
+  const [replaceMatchingChar, setReplaceMatchingChar] = useState(true);
   const charLoadInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -332,15 +334,23 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
       if (!buffer || buffer.byteLength === 0) {
         throw new Error('Could not find the 3D model binary for this character in storage.');
       }
-      const archive = await buildCharacterArchive(selectedChar, buffer, charFilename);
+      const exportMeta = enrichCustomAssetVoiceMeta(selectedChar);
+      const archive = await buildCharacterArchive(exportMeta, buffer, charFilename);
       const outcome = await saveBlobToDesktop(archive.blob, archive.filename, {
         description: 'Maker Character Package (.character.zip)',
         accept: { 'application/zip': ['.zip'] },
       });
       if (outcome !== 'cancelled') {
+        const hasFace = Boolean(exportMeta.rigSettings?.proceduralFaceRig?.enabled);
+        const visemeCount = exportMeta.rigSettings?.visemeLibrary?.length ?? 0;
+        const moodCount = exportMeta.rigSettings?.voiceMoodPresets?.length ?? 0;
         setFeedback({
           kind: 'ok',
-          text: `Saved ${archive.filename} (${formatBytes(archive.zipBytes)}) with full face rig, eyes, socket fill, teeth, tongue & rig intact.`,
+          text: `Saved ${archive.filename} (${formatBytes(archive.zipBytes)}) with ${
+            hasFace ? 'eyeballs, eyelids, socket fill, teeth, tongue, face pins, ' : ''
+          }rig${visemeCount > 0 ? `, ${visemeCount} visemes` : ''}${
+            moodCount > 0 ? ` & ${moodCount} expressions` : ''
+          } intact.`,
         });
       }
     } catch (err) {
@@ -391,22 +401,39 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
     setBusy('char-load');
     setFeedback(null);
     try {
-      const imported = await store.importSavedCharacterZip(file);
+      const isRawGlb = /\.(glb|gltf)$/i.test(file.name);
+      const imported = await store.importSavedCharacterZip(file, {
+        replaceExisting: replaceMatchingChar,
+      });
       setSelectedCharId(imported.id);
       setCharFilename(imported.name);
+      store.setMotionAssetId(imported.id);
+      store.setMotionActorTarget({
+        kind: 'customAsset',
+        category: 'hero',
+        assetId: imported.id,
+        label: imported.name,
+      });
       if (assignLoadedCharAsHero && currentProject) {
         store.updateProject(`assign ${imported.name} as hero`, (proj) => ({
           ...proj,
           heroCustomAssetId: imported.id,
         }));
       }
+      const faceOn = Boolean(imported.rigSettings?.proceduralFaceRig?.enabled);
+      const visemes = imported.rigSettings?.visemeLibrary?.length ?? 0;
+      const moods = imported.rigSettings?.voiceMoodPresets?.length ?? 0;
       setFeedback({
         kind: 'ok',
-        text: `Loaded "${imported.name}"${
-          imported.rigSettings?.proceduralFaceRig?.enabled
-            ? ' with eyes, eyelids, socket fill, teeth, tongue & face rig restored'
-            : ''
-        }${assignLoadedCharAsHero && currentProject ? ' and assigned as Active Hero' : ''}.`,
+        text: isRawGlb
+          ? `Imported raw 3D model "${imported.name}" (.glb mesh only — no Maker face rig or visemes). To restore eyes, teeth, tongue, pins & visemes, load its .character.zip file.`
+          : `Loaded "${imported.name}"${
+              faceOn
+                ? ' with eyes, eyelids, socket fill, teeth, tongue, face pins'
+                : ' with rig settings'
+            }${visemes > 0 ? `, ${visemes} visemes` : ''}${
+              moods > 0 ? `, ${moods} expressions` : ''
+            } restored${assignLoadedCharAsHero && currentProject ? ' and assigned as Active Hero' : ''}.`,
         actionLabel: 'Open in Motion Maker',
         onAction: () => {
           onClose();
@@ -1045,11 +1072,18 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
                             {selectedChar.animationClips.length === 1 ? '' : 's'} ·{' '}
                             {(selectedChar.customAnimations ?? []).length} custom motion
                             {(selectedChar.customAnimations ?? []).length === 1 ? '' : 's'}
+                            {(() => {
+                              const enriched = enrichCustomAssetVoiceMeta(selectedChar);
+                              const vCount = enriched.rigSettings?.visemeLibrary?.length ?? 0;
+                              const mCount = enriched.rigSettings?.voiceMoodPresets?.length ?? 0;
+                              if (!vCount && !mCount) return '';
+                              return ` · ${vCount} visemes · ${mCount} expressions`;
+                            })()}
                           </div>
                           {selectedChar.rigSettings?.proceduralFaceRig?.enabled && (
                             <div className="text-[11px] font-semibold text-[#20B46A]">
                               Includes eyeballs, eyelids, eye socket fill, teeth/fangs, tongue,
-                              expression pins &amp; saved closed mouth
+                              expression pins, visemes &amp; saved closed mouth (requires .character.zip)
                             </div>
                           )}
                         </div>
@@ -1114,7 +1148,7 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
                           </span>
                         </div>
                         <span className="text-[11px] text-slate-500 dark:text-[#949BB0]">
-                          Standalone mesh for Blender, Tripo, or external 3D editors
+                          Raw GLB mesh only (Blender/Tripo) — does NOT keep Maker eyes, teeth, tongue, pins or visemes
                         </span>
                       </button>
                     </div>
@@ -1124,24 +1158,35 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
 
               {/* Load Character Section */}
               <section className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#12151E] p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <FolderOpen size={15} className="text-[#F59E0B]" />
                     <h3 className="text-xs font-extrabold uppercase tracking-wider">
                       Load Character
                     </h3>
                   </div>
-                  {currentProject && (
+                  <div className="flex flex-wrap items-center gap-3">
                     <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-[#A3ACBF] cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={assignLoadedCharAsHero}
-                        onChange={(e) => setAssignLoadedCharAsHero(e.target.checked)}
+                        checked={replaceMatchingChar}
+                        onChange={(e) => setReplaceMatchingChar(e.target.checked)}
                         className="accent-[#20B46A] w-3.5 h-3.5"
                       />
-                      <span>Set as Active Hero on load</span>
+                      <span>Update matching character in project</span>
                     </label>
-                  )}
+                    {currentProject && (
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-[#A3ACBF] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={assignLoadedCharAsHero}
+                          onChange={(e) => setAssignLoadedCharAsHero(e.target.checked)}
+                          className="accent-[#20B46A] w-3.5 h-3.5"
+                        />
+                        <span>Set as Active Hero on load</span>
+                      </label>
+                    )}
+                  </div>
                 </div>
 
                 <input

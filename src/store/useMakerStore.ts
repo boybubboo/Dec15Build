@@ -264,12 +264,14 @@ import {
 } from '../utils/terrain';
 import { runTerrainErosion } from '../three/world/terrainErosion';
 import {
+  enrichCustomAssetVoiceMeta,
   hydrateMoodPresetList,
   hydratePhonemeLibrary,
   saveCharacterMouthIntensity,
   saveLibraryAsDefault,
   saveMoodPresetsForCharacter,
 } from '../three/animation/voiceDirector';
+import { cloneProceduralFaceRigSettings } from '../three/facialRig/proceduralFaceRig';
 
 import {
   loadProjectsSnapshotFromIDB,
@@ -290,6 +292,8 @@ import {
 interface HistorySnapshot {
   label: string;
   projects: GameProject[];
+  coalesceKey?: string;
+  recordedAtMs?: number;
 }
 
 export interface IdeaSuggestion {
@@ -315,6 +319,8 @@ export function useMakerStore() {
     () => loadInitialViewportQuality().terrainQuality
   );
   const [customAssets, setCustomAssets] = useState<CustomAssetMeta[]>([]);
+  const customAssetsRef = useRef<CustomAssetMeta[]>(customAssets);
+  customAssetsRef.current = customAssets;
   const [customTextures, setCustomTextures] = useState<CustomTextureAssetMeta[]>([]);
   const [savedPresets, setSavedPresets] = useState<SavePresetEntry[]>([]);
   const [showingAssetVault, setShowingAssetVault] = useState(false);
@@ -918,18 +924,45 @@ export function useMakerStore() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
+  const syncImportedCharacterRuntime = useCallback((savedMeta: CustomAssetMeta) => {
+    evictCachedAsset(savedMeta.id);
+    if (savedMeta.rigSettings) {
+      const rs = savedMeta.rigSettings;
+      const actorKey = `customAsset:${savedMeta.id}`;
+      if (Array.isArray(rs.visemeLibrary) && rs.visemeLibrary.length > 0) {
+        saveLibraryAsDefault(hydratePhonemeLibrary(rs.visemeLibrary), actorKey, savedMeta.name);
+      }
+      if (typeof rs.visemeMouthIntensity === 'number' && Number.isFinite(rs.visemeMouthIntensity)) {
+        saveCharacterMouthIntensity(rs.visemeMouthIntensity, actorKey, savedMeta.name);
+      }
+      if (Array.isArray(rs.voiceMoodPresets) && rs.voiceMoodPresets.length > 0) {
+        saveMoodPresetsForCharacter(hydrateMoodPresetList(rs.voiceMoodPresets), actorKey, savedMeta.name);
+      }
+    }
+    if (savedMeta.thumbnailDataUrl) {
+      setCustomAssetThumbnailCache(savedMeta.id, savedMeta.thumbnailDataUrl);
+    }
+  }, []);
+
   const uploadCustomGlb = useCallback(
     async (file: File, category: AssetCategory): Promise<CustomAssetMeta> => {
       const { meta, buffer } = await parseUploadedGlbFile(file, category);
       await saveAssetRecord(meta, buffer);
-      setCustomAssets((prev) => [meta, ...prev]);
+      setCustomAssets((prev) => {
+        const next = [meta, ...prev];
+        customAssetsRef.current = next;
+        return next;
+      });
       return meta;
     },
     []
   );
 
   const importSavedCharacterZip = useCallback(
-    async (file: File): Promise<CustomAssetMeta> => {
+    async (
+      file: File,
+      opts?: { replaceExisting?: boolean; replaceAssetId?: string }
+    ): Promise<CustomAssetMeta> => {
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
         return await uploadCustomGlb(file, 'character');
@@ -940,39 +973,83 @@ export function useMakerStore() {
       const { meta, buffer } = await parseCharacterArchiveZip(file);
       const existing = await listAssetMetas();
       const existingIds = new Set(existing.map((a) => a.id));
-      const nextId = existingIds.has(meta.id) ? uid() : meta.id;
+      let nextId = meta.id;
+      if (opts?.replaceAssetId) {
+        nextId = opts.replaceAssetId;
+      } else if (existingIds.has(meta.id)) {
+        nextId = opts?.replaceExisting === false ? uid() : meta.id;
+      }
+      const normalizedRigSettings = meta.rigSettings
+        ? {
+            ...meta.rigSettings,
+            ...(meta.rigSettings.proceduralFaceRig
+              ? {
+                  proceduralFaceRig: cloneProceduralFaceRigSettings(
+                    meta.rigSettings.proceduralFaceRig
+                  ),
+                }
+              : {}),
+          }
+        : undefined;
       const savedMeta: CustomAssetMeta = {
         ...meta,
         id: nextId,
+        ...(normalizedRigSettings ? { rigSettings: normalizedRigSettings } : {}),
         createdAt: new Date().toISOString(),
       };
       await saveAssetRecord(savedMeta, buffer);
-      if (savedMeta.rigSettings) {
-        const rs = savedMeta.rigSettings;
-        const actorKey = `customAsset:${savedMeta.id}`;
-        if (Array.isArray(rs.visemeLibrary) && rs.visemeLibrary.length > 0) {
-          saveLibraryAsDefault(hydratePhonemeLibrary(rs.visemeLibrary), actorKey, savedMeta.name);
-        }
-        if (typeof rs.visemeMouthIntensity === 'number' && Number.isFinite(rs.visemeMouthIntensity)) {
-          saveCharacterMouthIntensity(rs.visemeMouthIntensity, actorKey, savedMeta.name);
-        }
-        if (Array.isArray(rs.voiceMoodPresets) && rs.voiceMoodPresets.length > 0) {
-          saveMoodPresetsForCharacter(hydrateMoodPresetList(rs.voiceMoodPresets), actorKey, savedMeta.name);
-        }
-      }
-      if (savedMeta.thumbnailDataUrl) {
-        setCustomAssetThumbnailCache(savedMeta.id, savedMeta.thumbnailDataUrl);
-      }
-      setCustomAssets((prev) => [savedMeta, ...prev.filter((a) => a.id !== savedMeta.id)]);
+      syncImportedCharacterRuntime(savedMeta);
+      setCustomAssets((prev) => {
+        const next = [savedMeta, ...prev.filter((a) => a.id !== savedMeta.id)];
+        customAssetsRef.current = next;
+        return next;
+      });
       return savedMeta;
     },
-    [uploadCustomGlb]
+    [syncImportedCharacterRuntime, uploadCustomGlb]
   );
 
   const updateCustomAssetMeta = useCallback(async (meta: CustomAssetMeta) => {
-    await updateAssetMetaRecord(meta);
-    setCustomAssets((prev) => prev.map((a) => (a.id === meta.id ? meta : a)));
+    const latest = customAssetsRef.current.find((a) => a.id === meta.id);
+    const merged: CustomAssetMeta =
+      latest && meta.rigSettings && latest.rigSettings
+        ? {
+            ...meta,
+            rigSettings: {
+              ...latest.rigSettings,
+              ...meta.rigSettings,
+            },
+          }
+        : meta;
+    setCustomAssets((prev) => {
+      const next = prev.map((a) => (a.id === merged.id ? merged : a));
+      customAssetsRef.current = next;
+      return next;
+    });
+    await updateAssetMetaRecord(merged);
   }, []);
+
+  const patchCustomAssetMeta = useCallback(
+    async (
+      assetId: string,
+      updater: (current: CustomAssetMeta) => CustomAssetMeta
+    ): Promise<CustomAssetMeta | null> => {
+      const current = customAssetsRef.current.find((a) => a.id === assetId);
+      if (!current) return null;
+      const nextMeta = updater(current);
+      setCustomAssets((prev) => {
+        const existing = prev.find((a) => a.id === assetId) ?? current;
+        const resolved = existing === current ? nextMeta : updater(existing);
+        const nextList = prev.map((a) => (a.id === assetId ? resolved : a));
+        customAssetsRef.current = nextList;
+        return nextList;
+      });
+      const finalMeta = customAssetsRef.current.find((a) => a.id === assetId) ?? nextMeta;
+      await updateAssetMetaRecord(finalMeta);
+      return finalMeta;
+    },
+    []
+  );
 
   const saveGeneratedAsset = useCallback(
     async (opts: {
@@ -1174,13 +1251,40 @@ export function useMakerStore() {
   const activeWorldRegionOrigin = activeWorldRegion?.origin;
 
   const commit = useCallback(
-    (label: string, mutator: (prev: GameProject[]) => GameProject[], recordUndo = true) => {
+    (
+      label: string,
+      mutator: (prev: GameProject[]) => GameProject[],
+      recordUndo:
+        | boolean
+        | { recordUndo?: boolean; coalesceKey?: string; coalesceWindowMs?: number } = true
+    ) => {
+      const shouldRecord =
+        typeof recordUndo === 'boolean' ? recordUndo : recordUndo.recordUndo !== false;
+      const coalesceKey = typeof recordUndo === 'object' ? recordUndo.coalesceKey : undefined;
+      const coalesceWindowMs =
+        typeof recordUndo === 'object' ? recordUndo.coalesceWindowMs ?? 600 : 600;
       hasUserMutatedProjectsRef.current = true;
       setProjects((prev) => {
         const next = measureStateUpdate(`commit:${label}`, () => mutator(prev));
         if (next === prev) return prev;
-        if (recordUndo) {
-          setPast((h) => [...h.slice(-(MAX_UNDO_HISTORY - 1)), { label, projects: prev }]);
+        if (shouldRecord) {
+          const now = Date.now();
+          setPast((h) => {
+            const top = h[h.length - 1];
+            if (
+              coalesceKey &&
+              top &&
+              top.coalesceKey === coalesceKey &&
+              typeof top.recordedAtMs === 'number' &&
+              now - top.recordedAtMs <= coalesceWindowMs
+            ) {
+              return [...h.slice(0, -1), { ...top, label, recordedAtMs: now }];
+            }
+            return [
+              ...h.slice(-(MAX_UNDO_HISTORY - 1)),
+              { label, projects: prev, coalesceKey, recordedAtMs: now },
+            ];
+          });
           setFuture([]);
         }
         return next;
@@ -1350,7 +1454,13 @@ export function useMakerStore() {
   );
 
   const updateProject = useCallback(
-    (undoLabel: string, updater: (project: GameProject) => GameProject, recordUndo = true) => {
+    (
+      undoLabel: string,
+      updater: (project: GameProject) => GameProject,
+      recordUndo:
+        | boolean
+        | { recordUndo?: boolean; coalesceKey?: string; coalesceWindowMs?: number } = true
+    ) => {
       if (!currentProjectID) return;
       commit(
         undoLabel,
@@ -4310,6 +4420,24 @@ export function useMakerStore() {
       project.storybook?.epilogueVoice,
     ]);
     const usedAudioIds = collectReferencedAudioIds(project.levels);
+    for (const item of project.storyScene?.items ?? []) {
+      if (item.actorTarget?.kind === 'customAsset' && item.actorTarget.assetId) {
+        usedIds.add(item.actorTarget.assetId);
+      }
+      if (item.customAssetId) usedIds.add(item.customAssetId);
+      if (item.audioClipId) usedAudioIds.add(item.audioClipId);
+      if (item.speechAudioClipId) usedAudioIds.add(item.speechAudioClipId);
+    }
+    for (const savedSet of project.savedStorySets ?? []) {
+      for (const item of savedSet.items ?? []) {
+        if (item.actorTarget?.kind === 'customAsset' && item.actorTarget.assetId) {
+          usedIds.add(item.actorTarget.assetId);
+        }
+        if (item.customAssetId) usedIds.add(item.customAssetId);
+        if (item.audioClipId) usedAudioIds.add(item.audioClipId);
+        if (item.speechAudioClipId) usedAudioIds.add(item.speechAudioClipId);
+      }
+    }
     return { usedIds, usedTexIds, usedVoiceIds, usedAudioIds };
   }, []);
 
@@ -4321,9 +4449,11 @@ export function useMakerStore() {
       const audioClips: ExportedAudioBundle[] = [];
       if (includeAssets) {
         const { usedIds, usedTexIds, usedVoiceIds, usedAudioIds } = collectProjectResourceIds(project);
+        const latestAssets = customAssetsRef.current;
         for (const assetId of usedIds) {
-          const meta = customAssets.find((a) => a.id === assetId);
-          if (!meta) continue;
+          const rawMeta = latestAssets.find((a) => a.id === assetId);
+          if (!rawMeta) continue;
+          const meta = enrichCustomAssetVoiceMeta(rawMeta);
           const blob = await getAssetBlob(assetId);
           if (!blob) continue;
           assets.push({
@@ -4397,10 +4527,23 @@ export function useMakerStore() {
           for (const entry of parsed.assets as ExportedAssetBundle[]) {
             if (entry?.meta?.id && entry.base64Glb) {
               const buffer = base64ToArrayBuffer(entry.base64Glb);
-              await saveAssetRecord(entry.meta, buffer);
+              const normalizedMeta: CustomAssetMeta = entry.meta.rigSettings?.proceduralFaceRig
+                ? {
+                    ...entry.meta,
+                    rigSettings: {
+                      ...entry.meta.rigSettings,
+                      proceduralFaceRig: cloneProceduralFaceRigSettings(
+                        entry.meta.rigSettings.proceduralFaceRig
+                      ),
+                    },
+                  }
+                : entry.meta;
+              await saveAssetRecord(normalizedMeta, buffer);
+              syncImportedCharacterRuntime(normalizedMeta);
             }
           }
           const refreshed = await listAssetMetas();
+          customAssetsRef.current = refreshed;
           setCustomAssets(refreshed);
         }
 
@@ -4490,9 +4633,11 @@ export function useMakerStore() {
 
       if (includeAssets) {
         const { usedIds, usedTexIds, usedVoiceIds, usedAudioIds } = collectProjectResourceIds(project);
+        const latestAssets = customAssetsRef.current;
         for (const assetId of usedIds) {
-          const meta = customAssets.find((a) => a.id === assetId);
-          if (!meta) continue;
+          const rawMeta = latestAssets.find((a) => a.id === assetId);
+          if (!rawMeta) continue;
+          const meta = enrichCustomAssetVoiceMeta(rawMeta);
           const buffer = await getAssetBlob(assetId);
           if (!buffer) continue;
           assets.push({ meta, buffer });
@@ -4575,9 +4720,11 @@ export function useMakerStore() {
       const assets: ExportedAssetBundle[] = [];
       const textures: ExportedTextureBundle[] = [];
       const voiceOvers: ExportedVoiceBundle[] = [];
+      const latestAssets = customAssetsRef.current;
       for (const assetId of usedAssetIds) {
-        const meta = customAssets.find((a) => a.id === assetId);
-        if (!meta) continue;
+        const rawMeta = latestAssets.find((a) => a.id === assetId);
+        if (!rawMeta) continue;
+        const meta = enrichCustomAssetVoiceMeta(rawMeta);
         const blob = await getAssetBlob(assetId);
         if (!blob) continue;
         assets.push({ meta, base64Glb: arrayBufferToBase64(blob) });
@@ -4620,10 +4767,23 @@ export function useMakerStore() {
         for (const entry of assets) {
           if (entry?.meta?.id && entry.base64Glb) {
             const buffer = base64ToArrayBuffer(entry.base64Glb);
-            await saveAssetRecord(entry.meta, buffer);
+            const normalizedMeta: CustomAssetMeta = entry.meta.rigSettings?.proceduralFaceRig
+              ? {
+                  ...entry.meta,
+                  rigSettings: {
+                    ...entry.meta.rigSettings,
+                    proceduralFaceRig: cloneProceduralFaceRigSettings(
+                      entry.meta.rigSettings.proceduralFaceRig
+                    ),
+                  },
+                }
+              : entry.meta;
+            await saveAssetRecord(normalizedMeta, buffer);
+            syncImportedCharacterRuntime(normalizedMeta);
           }
         }
         const refreshed = await listAssetMetas();
+        customAssetsRef.current = refreshed;
         setCustomAssets(refreshed);
       }
       if (Array.isArray(textures) && textures.length > 0) {
@@ -4723,6 +4883,20 @@ export function useMakerStore() {
         if (includeAssets) {
           if (fullGame.heroCustomAssetId) usedIds.add(fullGame.heroCustomAssetId);
           fullGame.levels.forEach(collectLevelAssets);
+          for (const item of fullGame.storyScene?.items ?? []) {
+            if (item.actorTarget?.kind === 'customAsset' && item.actorTarget.assetId) {
+              usedIds.add(item.actorTarget.assetId);
+            }
+            if (item.customAssetId) usedIds.add(item.customAssetId);
+          }
+          for (const savedSet of fullGame.savedStorySets ?? []) {
+            for (const item of savedSet.items ?? []) {
+              if (item.actorTarget?.kind === 'customAsset' && item.actorTarget.assetId) {
+                usedIds.add(item.actorTarget.assetId);
+              }
+              if (item.customAssetId) usedIds.add(item.customAssetId);
+            }
+          }
         }
         const totalEnts = fullGame.levels.reduce((s, l) => s + l.entities.length, 0);
         summary = `${fullGame.levels.length} level${fullGame.levels.length === 1 ? '' : 's'} · ${totalEnts} entities`;
@@ -5328,6 +5502,7 @@ export function useMakerStore() {
     importSavePresetsFile,
     uploadCustomGlb,
     updateCustomAssetMeta,
+    patchCustomAssetMeta,
     saveGeneratedAsset,
     removeCustomAsset,
     uploadCustomTexture,
@@ -5362,7 +5537,7 @@ export function useMakerStore() {
     openMotionStudio: (assetId?: string, initialSection?: MotionStudioSection) => {
       if (assetId) {
         setMotionAssetId(assetId);
-        const found = customAssets.find((a) => a.id === assetId);
+        const found = customAssetsRef.current.find((a) => a.id === assetId);
         setMotionActorTarget({
           kind: 'customAsset',
           category: 'hero',
@@ -5518,6 +5693,7 @@ export function useMakerStore() {
     canUndo: past.length > 0,
     canRedo: future.length > 0,
     undoLabel: past[past.length - 1]?.label ?? '',
+    redoLabel: future[0]?.label ?? '',
     undo,
     redo,
     openProject,

@@ -9,6 +9,13 @@ export type StoryLeftTab = 'scene' | 'assets' | 'animate' | 'layers' | 'look';
 
 export type StoryFps = 24 | 30 | 60;
 
+export interface StoryViewportStats {
+  totalTriangles: number;
+  selectedTriangles: number;
+  vramMb: number;
+  cpuPct: number;
+}
+
 export type StoryCurveInterpolation = 'linear' | 'smooth' | 'snappy' | 'stepped';
 
 export interface StoryKeyframeChannelCurve {
@@ -113,6 +120,28 @@ export interface StoryMotionChainStep {
   durationNorm?: number;
   /** Freezes final frame pose across the clip span */
   holdPose?: boolean;
+  /** Which body region this motion clip drives ('fullBody' default, or 'upperBody'/'armsOnly'/'headFace'/'legsOnly' to layer over another clip) */
+  bodyMask?: StoryAnimLayerMask;
+}
+
+export interface StoryLivingLifeSettings {
+  enabled: boolean;
+  autoBlink: boolean;
+  eyeSaccades: boolean;
+  breathing: boolean;
+  dialogueHeadMotion: boolean;
+  lookAtTargetId?: string | null;
+}
+
+export function createDefaultLivingLife(): StoryLivingLifeSettings {
+  return {
+    enabled: true,
+    autoBlink: true,
+    eyeSaccades: true,
+    breathing: true,
+    dialogueHeadMotion: true,
+    lookAtTargetId: null,
+  };
 }
 
 export type StoryMaterialFinish =
@@ -130,6 +159,9 @@ export interface StoryCameraItem {
   fov: number;
   locked?: boolean;
   dofEnabled?: boolean;
+  dofFocusDistance?: number;
+  dofFocalLength?: number;
+  dofBokehScale?: number;
   lookAtItemId?: string | null;
 }
 
@@ -160,6 +192,11 @@ export interface StoryLookSettings {
   skyColor: string;
   renderStyle: StoryRenderStyle;
   contrast: number;
+  godRaysEnabled?: boolean;
+  godRaysIntensity?: number;
+  bloomEnabled?: boolean;
+  bloomIntensity?: number;
+  vignetteEnabled?: boolean;
 }
 
 export interface StorySceneKeyframe {
@@ -259,6 +296,10 @@ export interface StorySceneItem {
   visemeId?: string;
   dialogueText?: string;
   speechAudioClipId?: string;
+  dialogueStartNorm?: number;
+  dialogueDurationNorm?: number;
+  /** Natural eye saccades, auto-blinking, subtle breathing, look-at target, and speech emphasis */
+  livingLife?: StoryLivingLifeSettings;
   /** Puppet manipulation state */
   puppetMode?: 'FK' | 'IK';
   puppetSymmetry?: boolean;
@@ -297,6 +338,22 @@ export interface StorySceneState {
   cameraLookCues?: StoryCameraLookCue[];
   beats?: StoryBeatMarker[];
   look: StoryLookSettings;
+  visemeStrength?: number;
+  customVisemeOverrides?: Record<string, Partial<MouthShape>>;
+}
+
+export interface StorySavedSetPreset {
+  id: string;
+  name: string;
+  createdAt: string;
+  thumbnailDataUrl?: string;
+  cameras: StoryCameraItem[];
+  lights: StoryLightItem[];
+  activeCameraId: string;
+  items: StorySceneItem[];
+  look: StoryLookSettings;
+  worldImported: boolean;
+  duration: number;
   visemeStrength?: number;
   customVisemeOverrides?: Record<string, Partial<MouthShape>>;
 }
@@ -344,6 +401,11 @@ export function createDefaultStoryLook(): StoryLookSettings {
     skyColor: '#0A1F13',
     renderStyle: 'pbr',
     contrast: 1.0,
+    godRaysEnabled: false,
+    godRaysIntensity: 0.72,
+    bloomEnabled: true,
+    bloomIntensity: 0.35,
+    vignetteEnabled: false,
   };
 }
 
@@ -385,6 +447,7 @@ export function createDefaultStoryScene(): StorySceneState {
         expressionId: 'neutral',
         visemeId: 'rest',
         dialogueText: '',
+        livingLife: createDefaultLivingLife(),
         puppetMode: 'FK',
         puppetSymmetry: false,
         puppetClamp: true,

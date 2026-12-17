@@ -24,6 +24,7 @@ import type {
   ObjectMechanism,
   ObjectAttachBodyPart,
   RigBoneRole,
+  StoryAnimLayerMask,
   StylizedCanopyConfig,
   VertexPaintStroke,
   VisualStyleId,
@@ -101,6 +102,25 @@ export interface CustomModelInstance {
   setRuntimeLogicPreset: (cfg: { preset: CustomMotionPreset; elapsed: number; fadeSec?: number } | null) => void;
   setSpeechOwnerKey: (ownerKey: string | null) => void;
   isDrinkPropVisible: () => boolean;
+  evaluateMaskedOverlay?: (
+    slot: CustomClipSlot,
+    timeSec: number,
+    speed: number,
+    mask: StoryAnimLayerMask,
+    weight: number,
+    mirror?: boolean,
+    holdPose?: boolean
+  ) => void;
+  crossfadeScrubFrom?: (
+    fromSlot: CustomClipSlot,
+    fromTimeSec: number,
+    fromSpeed: number,
+    fromHoldPose: boolean,
+    fromMirror: boolean,
+    blendAlpha: number
+  ) => void;
+  applyBreathing?: (timeSec: number, intensity?: number) => void;
+  enforceFootPlanting?: () => void;
 }
 
 const loader = new GLTFLoader();
@@ -1552,7 +1572,7 @@ function instantiateFromCached(
       if (shouldUseClip(slot)) {
         if (instance.activeDriver !== 'clip' || prevSlot !== slot || !activeClipAction?.isRunning()) {
           if (instance.activeDriver === 'procedural' || instance.activeDriver === 'custom') {
-            proceduralRig?.resetToRestPose();
+            proceduralRig?.syncSmoothFromLivePose(Math.max(0.14, fadeSec));
           }
           playClipForSlot(slot, fadeSec);
         }
@@ -1562,7 +1582,7 @@ function instantiateFromCached(
         (hasCustomDefaultForSlot(slot) || proceduralRig.hasMappedBones() || activeTestOverride)
       ) {
         if (instance.activeDriver === 'clip' && mixer) {
-          proceduralRig.syncSmoothFromLivePose();
+          proceduralRig.syncSmoothFromLivePose(Math.max(0.14, fadeSec));
           mixer.stopAllAction();
           activeClipAction = null;
         }
@@ -1587,7 +1607,7 @@ function instantiateFromCached(
       const spd = baseAnimSpeed * speedMultiplier;
       if (activeTestOverride && proceduralRig) {
         if (instance.activeDriver === 'clip' && mixer) {
-          proceduralRig.syncSmoothFromLivePose();
+          proceduralRig.syncSmoothFromLivePose(0.18);
           mixer.stopAllAction();
           activeClipAction = null;
         }
@@ -1601,8 +1621,12 @@ function instantiateFromCached(
 
       if (shouldUseClip(instance.currentSlot)) {
         if (instance.activeDriver !== 'clip') {
-          proceduralRig?.resetToRestPose();
-          playClipForSlot(instance.currentSlot, 0.14);
+          if (instance.activeDriver === 'procedural' || instance.activeDriver === 'custom') {
+            proceduralRig?.syncSmoothFromLivePose(0.22);
+          } else {
+            proceduralRig?.resetToRestPose();
+          }
+          playClipForSlot(instance.currentSlot, 0.22);
           instance.activeDriver = 'clip';
         }
         const safeStep = Math.min(0.05, Math.max(0, dt)) * THREE.MathUtils.clamp(spd, 0.15, 2.2);
@@ -1710,6 +1734,25 @@ function instantiateFromCached(
     },
     isDrinkPropVisible() {
       return proceduralRig?.isDrinkPropVisible() ?? false;
+    },
+    evaluateMaskedOverlay(slot, timeSec, speed, mask, weight, mirror = false, holdPose = false) {
+      proceduralRig?.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose);
+    },
+    crossfadeScrubFrom(fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha) {
+      proceduralRig?.crossfadeScrubPoseFrom(
+        fromSlot,
+        fromTimeSec,
+        fromSpeed,
+        fromHoldPose,
+        fromMirror,
+        blendAlpha
+      );
+    },
+    applyBreathing(timeSec, intensity = 1) {
+      proceduralRig?.applySubtleBreathing(timeSec, intensity);
+    },
+    enforceFootPlanting() {
+      proceduralRig?.enforceFootPlanting();
     },
   };
 

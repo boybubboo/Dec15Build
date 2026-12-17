@@ -7,7 +7,6 @@ import {
   User,
 } from 'lucide-react';
 import type {
-  StoryHandGesturePresetId,
   StoryHandPose,
   StoryPuppetJointPose,
   StoryPuppetPartId,
@@ -31,9 +30,9 @@ export interface StoryMannequinPoserProps {
     pose: Partial<StoryPuppetJointPose>,
     mirrorOpposite?: boolean
   ) => void;
-  onResetPuppetJoint: (charId: string, partId: StoryPuppetPartId) => void;
-  onResetAllPuppetJoints: () => void;
-  onUpdateHandPose: (
+  onResetPuppetJoint?: (charId: string, partId: StoryPuppetPartId) => void;
+  onResetAllPuppetJoints?: () => void;
+  onUpdateHandPose?: (
     charId: string,
     side: 'left' | 'right',
     pose: Partial<StoryHandPose>,
@@ -85,12 +84,9 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
   hideTabSwitcher = false,
 }) => {
   const [internalTab, setInternalTab] = useState<'body' | 'hands'>('body');
-  const activeTab = controlledTab ?? internalTab;
-  const setActiveTab = (next: 'body' | 'hands') => {
-    setInternalTab(next);
-    onChangeTab?.(next);
-  };
-  const [activeHandSide, setActiveHandSide] = useState<'left' | 'right'>('right');
+  const currentTab = controlledTab ?? internalTab;
+  const setTab = onChangeTab ?? setInternalTab;
+
   const [hoveredPart, setHoveredPart] = useState<string | null>(null);
   const svgDragRef = useRef<{
     partId: StoryPuppetPartId;
@@ -111,10 +107,6 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
   }
 
   const puppetPose = character.puppetPose ?? {};
-  const currentHandPose: StoryHandPose =
-    (activeHandSide === 'left' ? character.handPoses?.left : character.handPoses?.right) ??
-    DEFAULT_HAND_POSE;
-
   const currentPartDef = activePartId
     ? STORY_PUPPET_PARTS.find((p) => p.id === activePartId) ?? null
     : null;
@@ -122,61 +114,46 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
     ? puppetPose[activePartId] ?? EMPTY_PUPPET_JOINT_POSE
     : EMPTY_PUPPET_JOINT_POSE;
 
-  const handleApplyGesturePreset = (presetId: StoryHandGesturePresetId) => {
-    const preset = STORY_HAND_GESTURE_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    onUpdateHandPose(character.id, activeHandSide, { ...preset.pose });
-  };
-
   return (
     <div className="space-y-3">
-      {/* Tab Switcher: Full Body Mannequin vs Hand & Fingers */}
+      {/* Optional In-Poser Tab Switcher (when not hidden by parent) */}
       {!hideTabSwitcher && (
-        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[#C3D7C0]/70 dark:bg-[#13241A] border border-[#365B43]">
+        <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#C3D7C0]/70 dark:bg-[#13241A] border border-[#365B43]">
           <button
             type="button"
-            onClick={() => setActiveTab('body')}
-            title="Body Mannequin"
-            aria-label="Body Mannequin"
-            className={`py-1.5 px-2 rounded-lg text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition-colors ${
-              activeTab === 'body'
+            onClick={() => setTab('body')}
+            className={`flex-1 py-1.5 px-2 rounded-md text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors ${
+              currentTab === 'body'
                 ? 'bg-[#F3C454] text-[#171C18] shadow-sm'
                 : 'text-slate-700 dark:text-[#DCE8DC] hover:text-[#F3C454]'
             }`}
           >
             <User size={13} />
-            <span>Body Mannequin</span>
+            <span>Body</span>
           </button>
           <button
             type="button"
             onClick={() => {
-              setActiveTab('hands');
-              if (activePartId === 'leftHand') {
-                setActiveHandSide('left');
-              } else if (activePartId === 'rightHand') {
-                setActiveHandSide('right');
-              } else {
-                onSelectPart(activeHandSide === 'left' ? 'leftHand' : 'rightHand');
+              setTab('hands');
+              if (activePartId !== 'leftHand' && activePartId !== 'rightHand') {
+                onSelectPart('rightHand');
               }
             }}
-            title="Hand & Fingers"
-            aria-label="Hand & Fingers"
-            className={`py-1.5 px-2 rounded-lg text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition-colors ${
-              activeTab === 'hands'
+            className={`flex-1 py-1.5 px-2 rounded-md text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors ${
+              currentTab === 'hands'
                 ? 'bg-[#F3C454] text-[#171C18] shadow-sm'
                 : 'text-slate-700 dark:text-[#DCE8DC] hover:text-[#F3C454]'
             }`}
           >
             <Hand size={13} />
-            <span>Hand &amp; Fingers</span>
+            <span>Hands</span>
           </button>
         </div>
       )}
 
-      {/* ===================== VIEW 1: BODY MANNEQUIN ===================== */}
-      {activeTab === 'body' && (
-        <div className="space-y-3">
-          {/* Interactive Anatomical SVG Mannequin Graphic */}
+      {/* 1. BODY VIEW: Interactive Anatomical SVG Mannequin Graphic */}
+      {currentTab === 'body' && (
+        <>
           <div className="relative rounded-2xl bg-[#E6F0E4]/80 dark:bg-[#15251B] border-2 border-[#365B43] p-2 flex flex-col items-center select-none overflow-hidden">
             <div className="w-full flex items-center justify-between text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3] mb-1 px-1">
               <span>Click or drag joint</span>
@@ -423,354 +400,275 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
               );
             })}
           </div>
-
-        </div>
+        </>
       )}
 
-      {/* ===================== VIEW 2: HAND & FINGERS ===================== */}
-      {activeTab === 'hands' && (
-        <div className="space-y-3">
-          {/* Side Selector: Left Hand vs Right Hand */}
-          <div className="flex items-center justify-between gap-2 bg-[#E6F0E4]/70 dark:bg-[#15251B] p-1.5 rounded-xl border border-[#365B43]">
-            <span className="text-xs font-black text-slate-800 dark:text-[#DCE8DC]">
-              Hand Target:
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveHandSide('left');
-                  onSelectPart('leftHand');
-                }}
-                className={`px-3 py-1 rounded-lg text-xs font-extrabold border transition-colors ${
-                  activeHandSide === 'left'
-                    ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
-                    : 'bg-[#C3D7C0]/60 dark:bg-[#13241A] text-slate-700 dark:text-[#DCE8DC] border-[#365B43]'
-                }`}
-              >
-                Left Hand
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveHandSide('right');
-                  onSelectPart('rightHand');
-                }}
-                className={`px-3 py-1 rounded-lg text-xs font-extrabold border transition-colors ${
-                  activeHandSide === 'right'
-                    ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
-                    : 'bg-[#C3D7C0]/60 dark:bg-[#13241A] text-slate-700 dark:text-[#DCE8DC] border-[#365B43]'
-                }`}
-              >
-                Right Hand
-              </button>
-            </div>
-          </div>
+      {/* 2. HANDS VIEW: Full Hand & Finger Poser Tool & Presets */}
+      {currentTab === 'hands' && (() => {
+        const side: 'left' | 'right' = activePartId === 'leftHand' ? 'left' : 'right';
+        const handPose: StoryHandPose =
+          (side === 'left' ? character.handPoses?.left : character.handPoses?.right) ??
+          DEFAULT_HAND_POSE;
+        const oppositeSide: 'left' | 'right' = side === 'left' ? 'right' : 'left';
 
-          {/* Hand Gesture Presets */}
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-[#DCE8DC] flex items-center justify-between">
-              <span>Hand Gesture Presets</span>
-              <span className="text-[10px] font-normal text-slate-500">Quick 1-Click Pose</span>
+        return (
+          <div className="space-y-2.5">
+            {/* Hand Target & Quick Actions */}
+            <div className="flex items-center justify-between gap-1.5 bg-[#E6F0E4]/80 dark:bg-[#15251B] p-1.5 rounded-xl border border-[#365B43]">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onSelectPart('leftHand')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black inline-flex items-center gap-1 border transition-colors ${
+                    side === 'left'
+                      ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+                      : 'bg-[#C3D7C0]/60 dark:bg-[#13241A] text-slate-700 dark:text-[#DCE8DC] border-[#365B43]'
+                  }`}
+                >
+                  <Hand size={11} className={side === 'left' ? 'text-[#171C18]' : 'text-[#D99B26] dark:text-[#F3C454]'} />
+                  <span>Left Hand</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectPart('rightHand')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black inline-flex items-center gap-1 border transition-colors ${
+                    side === 'right'
+                      ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+                      : 'bg-[#C3D7C0]/60 dark:bg-[#13241A] text-slate-700 dark:text-[#DCE8DC] border-[#365B43]'
+                  }`}
+                >
+                  <Hand size={11} className={side === 'right' ? 'text-[#171C18]' : 'text-[#D99B26] dark:text-[#F3C454]'} />
+                  <span>Right Hand</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onUpdateHandPose) {
+                      onUpdateHandPose(character.id, oppositeSide, { ...handPose }, false);
+                    }
+                  }}
+                  title="Copy this pose to the opposite hand"
+                  aria-label="Copy to opposite hand"
+                  className="p-1.5 rounded-lg bg-[#C3D7C0]/60 dark:bg-[#13241A] text-slate-700 dark:text-[#DCE8DC] border border-[#365B43] hover:text-[#F3C454] transition-colors"
+                >
+                  <FlipHorizontal2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onUpdateHandPose) {
+                      onUpdateHandPose(
+                        character.id,
+                        side,
+                        { ...DEFAULT_HAND_POSE },
+                        character.puppetSymmetry
+                      );
+                    }
+                  }}
+                  title="Reset hand to relaxed pose"
+                  aria-label="Reset hand"
+                  className="p-1.5 rounded-lg bg-[#C3D7C0]/60 dark:bg-[#13241A] text-slate-700 dark:text-[#DCE8DC] border border-[#365B43] hover:text-[#F2545B] transition-colors"
+                >
+                  <RotateCcw size={12} />
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {STORY_HAND_GESTURE_PRESETS.map((preset) => {
-                const isActive = currentHandPose.preset === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleApplyGesturePreset(preset.id)}
-                    title={preset.description}
-                    className={`p-2 rounded-xl border-2 text-left transition-colors flex flex-col justify-between ${
-                      isActive
-                        ? 'bg-[#F3C454]/25 border-[#F3C454]'
-                        : 'bg-[#E6F0E4]/70 dark:bg-[#15251B] border-[#365B43]/80 hover:border-[#F3C454]/70'
-                    }`}
+
+            {/* Gesture Presets Grid */}
+            <div className="space-y-1">
+              <div className="text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-[#DCE8DC] flex items-center justify-between px-0.5">
+                <span>Gesture Presets</span>
+                <span className="text-[9px] text-slate-500">1-Click</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {STORY_HAND_GESTURE_PRESETS.map((gp) => {
+                  const active = handPose.preset === gp.id;
+                  return (
+                    <button
+                      key={gp.id}
+                      type="button"
+                      onClick={() => {
+                        if (onUpdateHandPose) {
+                          onUpdateHandPose(
+                            character.id,
+                            side,
+                            { ...gp.pose, preset: gp.id },
+                            character.puppetSymmetry
+                          );
+                        }
+                      }}
+                      title={gp.description}
+                      className={`p-1.5 rounded-lg text-left border transition-colors ${
+                        active
+                          ? 'bg-[#F3C454] text-[#171C18] border-[#171C18] font-black'
+                          : 'bg-[#E6F0E4]/80 dark:bg-[#15251B] text-slate-700 dark:text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+                      }`}
+                    >
+                      <div className="text-[10px] font-extrabold truncate">{gp.shortLabel}</div>
+                      <div className="text-[8px] opacity-75 truncate">{gp.label}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Global Hand Curl & Splay */}
+            <div className="p-2 rounded-xl bg-[#E6F0E4]/80 dark:bg-[#15251B] border-2 border-[#365B43] space-y-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center justify-between text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1">
+                    <Sparkles size={11} className="text-[#D99B26] dark:text-[#F3C454]" />
+                    <span>Global Finger Curl</span>
+                  </span>
+                  <span className="font-mono text-[11px] font-extrabold text-[#D99B26] dark:text-[#F3C454]">
+                    {Math.round(handPose.fingerBend * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={handPose.fingerBend}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (onUpdateHandPose) {
+                      onUpdateHandPose(
+                        character.id,
+                        side,
+                        {
+                          fingerBend: v,
+                          thumbBend: v,
+                          indexBend: v,
+                          middleBend: v,
+                          ringBend: v,
+                          pinkyBend: v,
+                          preset: undefined,
+                        },
+                        character.puppetSymmetry
+                      );
+                    }
+                  }}
+                  className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
+                />
+              </div>
+
+              {/* Splay */}
+              <div className="space-y-0.5 pt-1.5 border-t border-[#365B43]/50">
+                <div className="flex items-center justify-between text-[11px] font-bold">
+                  <span>Finger Splay / Spread</span>
+                  <div className="flex items-center gap-1">
+                    <span className="font-mono text-[11px] text-[#D99B26] dark:text-[#F3C454]">
+                      {Math.round((handPose.splay ?? 0) * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onUpdateHandPose) {
+                          onUpdateHandPose(
+                            character.id,
+                            side,
+                            { splay: 0 },
+                            character.puppetSymmetry
+                          );
+                        }
+                      }}
+                      className="px-1 py-0.2 rounded text-[9px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43]"
+                    >
+                      0
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={-0.5}
+                  max={0.5}
+                  step={0.01}
+                  value={handPose.splay ?? 0}
+                  onChange={(e) => {
+                    if (onUpdateHandPose) {
+                      onUpdateHandPose(
+                        character.id,
+                        side,
+                        { splay: Number(e.target.value) },
+                        character.puppetSymmetry
+                      );
+                    }
+                  }}
+                  className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
+                />
+              </div>
+            </div>
+
+            {/* Individual Finger Sliders */}
+            <div className="p-2 rounded-xl bg-[#E6F0E4]/80 dark:bg-[#15251B] border-2 border-[#365B43] space-y-1.5">
+              <div className="text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-[#DCE8DC]">
+                Individual Fingers
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  { key: 'thumbBend' as const, label: 'Thumb', val: handPose.thumbBend },
+                  { key: 'indexBend' as const, label: 'Index', val: handPose.indexBend },
+                  { key: 'middleBend' as const, label: 'Middle', val: handPose.middleBend },
+                  { key: 'ringBend' as const, label: 'Ring', val: handPose.ringBend },
+                  { key: 'pinkyBend' as const, label: 'Pinky', val: handPose.pinkyBend },
+                ].map(({ key, label, val }) => (
+                  <div
+                    key={key}
+                    className="p-1 rounded-lg bg-[#D1E2CE]/60 dark:bg-[#0F1C14] border border-[#365B43]/70 space-y-0.5"
                   >
-                    <div className="text-xs font-black truncate text-slate-900 dark:text-white">
-                      {preset.shortLabel}
+                    <div className="flex items-center justify-between text-[10px] font-bold">
+                      <span>{label}</span>
+                      <div className="flex items-center gap-1">
+                        <span className="font-mono text-[10px] text-[#D99B26] dark:text-[#F3C454]">
+                          {Math.round(val * 100)}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onUpdateHandPose) {
+                              onUpdateHandPose(
+                                character.id,
+                                side,
+                                { [key]: 0, preset: undefined },
+                                character.puppetSymmetry
+                              );
+                            }
+                          }}
+                          className="px-1 py-0.2 rounded text-[8px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43]"
+                        >
+                          0
+                        </button>
+                      </div>
                     </div>
-                    <div className="text-[9px] text-slate-600 dark:text-[#9CB0A3] truncate">
-                      {preset.label}
-                    </div>
-                  </button>
-                );
-              })}
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={val}
+                      onChange={(e) => {
+                        if (onUpdateHandPose) {
+                          onUpdateHandPose(
+                            character.id,
+                            side,
+                            { [key]: Number(e.target.value), preset: undefined },
+                            character.puppetSymmetry
+                          );
+                        }
+                      }}
+                      className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
-
-          {/* Global Hand Curl & Splay */}
-          <div className="p-3 rounded-2xl bg-[#D1E2CE]/80 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span className="inline-flex items-center gap-1.5">
-                  <Sparkles size={12} className="text-[#D99B26] dark:text-[#F3C454]" />
-                  <span>Global Finger Curl</span>
-                </span>
-                <span className="font-mono text-xs font-extrabold text-[#D99B26] dark:text-[#F3C454]">
-                  {Math.round(currentHandPose.fingerBend * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={currentHandPose.fingerBend}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  onUpdateHandPose(character.id, activeHandSide, {
-                    fingerBend: val,
-                    thumbBend: val,
-                    indexBend: val,
-                    middleBend: val,
-                    ringBend: val,
-                    pinkyBend: val,
-                    preset: undefined,
-                  });
-                }}
-                className="w-full accent-[#F3C454] cursor-pointer h-2 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
-              />
-            </div>
-
-            {/* Finger Splay / Spread */}
-            <div className="space-y-1 pt-2 border-t border-[#365B43]/60">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>Finger Splay / Spread</span>
-                <span className="font-mono text-xs font-extrabold text-[#D99B26] dark:text-[#F3C454]">
-                  {Math.round((currentHandPose.splay ?? 0) * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={-0.5}
-                max={0.5}
-                step={0.01}
-                value={currentHandPose.splay ?? 0}
-                onChange={(e) =>
-                  onUpdateHandPose(character.id, activeHandSide, {
-                    splay: Number(e.target.value),
-                  })
-                }
-                className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
-              />
-            </div>
-          </div>
-
-          {/* Individual Finger Sliders: Target One Finger at a Time */}
-          <div className="p-3 rounded-2xl bg-[#D1E2CE]/80 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
-            <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-[#DCE8DC]">
-              <span>Individual Finger Bends</span>
-              <span className="text-[10px] font-mono text-slate-500">0..100%</span>
-            </div>
-
-            {/* Thumb */}
-            <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>Thumb Bend</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs text-[#D99B26] dark:text-[#F3C454]">
-                    {Math.round(currentHandPose.thumbBend * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateHandPose(character.id, activeHandSide, { thumbBend: 0, preset: undefined })
-                    }
-                    className="px-1.5 py-0.2 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43]"
-                  >
-                    0
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={currentHandPose.thumbBend}
-                onChange={(e) =>
-                  onUpdateHandPose(character.id, activeHandSide, {
-                    thumbBend: Number(e.target.value),
-                    preset: undefined,
-                  })
-                }
-                className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
-              />
-            </div>
-
-            {/* Index */}
-            <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>Index Finger</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs text-[#D99B26] dark:text-[#F3C454]">
-                    {Math.round(currentHandPose.indexBend * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateHandPose(character.id, activeHandSide, { indexBend: 0, preset: undefined })
-                    }
-                    className="px-1.5 py-0.2 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43]"
-                  >
-                    0
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={currentHandPose.indexBend}
-                onChange={(e) =>
-                  onUpdateHandPose(character.id, activeHandSide, {
-                    indexBend: Number(e.target.value),
-                    preset: undefined,
-                  })
-                }
-                className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
-              />
-            </div>
-
-            {/* Middle */}
-            <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>Middle Finger</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs text-[#D99B26] dark:text-[#F3C454]">
-                    {Math.round(currentHandPose.middleBend * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateHandPose(character.id, activeHandSide, { middleBend: 0, preset: undefined })
-                    }
-                    className="px-1.5 py-0.2 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43]"
-                  >
-                    0
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={currentHandPose.middleBend}
-                onChange={(e) =>
-                  onUpdateHandPose(character.id, activeHandSide, {
-                    middleBend: Number(e.target.value),
-                    preset: undefined,
-                  })
-                }
-                className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
-              />
-            </div>
-
-            {/* Ring */}
-            <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>Ring Finger</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs text-[#D99B26] dark:text-[#F3C454]">
-                    {Math.round(currentHandPose.ringBend * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateHandPose(character.id, activeHandSide, { ringBend: 0, preset: undefined })
-                    }
-                    className="px-1.5 py-0.2 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43]"
-                  >
-                    0
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={currentHandPose.ringBend}
-                onChange={(e) =>
-                  onUpdateHandPose(character.id, activeHandSide, {
-                    ringBend: Number(e.target.value),
-                    preset: undefined,
-                  })
-                }
-                className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
-              />
-            </div>
-
-            {/* Pinky */}
-            <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span>Pinky Finger</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs text-[#D99B26] dark:text-[#F3C454]">
-                    {Math.round(currentHandPose.pinkyBend * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateHandPose(character.id, activeHandSide, { pinkyBend: 0, preset: undefined })
-                    }
-                    className="px-1.5 py-0.2 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43]"
-                  >
-                    0
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={currentHandPose.pinkyBend}
-                onChange={(e) =>
-                  onUpdateHandPose(character.id, activeHandSide, {
-                    pinkyBend: Number(e.target.value),
-                    preset: undefined,
-                  })
-                }
-                className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
-              />
-            </div>
-          </div>
-
-          {/* Quick Mirror & Reset for Hand */}
-          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#365B43]/60">
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateHandPose(
-                  character.id,
-                  activeHandSide === 'left' ? 'right' : 'left',
-                  { ...currentHandPose },
-                  false
-                )
-              }
-              className="px-2.5 py-1.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold hover:border-[#F3C454] inline-flex items-center gap-1.5"
-            >
-              <FlipHorizontal2 size={12} />
-              <span>Copy to Opposite Hand</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateHandPose(character.id, activeHandSide, { ...DEFAULT_HAND_POSE })
-              }
-              className="px-2.5 py-1.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold hover:border-[#F3C454] inline-flex items-center gap-1.5"
-            >
-              <RotateCcw size={12} />
-              <span>Reset Hand</span>
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

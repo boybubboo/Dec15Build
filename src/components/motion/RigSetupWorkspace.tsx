@@ -288,13 +288,13 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
 
   const updateRig = (patch: Partial<CustomRigSettings>) => {
     if (!selectedAsset) return;
-    void store.updateCustomAssetMeta({
-      ...selectedAsset,
+    void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+      ...cur,
       rigSettings: {
-        ...effectiveRig,
+        ...(cur.rigSettings ?? effectiveRig),
         ...patch,
       },
-    });
+    }));
   };
 
   const updateBoneRole = (role: RigBoneRole, boneName: string) => {

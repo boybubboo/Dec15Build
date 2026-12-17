@@ -131,6 +131,18 @@ export const AI_CONTEXT_META: Record<AiStudioContextId, AiContextMeta> = {
       'Alert goat headbutt ram: lower horns low, paw the ground then burst forward',
     ],
   },
+  story: {
+    id: 'story',
+    title: 'Story Director AI',
+    tagline: 'Turns a short script or scene direction into blocked character movement, layered upper/lower-body clips, eye-lines, dialogue timing, camera cuts, beats, and lighting mood.',
+    accentHex: '#20B46A',
+    saveAreaLabel: 'Direct Story Timeline',
+    starterPrompts: [
+      '10s glade conversation: Nigel walks over to his mossy log, sits down while waving excitedly and talking about a kite scheme while Tiny stays seated shaking his head with a smirk, Golden Hour look with 3 camera cuts',
+      '8s celebratory reunion: Both characters look at each other, wave hello, jump playfully, and celebrate with a wide establishing cut then warm close-up',
+      '12s dramatic reveal: Character enters cautiously at Dusk fog, pauses to look right at camera with surprised brow, speaks warning line, cut to tight dramatic close-up',
+    ],
+  },
   logic: {
     id: 'logic',
     title: 'Logic & Multi-Level Planner AI',
@@ -1772,6 +1784,79 @@ TARGET SCHEMA (Level Score, Zones, Gameplay SFX Slots & Trigger Rules):
           "pan": number (-0.7..0.7)
         }
       ]
+    }
+  ]
+}`;
+
+    case 'story':
+      return `STORY STUDIO AI DIRECTOR INSTRUCTIONS:
+You are directing a 3D animated storybook/cinematic scene in Story Studio! Study snapshot.characters (names, IDs, current positions) and snapshot.objects carefully and return a complete, playable Story timeline script.
+- ALWAYS reference existing character names/IDs from snapshot.characters.
+- LAYERED BODY MASKS: You can combine a full-body stance (e.g. "mot_sit" or "mot_idle" with bodyMask: "fullBody") WITH overlapping upper-body gesture overlays ("mot_talk", "mot_wave" with bodyMask: "upperBody" or "armsOnly") at the SAME time! Use blendIn/blendOut ~0.25..0.4s so clips crossfade seamlessly without snaps.
+- AVAILABLE MOTION PRESETS (use exact presetId):
+  "mot_idle" (slot idle), "mot_sit" (slot sit), "mot_walk" (slot walk), "mot_walk_brisk" (slot walk), "mot_run" (slot run), "mot_sprint" (slot run), "mot_jump" (slot jump), "mot_action" (slot attack), "mot_wave" (slot wave), "mot_talk" (slot talk), "mot_dance" (slot dance).
+- AVAILABLE EXPRESSIONS: "neutral" | "happy" | "surprised" | "angry" | "sad" | "confused" | "smirk" | "excited".
+- AVAILABLE LOOK MOODS: "forestGlade" (volumetric sun shafts & clearing backdrop) | "studioNeutral" | "daylight" | "goldenHour" | "overcast" | "dramatic".
+- LOOK-AT TARGETS: Set lookAtTargetName to the other character's exact name (or "camera") so eyes & head track naturally!
+
+TARGET SCHEMA (Story Director Timeline Script):
+{
+  "summary": string,
+  "durationSec": number (4..45),
+  "lookPresetId": "forestGlade" | "studioNeutral" | "daylight" | "goldenHour" | "overcast" | "dramatic",
+  "godRaysEnabled"?: boolean,
+  "dofEnabled"?: boolean,
+  "characters": [
+    {
+      "characterId"?: string (from snapshot.characters if available),
+      "characterName": string,
+      "expressionId": "neutral" | "happy" | "surprised" | "angry" | "sad" | "confused" | "smirk" | "excited",
+      "lookAtTargetName": string | null ("camera" or another item/character name or null),
+      "dialogueText"?: string (spoken line for automatic viseme lip-sync & speech head acting),
+      "dialogueStartSec"?: number,
+      "dialogueDurationSec"?: number,
+      "livingLife"?: {
+        "autoBlink": boolean,
+        "eyeSaccades": boolean,
+        "breathing": boolean,
+        "dialogueHeadMotion": boolean
+      },
+      "motionSteps": [
+        {
+          "presetId": "mot_idle" | "mot_sit" | "mot_walk" | "mot_walk_brisk" | "mot_run" | "mot_sprint" | "mot_jump" | "mot_action" | "mot_wave" | "mot_talk" | "mot_dance",
+          "startSec": number,
+          "durationSec": number,
+          "bodyMask": "fullBody" | "upperBody" | "armsOnly" | "headFace" | "legsOnly",
+          "speed"?: number (0.5..1.8),
+          "blendIn"?: number (0.12..0.5),
+          "blendOut"?: number (0.12..0.5),
+          "holdPose"?: boolean,
+          "mirror"?: boolean
+        }
+      ],
+      "pathPoints": [
+        {
+          "timeSec": number,
+          "position": [number, number, number],
+          "rotationDeg": [number, number, number],
+          "hold"?: boolean
+        }
+      ]
+    }
+  ],
+  "cameraCuts": [
+    {
+      "timeSec": number,
+      "label": string,
+      "targetCharacterName"?: string,
+      "framing": "wide" | "medium" | "closeup" | "lowAngle"
+    }
+  ],
+  "beats": [
+    {
+      "timeSec": number,
+      "label": string,
+      "color"?: "#F3C454" | "#2BB673" | "#38BDF8" | "#F472B6"
     }
   ]
 }`;

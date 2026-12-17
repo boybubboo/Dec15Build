@@ -18,6 +18,13 @@ import type {
   StorySceneItem,
   StorySceneKeyframe,
 } from '../../types/maker';
+import {
+  autoTimeWords,
+  NEUTRAL_MOUTH,
+  resolveMouthAt,
+  type DialogueWord,
+  type MouthShape,
+} from '../../three/animation/voiceDirector';
 
 export type StoryAssetPreviewTarget =
   | {
@@ -466,6 +473,11 @@ export const STORY_LOOK_PRESETS: StoryLookPresetDef[] = [
       fogColor: '#0A1F13',
       skyColor: '#0A1F13',
       contrast: 1.0,
+      godRaysEnabled: false,
+      godRaysIntensity: 0.45,
+      bloomEnabled: true,
+      bloomIntensity: 0.32,
+      vignetteEnabled: false,
     },
   },
   {
@@ -484,6 +496,35 @@ export const STORY_LOOK_PRESETS: StoryLookPresetDef[] = [
       fogColor: '#9ED0EC',
       skyColor: '#3E7CA6',
       contrast: 1.02,
+      godRaysEnabled: false,
+      godRaysIntensity: 0.55,
+      bloomEnabled: true,
+      bloomIntensity: 0.36,
+      vignetteEnabled: false,
+    },
+  },
+  {
+    id: 'forestGlade',
+    label: 'Forest Glade',
+    summary: 'Volumetric sunset shafts & mist',
+    swatchA: '#1D422A',
+    swatchB: '#F8B86A',
+    keyColor: '#FFD396',
+    keyIntensity: 2.25,
+    patch: {
+      sunAngleDeg: 24,
+      exposure: 1.08,
+      ambientFill: 0.92,
+      fogDensity: 0.28,
+      fogColor: '#584B3C',
+      skyColor: '#253328',
+      backdropId: 'forestClearing',
+      contrast: 1.1,
+      godRaysEnabled: true,
+      godRaysIntensity: 0.92,
+      bloomEnabled: true,
+      bloomIntensity: 0.44,
+      vignetteEnabled: true,
     },
   },
   {
@@ -502,6 +543,11 @@ export const STORY_LOOK_PRESETS: StoryLookPresetDef[] = [
       fogColor: '#693B2A',
       skyColor: '#2B1A24',
       contrast: 1.15,
+      godRaysEnabled: true,
+      godRaysIntensity: 0.68,
+      bloomEnabled: true,
+      bloomIntensity: 0.42,
+      vignetteEnabled: true,
     },
   },
   {
@@ -520,6 +566,11 @@ export const STORY_LOOK_PRESETS: StoryLookPresetDef[] = [
       fogColor: '#4E626E',
       skyColor: '#33434D',
       contrast: 0.86,
+      godRaysEnabled: false,
+      godRaysIntensity: 0.3,
+      bloomEnabled: false,
+      bloomIntensity: 0.2,
+      vignetteEnabled: false,
     },
   },
   {
@@ -538,6 +589,11 @@ export const STORY_LOOK_PRESETS: StoryLookPresetDef[] = [
       fogColor: '#0A131C',
       skyColor: '#070E14',
       contrast: 1.32,
+      godRaysEnabled: true,
+      godRaysIntensity: 0.78,
+      bloomEnabled: true,
+      bloomIntensity: 0.48,
+      vignetteEnabled: true,
     },
   },
 ];
@@ -986,3 +1042,118 @@ export function buildQuickSceneObjectDefaults(): {
     },
   ];
 }
+
+export interface StoryDialoguePerformanceTrack {
+  words: DialogueWord[];
+  durationSec: number;
+  hasQuestion: boolean;
+  hasExclamation: boolean;
+}
+
+export function estimateDialogueDurationSec(text: string): number {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 0;
+  return clampNum(Math.max(1.1, words.length * 0.36 + 0.35), 1.0, 24);
+}
+
+export function buildDialoguePerformanceTrack(
+  text: string,
+  durationSec?: number,
+  audioEnv?: Float32Array | null
+): StoryDialoguePerformanceTrack {
+  const clean = text.trim();
+  if (!clean) {
+    return {
+      words: [],
+      durationSec: 0,
+      hasQuestion: false,
+      hasExclamation: false,
+    };
+  }
+  const dur = Math.max(0.6, durationSec ?? estimateDialogueDurationSec(clean));
+  const words = autoTimeWords(clean, [[0, dur]], dur, audioEnv);
+  return {
+    words,
+    durationSec: dur,
+    hasQuestion: /\?\s*$/.test(clean) || clean.includes('?'),
+    hasExclamation: /!\s*$/.test(clean) || clean.includes('!'),
+  };
+}
+
+export function evaluateDialoguePerformanceAtSec(
+  track: StoryDialoguePerformanceTrack,
+  localSec: number,
+  audioEnv?: Float32Array | null,
+  customVisemeOverrides?: Record<string, Partial<MouthShape>>
+): {
+  speaking: boolean;
+  mouth: MouthShape;
+  energy: number;
+  headPitchMod: number;
+  headYawMod: number;
+  headRollMod: number;
+  browRaiseMod: number;
+} {
+  if (track.words.length === 0 || localSec < 0 || localSec > track.durationSec + 0.15) {
+    return {
+      speaking: false,
+      mouth: NEUTRAL_MOUTH,
+      energy: 0,
+      headPitchMod: 0,
+      headYawMod: 0,
+      headRollMod: 0,
+      browRaiseMod: 0,
+    };
+  }
+  const res = resolveMouthAt(track.words, localSec);
+  const mouth: MouthShape = customVisemeOverrides?.rest
+    ? { ...res.shape }
+    : res.shape;
+
+  // Compute syllable/audio energy (0..1)
+  let envSample = 0;
+  if (audioEnv && audioEnv.length > 0 && track.durationSec > 0.05) {
+    const idx = Math.min(
+      audioEnv.length - 1,
+      Math.max(0, Math.floor((localSec / track.durationSec) * audioEnv.length))
+    );
+    envSample = clampNum(audioEnv[idx] ?? 0, 0, 1);
+  }
+  const mouthOpenEnergy = clampNum(
+    (mouth.openAh ?? 0) * 0.65 + (mouth.wideEe ?? 0) * 0.25 + (mouth.roundOo ?? 0) * 0.3,
+    0,
+    1
+  );
+  const energy = res.speaking ? Math.max(mouthOpenEnergy, envSample * 0.95) : envSample * 0.45;
+
+  const progress = clampNum(localSec / Math.max(0.4, track.durationSec), 0, 1);
+  const phrasePulse = Math.sin(localSec * 5.2) * 0.5 + 0.5;
+  const wordAccent = res.speaking ? energy * (0.65 + 0.35 * phrasePulse) : 0;
+
+  // Emphatic head nod on stressed vowels, slight inquisitive tilt for questions, energetic nod for exclamations
+  const exclaimScale = track.hasExclamation ? 1.35 : 1.0;
+  const questionLift = track.hasQuestion && progress > 0.65 ? (progress - 0.65) / 0.35 : 0;
+  const headPitchMod =
+    res.speaking
+      ? (wordAccent * 0.075 * exclaimScale - questionLift * 0.055) * Math.sin(localSec * 4.1 + 0.4)
+      : 0;
+  const headYawMod = res.speaking ? Math.sin(localSec * 1.9) * 0.055 * (0.4 + energy * 0.6) : 0;
+  const headRollMod =
+    res.speaking
+      ? Math.sin(localSec * 2.3 + 1.1) * 0.045 + questionLift * 0.09
+      : 0;
+  const browRaiseMod = res.speaking
+    ? clampNum(wordAccent * 0.28 * exclaimScale + questionLift * 0.24, 0, 0.45)
+    : 0;
+
+  return {
+    speaking: res.speaking || energy > 0.12,
+    mouth,
+    energy,
+    headPitchMod,
+    headYawMod,
+    headRollMod,
+    browRaiseMod,
+  };
+}
+

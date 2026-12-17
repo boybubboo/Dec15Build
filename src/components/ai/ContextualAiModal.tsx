@@ -25,6 +25,7 @@ import {
   applyAudioScoreToStore,
   applyInterfacePlanToStore,
   applyLogicMultiLevelToStore,
+  applyStoryDirectorToStore,
   applyWorldTerraformToStore,
   buildAudioScoreSnapshot,
   sanitizeCharacterMakerResult,
@@ -597,6 +598,28 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
       };
     }
 
+    if (targetContext === 'story') {
+      const scene = proj?.storyScene;
+      return {
+        durationSec: scene?.duration ?? 8,
+        lookPresetId: scene?.look.presetId ?? 'studioNeutral',
+        characters: (scene?.items ?? [])
+          .filter((i) => i.kind === 'character')
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            position: c.position,
+            rotationDeg: c.rotationDeg,
+            expressionId: c.expressionId,
+            dialogueText: c.dialogueText,
+          })),
+        objects: (scene?.items ?? [])
+          .filter((i) => i.kind === 'object')
+          .map((o) => ({ id: o.id, name: o.name, position: o.position })),
+        cameras: (scene?.cameras ?? []).map((cam) => ({ id: cam.id, name: cam.name })),
+      };
+    }
+
     if (targetContext === 'cast' && lvl) {
       return {
         levelName: lvl.name,
@@ -892,6 +915,9 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
       });
       return `${summary} (saved to Hero Motion Library)`;
     }
+    if (targetContext === 'story') {
+      return applyStoryDirectorToStore(store, data, { modifyExisting });
+    }
 
     return 'Generated preview ready. Open its matching studio to apply.';
   };
@@ -1155,6 +1181,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
   const allowContextPicker = !activeBridge;
 
   const selectableContexts: AiStudioContextId[] = [
+    'story',
     'world',
     'building',
     'logic',
@@ -1182,6 +1209,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
     else if (targetContext === 'tree') store.openTreeMaker();
     else if (targetContext === 'character') store.openCharacterMaker();
     else if (targetContext === 'creature') store.openMonsterMaker();
+    else if (targetContext === 'story') store.setSelectedTab('story');
     else if (targetContext === 'motion') store.setSelectedTab('motion');
     else if (targetContext === 'logic') store.setSelectedTab('logic');
     else if (targetContext === 'world') store.setSelectedTab('world');

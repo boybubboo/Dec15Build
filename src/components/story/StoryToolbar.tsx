@@ -5,23 +5,37 @@ import {
   Globe,
   Grid3X3,
   Hand,
+  Lock,
   Maximize2,
   MousePointer2,
   Move,
   Play,
   Plus,
+  Redo2,
   RotateCw,
   Search,
+  Sparkles,
+  Undo2,
+  Unlock,
   Video,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { StoryCameraItem, StoryTransformTool, StoryViewAngle } from '../../types/story';
+import type {
+  StoryCameraItem,
+  StoryFps,
+  StoryTransformTool,
+  StoryViewAngle,
+  StoryViewportStats,
+} from '../../types/story';
 
 interface StoryToolbarProps {
   transformTool: StoryTransformTool;
   onSelectTransformTool: (tool: StoryTransformTool) => void;
+  activeViewAngle?: StoryViewAngle | null;
   onSnapViewAngle: (angle: StoryViewAngle) => void;
+  viewLocked: boolean;
+  onToggleViewLocked: () => void;
   onFocusSelected: () => void;
   hasSelection: boolean;
   onAddCamera: () => void;
@@ -36,8 +50,26 @@ interface StoryToolbarProps {
   onTogglePanMode: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
+  selectedCharacterName: string;
+  viewportStats: StoryViewportStats;
+  playhead: number;
+  duration: number;
+  fps: StoryFps;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
+  onUndo: () => void;
+  onRedo: () => void;
+  onOpenAiDirector?: () => void;
   isPreviewMode: boolean;
   onTogglePreviewMode: () => void;
+}
+
+function formatTriCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 100_000) return `${(n / 1_000).toFixed(1)}k`;
+  return n.toLocaleString();
 }
 
 const SymbolButton: React.FC<{
@@ -120,7 +152,10 @@ const ViewLetterGlyph: React.FC<{ letter: StoryViewAngle }> = ({ letter }) => (
 export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   transformTool,
   onSelectTransformTool,
+  activeViewAngle = null,
   onSnapViewAngle,
+  viewLocked,
+  onToggleViewLocked,
   onFocusSelected,
   hasSelection,
   onAddCamera,
@@ -135,6 +170,18 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   onTogglePanMode,
   onZoomIn,
   onZoomOut,
+  selectedCharacterName,
+  viewportStats,
+  playhead,
+  duration,
+  fps,
+  canUndo,
+  canRedo,
+  undoLabel,
+  redoLabel,
+  onUndo,
+  onRedo,
+  onOpenAiDirector,
   isPreviewMode,
   onTogglePreviewMode,
 }) => {
@@ -147,8 +194,10 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
   const activeCameraLabel =
     activeCameraId === 'studio'
-      ? 'Studio Orbit Camera'
+      ? 'Studio Orbit'
       : cameras.find((c) => c.id === activeCameraId)?.name ?? 'Camera';
+
+  const currentSec = playhead * duration;
 
   return (
     <div
@@ -156,7 +205,25 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
       aria-label="Story Studio Tools"
       className="shrink-0 h-9 px-3 bg-[#9AB695] dark:bg-[#0D1A12] border-b-[3px] border-[#365B43] flex items-center justify-between gap-2 select-none z-20"
     >
-      <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+      <div className="min-w-0 flex-1 flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+        {/* Global Story Undo / Redo */}
+        <SymbolButton
+          label={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+          disabled={!canUndo}
+          onClick={onUndo}
+        >
+          <Undo2 size={14} strokeWidth={2.4} />
+        </SymbolButton>
+        <SymbolButton
+          label={redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}
+          disabled={!canRedo}
+          onClick={onRedo}
+        >
+          <Redo2 size={14} strokeWidth={2.4} />
+        </SymbolButton>
+
+        <ThickDivider />
+
         {/* Transform Tools */}
         <SymbolButton
           label="Select (Pointer)"
@@ -189,7 +256,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         <ThickDivider />
 
-        {/* Orthogonal View Angles: F, B, T, L, R */}
+        {/* Orthogonal View Angles: F, B, T, L, R + View Lock */}
         {(
           [
             { key: 'F', label: 'Front View (F)' },
@@ -202,17 +269,32 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <SymbolButton
             key={v.key}
             label={v.label}
+            active={activeViewAngle === v.key}
             onClick={() => onSnapViewAngle(v.key)}
           >
             <ViewLetterGlyph letter={v.key} />
           </SymbolButton>
         ))}
 
+        <SymbolButton
+          label={
+            viewLocked
+              ? 'View Locked (Click to Unlock Orbit, Zoom & Pan)'
+              : 'Lock View (Prevent Accidental Camera Movement While Posing)'
+          }
+          active={viewLocked}
+          accent="yellow"
+          onClick={onToggleViewLocked}
+        >
+          {viewLocked ? <Lock size={13} strokeWidth={2.5} /> : <Unlock size={13} strokeWidth={2.4} />}
+        </SymbolButton>
+
         <ThickDivider />
 
         {/* Focus Selected + Add Camera + Camera Switcher */}
         <SymbolButton
           label={hasSelection ? 'Focus Selected' : 'Focus Center (0,0,0)'}
+          disabled={viewLocked}
           onClick={onFocusSelected}
         >
           <Search size={14} strokeWidth={2.4} />
@@ -286,35 +368,97 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         <ThickDivider />
 
-        <SymbolButton label="Zoom In" onClick={onZoomIn}>
+        <SymbolButton label="Zoom In" disabled={viewLocked} onClick={onZoomIn}>
           <ZoomIn size={14} strokeWidth={2.3} />
         </SymbolButton>
-        <SymbolButton label="Zoom Out" onClick={onZoomOut}>
+        <SymbolButton label="Zoom Out" disabled={viewLocked} onClick={onZoomOut}>
           <ZoomOut size={14} strokeWidth={2.3} />
         </SymbolButton>
         <SymbolButton
-          label="Pan View (or hold Ctrl + drag)"
-          active={panMode}
+          label={viewLocked ? 'View Locked (Pan Disabled)' : 'Pan View (or hold Ctrl + drag)'}
+          active={panMode && !viewLocked}
+          disabled={viewLocked}
           onClick={onTogglePanMode}
         >
           <Hand size={14} strokeWidth={2.3} />
         </SymbolButton>
+
+        {onOpenAiDirector && (
+          <>
+            <ThickDivider />
+            <button
+              type="button"
+              onClick={onOpenAiDirector}
+              title="Open Story Director AI — Direct characters, dialogue, layered clips & cameras from a script"
+              className="shrink-0 h-7 px-2 rounded-lg border-2 border-[#2E503B] bg-[#122218] hover:bg-[#1E3628] hover:border-[#F3C454] text-[#F3C454] flex items-center gap-1 text-[11px] font-black transition-colors"
+            >
+              <Sparkles size={13} strokeWidth={2.4} />
+              <span className="hidden xl:inline">AI Direct</span>
+            </button>
+          </>
+        )}
       </div>
 
-      {/* Right-aligned One-Click Fullscreen Play Show Preview Button */}
-      <button
-        type="button"
-        onClick={onTogglePreviewMode}
-        title="Play Show — Fullscreen stage playback (Esc to return)"
-        className={`shrink-0 h-7 px-3 rounded-lg border-2 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide transition-colors ${
-          isPreviewMode
-            ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
-            : 'bg-[#2BB673] text-[#09150E] border-[#171C18] hover:bg-[#34D085]'
-        }`}
-      >
-        <Play size={12} fill="currentColor" />
-        <span>Play Show</span>
-      </button>
+      {/* Right-aligned Bold Telemetry HUD + One-Click Fullscreen Play Show Preview Button */}
+      <div className="shrink-0 flex items-center gap-2">
+        <div
+          aria-label="Viewport Telemetry HUD"
+          className="hidden md:flex items-center gap-2 h-7 px-2.5 rounded-lg bg-[#0B1710] border-2 border-[#365B43] text-[11px] font-extrabold text-[#F4EFE4] whitespace-nowrap tabular-nums shadow-inner"
+        >
+          <span title={`Selected Character: ${selectedCharacterName}`}>
+            <span className="text-[#9CB0A3] font-bold mr-1">Char:</span>
+            <span className="text-[#F3C454] font-black max-w-[88px] inline-block align-bottom truncate">
+              {selectedCharacterName}
+            </span>
+          </span>
+          <span className="text-[#365B43]" aria-hidden="true">|</span>
+          <span title={`Current Camera: ${activeCameraLabel}`}>
+            <span className="text-[#9CB0A3] font-bold mr-1">Cam:</span>
+            <span className="text-[#38BDF8] font-black max-w-[92px] inline-block align-bottom truncate">
+              {activeCameraLabel}
+            </span>
+          </span>
+          <span className="text-[#365B43]" aria-hidden="true">|</span>
+          <span title={`Overall Scene Triangles: ${viewportStats.totalTriangles.toLocaleString()}`}>
+            <span className="text-[#9CB0A3] font-bold mr-1">Tris:</span>
+            <span className="text-white font-black">{formatTriCount(viewportStats.totalTriangles)}</span>
+          </span>
+          <span className="text-[#365B43]" aria-hidden="true">|</span>
+          <span title={`Selected Object Triangles: ${viewportStats.selectedTriangles.toLocaleString()}`}>
+            <span className="text-[#9CB0A3] font-bold mr-1">Sel:</span>
+            <span className="text-[#2BB673] font-black">{formatTriCount(viewportStats.selectedTriangles)}</span>
+          </span>
+          <span className="text-[#365B43]" aria-hidden="true">|</span>
+          <span title="Estimated GPU / VRAM Usage">
+            <span className="text-[#9CB0A3] font-bold mr-1">VRAM:</span>
+            <span className="text-[#F3C454] font-black">{viewportStats.vramMb.toFixed(1)} MB</span>
+          </span>
+          <span className="text-[#365B43]" aria-hidden="true">|</span>
+          <span title="Render Loop Main-Thread CPU Utilization">
+            <span className="text-[#9CB0A3] font-bold mr-1">CPU:</span>
+            <span className="text-white font-black">{viewportStats.cpuPct}%</span>
+          </span>
+          <span className="text-[#365B43]" aria-hidden="true">|</span>
+          <span title={`Playhead Time: ${currentSec.toFixed(2)}s / ${duration.toFixed(1)}s @ ${fps}fps`}>
+            <span className="text-[#9CB0A3] font-bold mr-1">Time:</span>
+            <span className="text-[#2BB673] font-black">{currentSec.toFixed(2)}s</span>
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={onTogglePreviewMode}
+          title="Play Show — Fullscreen stage playback (Esc to return)"
+          className={`shrink-0 h-7 px-3 rounded-lg border-2 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide transition-colors ${
+            isPreviewMode
+              ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+              : 'bg-[#2BB673] text-[#09150E] border-[#171C18] hover:bg-[#34D085]'
+          }`}
+        >
+          <Play size={12} fill="currentColor" />
+          <span>Play Show</span>
+        </button>
+      </div>
 
       {/* Fixed Camera Switcher Menu */}
       {switcherOpen && (

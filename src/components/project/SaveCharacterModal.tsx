@@ -16,6 +16,7 @@ import {
   characterToZipFilename,
   saveBlobToDesktop,
 } from '../../utils/storage/makerArchive';
+import { enrichCustomAssetVoiceMeta } from '../../three/animation/voiceDirector';
 
 interface SaveCharacterModalProps {
   store: MakerStore;
@@ -76,14 +77,15 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
       if (!buffer || buffer.byteLength === 0) {
         throw new Error('Could not find the 3D model binary for this character in storage.');
       }
-      const archive = await buildCharacterArchive(selectedAsset, buffer, filenameBase);
+      const exportMeta = enrichCustomAssetVoiceMeta(selectedAsset);
+      const archive = await buildCharacterArchive(exportMeta, buffer, filenameBase);
       const outcome = await saveBlobToDesktop(archive.blob, archive.filename, {
         description: 'Maker Character Package (.character.zip)',
         accept: { 'application/zip': ['.zip'] },
       });
       if (outcome !== 'cancelled') {
         setStatusMessage(
-          `Saved ${archive.filename} (${formatBytes(archive.zipBytes)}) with rig & facial setup intact.`
+          `Saved ${archive.filename} (${formatBytes(archive.zipBytes)}) with rig, facial setup & visemes intact.`
         );
       }
     } catch (err) {
@@ -128,10 +130,17 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
     setStatusMessage(null);
     try {
       const isRawGlb = /\.(glb|gltf)$/i.test(file.name);
-      const imported = await store.importSavedCharacterZip(file);
+      const imported = await store.importSavedCharacterZip(file, { replaceExisting: true });
       setSelectedId(imported.id);
       setFilenameBase(imported.name);
       setLastLoadedId(imported.id);
+      store.setMotionAssetId(imported.id);
+      store.setMotionActorTarget({
+        kind: 'customAsset',
+        category: 'hero',
+        assetId: imported.id,
+        label: imported.name,
+      });
       if (isRawGlb) {
         onClose();
         store.openMotionStudio(imported.id, 'rig');
@@ -140,8 +149,8 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
       setStatusMessage(
         `Loaded ${imported.name} with ${
           imported.rigSettings?.proceduralFaceRig?.enabled
-            ? 'eyes, eyelids, socket fill, teeth, tongue & facial rig restored'
-            : 'rig metadata restored'
+            ? 'eyes, eyelids, socket fill, teeth, tongue, face pins & visemes restored'
+            : 'rig & voice metadata restored'
         }.`
       );
     } catch (err) {
@@ -362,7 +371,7 @@ export const SaveCharacterModal: React.FC<SaveCharacterModalProps> = ({ store, o
                     <span>{busyMode === 'glb' ? 'Saving GLB…' : 'Save Raw 3D Model'}</span>
                   </div>
                   <span className="text-[11px] text-slate-500 dark:text-[#949BB0]">
-                    .glb — standalone 3D mesh for Blender, Tripo, or other tools
+                    .glb — mesh only (does NOT keep Maker eyes, teeth, tongue, pins or visemes)
                   </span>
                 </button>
               </div>

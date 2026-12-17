@@ -27,6 +27,7 @@ import {
   User,
 } from 'lucide-react';
 import type {
+  StoryAnimLayerMask,
   StoryBeatMarker,
   StoryCameraLookCue,
   StoryFps,
@@ -45,6 +46,7 @@ import {
 import { StoryCurveEditor } from './StoryCurveEditor';
 import {
   clampNum,
+  estimateDialogueDurationSec,
   formatFrameTimecode,
   resolveMotionChainSpans,
   type StoryModifyContext,
@@ -73,6 +75,8 @@ interface StoryTimelineProps {
   onToggleRecord: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
   onUndo: () => void;
   onRedo: () => void;
   onTogglePlay: () => void;
@@ -133,6 +137,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   onToggleRecord,
   canUndo,
   canRedo,
+  undoLabel,
+  redoLabel,
   onUndo,
   onRedo,
   onTogglePlay,
@@ -555,7 +561,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             type="button"
             disabled={!canUndo}
             onClick={onUndo}
-            title="Undo"
+            title={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+            aria-label="Undo"
             className="p-1.5 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] disabled:opacity-35"
           >
             <Undo2 size={11} />
@@ -564,7 +571,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             type="button"
             disabled={!canRedo}
             onClick={onRedo}
-            title="Redo"
+            title={redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}
+            aria-label="Redo"
             className="p-1.5 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] disabled:opacity-35"
           >
             <Redo2 size={11} />
@@ -1005,17 +1013,30 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
               className="flex-1 min-h-[38px] bg-[#D1E2CE]/65 dark:bg-[#0B1710] border-b border-[#365B43]/70 relative select-none touch-none"
             >
               {/* Active Dialogue Speech Bubble indicator if character has dialogue text */}
-              {activeCharacter?.dialogueText && (
-                <div
-                  style={{ left: '2%', width: '26%' }}
-                  className="absolute top-1.5 bottom-1.5 rounded-lg border border-dashed border-[#2BB673]/80 bg-[#2BB673]/15 px-2 flex items-center gap-1 pointer-events-none"
-                >
-                  <Mic size={10} className="text-[#2BB673] shrink-0" />
-                  <span className="text-[9px] font-bold truncate text-[#6EE7B7]">
-                    “{activeCharacter.dialogueText}”
-                  </span>
-                </div>
-              )}
+              {activeCharacter?.dialogueText && (() => {
+                const startNorm = clampNum(activeCharacter.dialogueStartNorm ?? 0, 0, 0.96);
+                const estNorm = clampNum(
+                  estimateDialogueDurationSec(activeCharacter.dialogueText) / durationSec,
+                  0.04,
+                  1 - startNorm
+                );
+                const durNorm = clampNum(
+                  activeCharacter.dialogueDurationNorm ?? estNorm,
+                  0.04,
+                  1 - startNorm
+                );
+                return (
+                  <div
+                    style={{ left: `${startNorm * 100}%`, width: `${Math.max(4, durNorm * 100)}%` }}
+                    className="absolute top-1.5 bottom-1.5 rounded-lg border border-dashed border-[#2BB673]/80 bg-[#2BB673]/15 px-2 flex items-center gap-1 pointer-events-none"
+                  >
+                    <Mic size={10} className="text-[#2BB673] shrink-0" />
+                    <span className="text-[9px] font-bold truncate text-[#6EE7B7]">
+                      “{activeCharacter.dialogueText}”
+                    </span>
+                  </div>
+                );
+              })()}
 
               {audioItems.map((au) => {
                 const isSel =
@@ -1177,75 +1198,109 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             >
               {/* Chained Motion Clips */}
               {motionTargetItem &&
-                motionSpans.map(({ step, startTime, durationNorm }) => {
-                  const isSel =
-                    selectedClipOrKey?.kind === 'motionClip' &&
-                    selectedClipOrKey.stepId === step.id;
-                  const blendPct = Math.min(28, (step.blendIn / durationSec) * 100);
-                  return (
-                    <div
-                      key={step.id}
-                      style={{
-                        left: `${startTime * 100}%`,
-                        width: `${Math.max(4, durationNorm * 100)}%`,
-                      }}
-                      onPointerDown={(e) => {
-                        if (e.button === 2) return;
-                        e.stopPropagation();
-                        onSelectTimelineTarget({
-                          kind: 'motionClip',
-                          itemId: motionTargetItem.id,
-                          stepId: step.id,
-                        });
-                        (e.currentTarget.parentElement as HTMLElement)?.setPointerCapture(
-                          e.pointerId
-                        );
-                        dragActionRef.current = {
-                          mode: 'motionMove',
-                          itemId: motionTargetItem.id,
-                          stepId: step.id,
-                          origStart: startTime,
-                          durationNorm,
-                          startX: e.clientX,
-                        };
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        onSelectTimelineTarget({
-                          kind: 'motionClip',
-                          itemId: motionTargetItem.id,
-                          stepId: step.id,
-                        });
-                        setContextMenu({
-                          x: e.clientX,
-                          y: e.clientY,
-                          target: {
+                (() => {
+                  const hasMaskedOverlays = motionSpans.some(
+                    ({ step }) =>
+                      step.bodyMask === 'upperBody' ||
+                      step.bodyMask === 'armsOnly' ||
+                      step.bodyMask === 'headFace'
+                  );
+                  const maskShortLabel = (m?: StoryAnimLayerMask): string | null => {
+                    if (m === 'upperBody') return 'UPPER';
+                    if (m === 'armsOnly') return 'ARMS';
+                    if (m === 'headFace') return 'HEAD';
+                    if (m === 'legsOnly') return 'LEGS';
+                    return null;
+                  };
+                  return motionSpans.map(({ step, startTime, durationNorm }) => {
+                    const isSel =
+                      selectedClipOrKey?.kind === 'motionClip' &&
+                      selectedClipOrKey.stepId === step.id;
+                    const blendPct = Math.min(28, (step.blendIn / durationSec) * 100);
+                    const isOverlayMask =
+                      step.bodyMask === 'upperBody' ||
+                      step.bodyMask === 'armsOnly' ||
+                      step.bodyMask === 'headFace';
+                    const badge = maskShortLabel(step.bodyMask);
+                    const laneClass = hasMaskedOverlays
+                      ? isOverlayMask
+                        ? 'top-0.5 h-[18px] z-20'
+                        : 'bottom-0.5 h-[19px] z-10'
+                      : 'top-1.5 bottom-1.5';
+                    return (
+                      <div
+                        key={step.id}
+                        style={{
+                          left: `${startTime * 100}%`,
+                          width: `${Math.max(4, durationNorm * 100)}%`,
+                        }}
+                        onPointerDown={(e) => {
+                          if (e.button === 2) return;
+                          e.stopPropagation();
+                          onSelectTimelineTarget({
                             kind: 'motionClip',
                             itemId: motionTargetItem.id,
                             stepId: step.id,
-                          },
-                        });
-                      }}
-                      title={`${step.label} (${step.speed.toFixed(2)}x) — Drag body to move, right edge to speed-stretch`}
-                      className={`absolute top-1.5 bottom-1.5 rounded-lg border-2 flex items-center px-2 cursor-grab active:cursor-grabbing overflow-hidden ${
-                        step.holdPose
-                          ? 'bg-[#6366F1]/25 border-[#818CF8]'
-                          : isSel
-                          ? 'bg-[#2BB673]/35 border-[#F3C454]'
-                          : 'bg-[#2BB673]/22 border-[#2BB673]'
-                      }`}
-                    >
-                      {/* Blend Transition Overlap Indicator */}
-                      {blendPct > 1 && (
-                        <div
-                          style={{ width: `${blendPct}%` }}
-                          className="absolute left-0 top-0 bottom-0 bg-[#F3C454]/25 border-r border-dashed border-[#F3C454]/70 pointer-events-none"
-                        />
-                      )}
+                          });
+                          (e.currentTarget.parentElement as HTMLElement)?.setPointerCapture(
+                            e.pointerId
+                          );
+                          dragActionRef.current = {
+                            mode: 'motionMove',
+                            itemId: motionTargetItem.id,
+                            stepId: step.id,
+                            origStart: startTime,
+                            durationNorm,
+                            startX: e.clientX,
+                          };
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          onSelectTimelineTarget({
+                            kind: 'motionClip',
+                            itemId: motionTargetItem.id,
+                            stepId: step.id,
+                          });
+                          setContextMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            target: {
+                              kind: 'motionClip',
+                              itemId: motionTargetItem.id,
+                              stepId: step.id,
+                            },
+                          });
+                        }}
+                        title={`${step.label}${badge ? ` [${badge}]` : ''} (${step.speed.toFixed(2)}x) — Drag body to move, right edge to speed-stretch`}
+                        className={`absolute ${laneClass} rounded-lg border-2 flex items-center gap-1 px-1.5 cursor-grab active:cursor-grabbing overflow-hidden ${
+                          step.holdPose
+                            ? 'bg-[#6366F1]/25 border-[#818CF8]'
+                            : isOverlayMask
+                            ? isSel
+                              ? 'bg-[#0EA5E9]/35 border-[#F3C454]'
+                              : 'bg-[#0EA5E9]/22 border-[#38BDF8]'
+                            : isSel
+                            ? 'bg-[#2BB673]/35 border-[#F3C454]'
+                            : 'bg-[#2BB673]/22 border-[#2BB673]'
+                        }`}
+                      >
+                        {/* Blend Transition Overlap Indicator */}
+                        {blendPct > 1 && (
+                          <div
+                            style={{ width: `${blendPct}%` }}
+                            className="absolute left-0 top-0 bottom-0 bg-[#F3C454]/25 border-r border-dashed border-[#F3C454]/70 pointer-events-none"
+                          />
+                        )}
 
-                      <span className="text-[10px] font-black truncate text-slate-900 dark:text-[#E8F5EC] pointer-events-none z-10">
-                        {step.holdPose ? `Hold · ${step.label}` : step.label} ({step.speed.toFixed(1)}x)
-                      </span>
+                        {badge && (
+                          <span className="px-1 py-0 rounded bg-black/35 text-[8px] font-black tracking-wider text-[#BAE6FD] shrink-0 pointer-events-none z-10">
+                            {badge}
+                          </span>
+                        )}
+
+                        <span className="text-[10px] font-black truncate text-slate-900 dark:text-[#E8F5EC] pointer-events-none z-10">
+                          {step.holdPose ? `Hold · ${step.label}` : step.label} ({step.speed.toFixed(1)}x)
+                        </span>
 
                       {/* Right Interval-Stretch Handle */}
                       <div
@@ -1274,7 +1329,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                       />
                     </div>
                   );
-                })}
+                });
+                })()}
 
               {/* Keyframe Diamond Markers (Transform, Puppet Pose, Face/Viseme) */}
               {motionTargetItem &&

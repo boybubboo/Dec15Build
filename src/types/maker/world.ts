@@ -1987,6 +1987,8 @@ export interface GameProject {
   contextualObjectMotions?: ContextualObjectMotionBinding[];
   /** Non-AI STORY Animation Studio scene, cameras, items & multi-track keyframes */
   storyScene?: StorySceneState;
+  /** Reusable saved Story Studio stage sets, recurring casts & lighting setups */
+  savedStorySets?: import('../story').StorySavedSetPreset[];
   coverTagline: string;
   difficulty: 'Easy' | 'Normal' | 'Tricky';
   published: boolean;
