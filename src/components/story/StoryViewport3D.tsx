@@ -55,8 +55,8 @@ import type {
   StoryViewAngle,
 } from '../../types/maker';
 import {
-  evaluateCharacterMotionAndFaceAtTime,
-  evaluateItemTransformAtTime,
+  clampNum,
+  EMPTY_PUPPET_JOINT_POSE,
   makeStoryPreviewLevelEntity,
   STORY_ATTACH_JOINTS,
   STORY_BACKDROPS,
@@ -66,6 +66,11 @@ import {
   type StoryAssetPreviewTarget,
   type StoryCameraFramingPreset,
 } from './storyHelpers';
+import {
+  evaluateLayeredCharacterMotionAndFace,
+  evaluateLayeredItemTransform,
+  getActiveTargetLayer,
+} from './storyLayerCurveHelpers';
 
 export interface StoryViewportActions {
   snapViewAngle: (angle: StoryViewAngle) => void;
@@ -91,6 +96,7 @@ interface StoryViewport3DProps {
   panMode: boolean;
   isPlaying: boolean;
   isPreviewMode?: boolean;
+  isAnimateMode?: boolean;
   playhead: number;
   speakingTargetId: string | null;
   speakingMouth: Partial<MouthShape> | null;
@@ -101,11 +107,16 @@ interface StoryViewport3DProps {
   onUpdateLight: (id: string, patch: Partial<StoryLightItem>) => void;
   onUpdateCamera: (id: string, patch: Partial<StoryCameraItem>) => void;
   selectedPuppetPart?: StoryPuppetPartId | null;
-  onSelectPuppetPart?: (part: StoryPuppetPartId | null) => void;
+  onSelectPuppetPart?: (part: StoryPuppetPartId | null, itemId?: string) => void;
   onUpdatePuppetJoint?: (
     charId: string,
     partId: StoryPuppetPartId,
     pose: Partial<StoryPuppetJointPose>,
+    mirrorOpposite?: boolean
+  ) => void;
+  onBatchUpdatePuppetJoints?: (
+    charId: string,
+    updates: Partial<Record<StoryPuppetPartId, Partial<StoryPuppetJointPose>>>,
     mirrorOpposite?: boolean
   ) => void;
   onDropAssetAt: (asset: StoryAssetPreviewTarget, position: [number, number, number]) => void;
@@ -123,9 +134,119 @@ const _boxSize = new THREE.Vector3();
 const _camTargetVec = new THREE.Vector3();
 const _jointWorldPos = new THREE.Vector3();
 const _jointWorldQuat = new THREE.Quaternion();
+const _charWorldQuat = new THREE.Quaternion();
+const _charWorldQuatInv = new THREE.Quaternion();
 const _localPos = new THREE.Vector3();
 const _localEuler = new THREE.Euler();
 const _localQuat = new THREE.Quaternion();
+const _boneResultEuler = new THREE.Euler();
+const _boneDeltaPos = new THREE.Vector3();
+const _ikTargetChar = new THREE.Vector3();
+const _ikBasisFwd = new THREE.Vector3();
+const _ikBasisBend = new THREE.Vector3();
+const _ikMidChar = new THREE.Vector3();
+const _ikDirA = new THREE.Vector3();
+const _ikDirB = new THREE.Vector3();
+const _ikQuatStep = new THREE.Quaternion();
+const _ikQuatResult = new THREE.Quaternion();
+const _ikEulerOut = new THREE.Euler();
+
+interface LimbIkChainSpec {
+  upperPart: StoryPuppetPartId;
+  lowerPart: StoryPuppetPartId;
+  endPart: StoryPuppetPartId;
+  upperRole: RigBoneRole;
+  lowerRole: RigBoneRole;
+  endRole: RigBoneRole;
+  poleChar: [number, number, number];
+}
+
+const LIMB_IK_CHAINS: Partial<Record<StoryPuppetPartId, LimbIkChainSpec>> = {
+  leftHand: {
+    upperPart: 'leftArm',
+    lowerPart: 'leftLowerArm',
+    endPart: 'leftHand',
+    upperRole: 'leftUpperArm',
+    lowerRole: 'leftLowerArm',
+    endRole: 'leftHand',
+    poleChar: [0.25, -0.35, -1],
+  },
+  leftLowerArm: {
+    upperPart: 'leftArm',
+    lowerPart: 'leftLowerArm',
+    endPart: 'leftHand',
+    upperRole: 'leftUpperArm',
+    lowerRole: 'leftLowerArm',
+    endRole: 'leftHand',
+    poleChar: [0.25, -0.35, -1],
+  },
+  rightHand: {
+    upperPart: 'rightArm',
+    lowerPart: 'rightLowerArm',
+    endPart: 'rightHand',
+    upperRole: 'rightUpperArm',
+    lowerRole: 'rightLowerArm',
+    endRole: 'rightHand',
+    poleChar: [-0.25, -0.35, -1],
+  },
+  rightLowerArm: {
+    upperPart: 'rightArm',
+    lowerPart: 'rightLowerArm',
+    endPart: 'rightHand',
+    upperRole: 'rightUpperArm',
+    lowerRole: 'rightLowerArm',
+    endRole: 'rightHand',
+    poleChar: [-0.25, -0.35, -1],
+  },
+  leftFoot: {
+    upperPart: 'leftLeg',
+    lowerPart: 'leftLowerLeg',
+    endPart: 'leftFoot',
+    upperRole: 'leftUpperLeg',
+    lowerRole: 'leftLowerLeg',
+    endRole: 'leftFoot',
+    poleChar: [0.05, 0, 1],
+  },
+  leftLowerLeg: {
+    upperPart: 'leftLeg',
+    lowerPart: 'leftLowerLeg',
+    endPart: 'leftFoot',
+    upperRole: 'leftUpperLeg',
+    lowerRole: 'leftLowerLeg',
+    endRole: 'leftFoot',
+    poleChar: [0.05, 0, 1],
+  },
+  rightFoot: {
+    upperPart: 'rightLeg',
+    lowerPart: 'rightLowerLeg',
+    endPart: 'rightFoot',
+    upperRole: 'rightUpperLeg',
+    lowerRole: 'rightLowerLeg',
+    endRole: 'rightFoot',
+    poleChar: [-0.05, 0, 1],
+  },
+  rightLowerLeg: {
+    upperPart: 'rightLeg',
+    lowerPart: 'rightLowerLeg',
+    endPart: 'rightFoot',
+    upperRole: 'rightUpperLeg',
+    lowerRole: 'rightLowerLeg',
+    endRole: 'rightFoot',
+    poleChar: [-0.05, 0, 1],
+  },
+};
+
+const AIM_CHILD_ROLES: Partial<Record<StoryPuppetPartId, RigBoneRole>> = {
+  leftShoulder: 'leftUpperArm',
+  rightShoulder: 'rightUpperArm',
+  leftArm: 'leftLowerArm',
+  rightArm: 'rightLowerArm',
+  leftLeg: 'leftLowerLeg',
+  rightLeg: 'rightLowerLeg',
+  torso: 'chest',
+  chest: 'head',
+  neck: 'head',
+};
 
 function buildStudioCameraMesh(name: string): THREE.Group {
   const group = new THREE.Group();
@@ -336,6 +457,30 @@ function resolveCharacterBoneNode(
   return found;
 }
 
+const PUPPET_ROLE_FALLBACKS: Partial<Record<RigBoneRole, RigBoneRole[]>> = {
+  leftShoulder: ['leftUpperArm'],
+  rightShoulder: ['rightUpperArm'],
+  chest: ['spine', 'hips'],
+  neck: ['head', 'chest'],
+};
+
+function resolvePuppetPartBoneNode(
+  entry: { group: THREE.Group; runtime?: StudioActorRuntime },
+  role: RigBoneRole,
+  allowFallback = true
+): THREE.Object3D | null {
+  const direct = resolveCharacterBoneNode(entry, role);
+  if (direct || !allowFallback) return direct;
+  const fallbacks = PUPPET_ROLE_FALLBACKS[role];
+  if (fallbacks) {
+    for (const fb of fallbacks) {
+      const node = resolveCharacterBoneNode(entry, fb);
+      if (node) return node;
+    }
+  }
+  return null;
+}
+
 export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   project,
   currentLevel,
@@ -346,6 +491,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   panMode,
   isPlaying,
   isPreviewMode = false,
+  isAnimateMode = false,
   playhead,
   speakingTargetId,
   speakingMouth,
@@ -358,6 +504,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   selectedPuppetPart,
   onSelectPuppetPart,
   onUpdatePuppetJoint,
+  onBatchUpdatePuppetJoints,
   onDropAssetAt,
   onCollisionTriggered,
 }) => {
@@ -373,12 +520,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     panMode,
     isPlaying,
     isPreviewMode,
+    isAnimateMode,
     playhead,
     speakingTargetId,
     speakingMouth,
     selectedPuppetPart,
     onSelectPuppetPart,
     onUpdatePuppetJoint,
+    onBatchUpdatePuppetJoints,
     onSelectIds,
     onUpdateSceneItem,
     onUpdateLight,
@@ -396,12 +545,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     panMode,
     isPlaying,
     isPreviewMode,
+    isAnimateMode,
     playhead,
     speakingTargetId,
     speakingMouth,
     selectedPuppetPart,
     onSelectPuppetPart,
     onUpdatePuppetJoint,
+    onBatchUpdatePuppetJoints,
     onSelectIds,
     onUpdateSceneItem,
     onUpdateLight,
@@ -715,6 +866,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       opacity: 0.95,
       side: THREE.DoubleSide,
       depthTest: false,
+      depthWrite: false,
     });
     const jointRingMesh = new THREE.Mesh(new THREE.RingGeometry(0.07, 0.095, 32), jointRingMat);
     jointRingMesh.renderOrder = 999;
@@ -724,6 +876,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     const jointCoreMat = new THREE.MeshBasicMaterial({
       color: '#F3C454',
       depthTest: false,
+      depthWrite: false,
     });
     const jointCoreMesh = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 16), jointCoreMat);
     jointCoreMesh.renderOrder = 999;
@@ -736,6 +889,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       transparent: true,
       opacity: 0.8,
       depthTest: false,
+      depthWrite: false,
     });
     const jointSphereMesh = new THREE.Mesh(
       new THREE.SphereGeometry(0.058, 12, 10),
@@ -750,6 +904,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       transparent: true,
       opacity: 0.65,
       depthTest: false,
+      depthWrite: false,
     });
     const jointTorusMesh = new THREE.Mesh(
       new THREE.TorusGeometry(0.11, 0.009, 8, 24),
@@ -871,10 +1026,389 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
 
+    type BoneDragContext = {
+      charId: string;
+      partId: StoryPuppetPartId;
+      startProxyWorldPos: THREE.Vector3;
+      startProxyCharPos: THREE.Vector3;
+      startPose: StoryPuppetJointPose;
+      charWorldInv: THREE.Matrix4;
+      charWorldQuatInv: THREE.Quaternion;
+      // Shoulder fallback base angles when clavicle doesn't exist
+      fallbackBasePose: StoryPuppetJointPose | null;
+      // Aim drag (for upper limbs / head / neck / chest)
+      aimCurDirChar: THREE.Vector3 | null;
+      aimStartQuat: THREE.Quaternion | null;
+      // 2-bone IK drag (for hands / feet / elbows / knees)
+      ikSpec: LimbIkChainSpec | null;
+      ikUpperPosChar: THREE.Vector3 | null;
+      ikUpperLen: number;
+      ikLowerLen: number;
+      ikUpperCurDirChar: THREE.Vector3 | null;
+      ikLowerCurDirChar: THREE.Vector3 | null;
+      ikUpperStartQuat: THREE.Quaternion | null;
+      ikLowerStartQuat: THREE.Quaternion | null;
+      ikPoleDirChar: THREE.Vector3 | null;
+    };
+
+    let boneDragStart: BoneDragContext | null = null;
+    let dotDragState: {
+      charId: string;
+      partDef: (typeof STORY_PUPPET_PARTS)[number];
+      startClientX: number;
+      startClientY: number;
+      startPose: StoryPuppetJointPose;
+      moved: boolean;
+      mode: 'rotate' | 'translate';
+      camRight: THREE.Vector3;
+      camUp: THREE.Vector3;
+      worldUnitsPerPx: number;
+    } | null = null;
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const round1 = (n: number) => Math.round(n * 10) / 10;
+
+    const poseToQuat = (p: StoryPuppetJointPose | undefined): THREE.Quaternion => {
+      const rx = THREE.MathUtils.degToRad(p?.rxDeg ?? 0);
+      const ry = THREE.MathUtils.degToRad(p?.ryDeg ?? 0);
+      const rz = THREE.MathUtils.degToRad(p?.rzDeg ?? 0);
+      return new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'XYZ'));
+    };
+
+    const clampAnglesForPart = (
+      partDef: (typeof STORY_PUPPET_PARTS)[number],
+      rx: number,
+      ry: number,
+      rz: number,
+      clamped: boolean
+    ): { rxDeg: number; ryDeg: number; rzDeg: number } => ({
+      rxDeg: clamped ? clampNum(round1(rx), partDef.limitsDeg.rx[0], partDef.limitsDeg.rx[1]) : round1(rx),
+      ryDeg: clamped ? clampNum(round1(ry), partDef.limitsDeg.ry[0], partDef.limitsDeg.ry[1]) : round1(ry),
+      rzDeg: clamped ? clampNum(round1(rz), partDef.limitsDeg.rz[0], partDef.limitsDeg.rz[1]) : round1(rz),
+    });
+
+    const captureBoneDragContext = (
+      sceneItem: StorySceneItem,
+      charEntry: { group: THREE.Group; runtime?: StudioActorRuntime },
+      partDef: (typeof STORY_PUPPET_PARTS)[number]
+    ): BoneDragContext => {
+      charEntry.group.updateMatrixWorld(true);
+      const charWorldInv = charEntry.group.matrixWorld.clone().invert();
+      const charWorldQuat = new THREE.Quaternion();
+      charEntry.group.getWorldQuaternion(charWorldQuat);
+      const charWorldQuatInv = charWorldQuat.clone().invert();
+
+      const startProxyWorldPos = refs.boneProxy.position.clone();
+      const startProxyCharPos = startProxyWorldPos.clone().applyMatrix4(charWorldInv);
+      const activeLayerPose = getActiveTargetLayer(sceneItem).puppetPose;
+      const startPose = { ...(activeLayerPose?.[partDef.id] ?? EMPTY_PUPPET_JOINT_POSE) };
+
+      const directNode = resolveCharacterBoneNode(charEntry, partDef.role);
+      let fallbackBasePose: StoryPuppetJointPose | null = null;
+      if (!directNode) {
+        if (partDef.id === 'leftShoulder') {
+          fallbackBasePose = { ...(activeLayerPose?.leftArm ?? EMPTY_PUPPET_JOINT_POSE) };
+        } else if (partDef.id === 'rightShoulder') {
+          fallbackBasePose = { ...(activeLayerPose?.rightArm ?? EMPTY_PUPPET_JOINT_POSE) };
+        }
+      }
+
+      // Single-bone aim direction capture
+      let aimCurDirChar: THREE.Vector3 | null = null;
+      let aimStartQuat: THREE.Quaternion | null = null;
+      const boneNode = resolvePuppetPartBoneNode(charEntry, partDef.role, true);
+      const childRole = AIM_CHILD_ROLES[partDef.id];
+      const childNode = childRole ? resolveCharacterBoneNode(charEntry, childRole) : null;
+      if (boneNode) {
+        const bPos = new THREE.Vector3();
+        boneNode.getWorldPosition(bPos).applyMatrix4(charWorldInv);
+        if (childNode && childNode !== boneNode) {
+          const cPos = new THREE.Vector3();
+          childNode.getWorldPosition(cPos).applyMatrix4(charWorldInv);
+          const dir = cPos.sub(bPos);
+          if (dir.lengthSq() > 1e-6) {
+            aimCurDirChar = dir.normalize();
+            aimStartQuat = poseToQuat(startPose);
+          }
+        } else if (partDef.id === 'head' || partDef.id === 'neck' || partDef.id === 'chest') {
+          aimStartQuat = poseToQuat(startPose);
+          aimCurDirChar = new THREE.Vector3(0, 1, 0).applyQuaternion(aimStartQuat).normalize();
+        }
+      }
+
+      // 2-bone limb IK capture
+      let ikSpec: LimbIkChainSpec | null = LIMB_IK_CHAINS[partDef.id] ?? null;
+      let ikUpperPosChar: THREE.Vector3 | null = null;
+      let ikUpperLen = 0.3;
+      let ikLowerLen = 0.28;
+      let ikUpperCurDirChar: THREE.Vector3 | null = null;
+      let ikLowerCurDirChar: THREE.Vector3 | null = null;
+      let ikUpperStartQuat: THREE.Quaternion | null = null;
+      let ikLowerStartQuat: THREE.Quaternion | null = null;
+      let ikPoleDirChar: THREE.Vector3 | null = null;
+
+      if (ikSpec) {
+        const uNode = resolveCharacterBoneNode(charEntry, ikSpec.upperRole);
+        const lNode = resolveCharacterBoneNode(charEntry, ikSpec.lowerRole);
+        const eNode = resolveCharacterBoneNode(charEntry, ikSpec.endRole);
+        if (uNode && lNode && eNode) {
+          const uPos = new THREE.Vector3();
+          const lPos = new THREE.Vector3();
+          const ePos = new THREE.Vector3();
+          uNode.getWorldPosition(uPos).applyMatrix4(charWorldInv);
+          lNode.getWorldPosition(lPos).applyMatrix4(charWorldInv);
+          eNode.getWorldPosition(ePos).applyMatrix4(charWorldInv);
+          const seg1 = lPos.clone().sub(uPos);
+          const seg2 = ePos.clone().sub(lPos);
+          if (seg1.lengthSq() > 1e-6 && seg2.lengthSq() > 1e-6) {
+            ikUpperPosChar = uPos;
+            ikUpperLen = seg1.length();
+            ikLowerLen = seg2.length();
+            ikUpperCurDirChar = seg1.clone().normalize();
+            ikLowerCurDirChar = seg2.clone().normalize();
+            ikUpperStartQuat = poseToQuat(activeLayerPose?.[ikSpec.upperPart]);
+            ikLowerStartQuat = poseToQuat(activeLayerPose?.[ikSpec.lowerPart]);
+
+            // Preserve existing bend plane if limb is already meaningfully bent, blended with anatomical pole
+            const anatPole = new THREE.Vector3(...ikSpec.poleChar).normalize();
+            const chord = ePos.clone().sub(uPos);
+            if (chord.lengthSq() > 1e-6) {
+              const chordDir = chord.normalize();
+              const midProj = lPos
+                .clone()
+                .sub(uPos)
+                .sub(chordDir.clone().multiplyScalar(lPos.clone().sub(uPos).dot(chordDir)));
+              if (midProj.length() > 0.03) {
+                ikPoleDirChar = midProj.normalize().lerp(anatPole, 0.25).normalize();
+              } else {
+                ikPoleDirChar = anatPole;
+              }
+            } else {
+              ikPoleDirChar = anatPole;
+            }
+          } else {
+            ikSpec = null;
+          }
+        } else {
+          ikSpec = null;
+        }
+      }
+
+      return {
+        charId: sceneItem.id,
+        partId: partDef.id,
+        startProxyWorldPos,
+        startProxyCharPos,
+        startPose,
+        charWorldInv,
+        charWorldQuatInv,
+        fallbackBasePose,
+        aimCurDirChar,
+        aimStartQuat,
+        ikSpec,
+        ikUpperPosChar,
+        ikUpperLen,
+        ikLowerLen,
+        ikUpperCurDirChar,
+        ikLowerCurDirChar,
+        ikUpperStartQuat,
+        ikLowerStartQuat,
+        ikPoleDirChar,
+      };
+    };
+
+    const applyBoneTranslateTarget = (
+      ctx: BoneDragContext,
+      targetWorldPos: THREE.Vector3,
+      sceneItem: StorySceneItem,
+      partDef: (typeof STORY_PUPPET_PARTS)[number],
+      cur: typeof stateRef.current
+    ) => {
+      if (!cur.onUpdatePuppetJoint) return;
+      const clamped = sceneItem.puppetClamp !== false;
+      _ikTargetChar.copy(targetWorldPos).applyMatrix4(ctx.charWorldInv);
+
+      // 1) Root / Torso / Hips translation
+      if (partDef.id === 'hips' || partDef.id === 'torso') {
+        _boneDeltaPos.subVectors(_ikTargetChar, ctx.startProxyCharPos);
+        const offsetX = clampNum(round2(ctx.startPose.offsetX + _boneDeltaPos.x), -0.35, 0.35);
+        const offsetY = clampNum(round2(ctx.startPose.offsetY + _boneDeltaPos.y), -0.35, 0.35);
+        const offsetZ = clampNum(round2(ctx.startPose.offsetZ + _boneDeltaPos.z), -0.35, 0.35);
+        cur.onUpdatePuppetJoint(sceneItem.id, partDef.id, { offsetX, offsetY, offsetZ });
+        return;
+      }
+
+      // 2) 2-Bone IK when dragging Hand or Foot
+      if (
+        ctx.ikSpec &&
+        (partDef.id === ctx.ikSpec.endPart) &&
+        ctx.ikUpperPosChar &&
+        ctx.ikUpperCurDirChar &&
+        ctx.ikLowerCurDirChar &&
+        ctx.ikUpperStartQuat &&
+        ctx.ikLowerStartQuat &&
+        ctx.ikPoleDirChar
+      ) {
+        const L1 = ctx.ikUpperLen;
+        const L2 = ctx.ikLowerLen;
+        const toTarget = _ikTargetChar.clone().sub(ctx.ikUpperPosChar);
+        const rawDist = toTarget.length();
+        if (rawDist < 1e-4) return;
+        _ikBasisFwd.copy(toTarget).divideScalar(rawDist);
+
+        const minReach = Math.abs(L1 - L2) + 0.012;
+        const maxReach = L1 + L2 - 0.004;
+        const d = THREE.MathUtils.clamp(rawDist, minReach, maxReach);
+
+        // Orthogonalize pole vector against target ray
+        _ikBasisBend
+          .copy(ctx.ikPoleDirChar)
+          .addScaledVector(_ikBasisFwd, -ctx.ikPoleDirChar.dot(_ikBasisFwd));
+        if (_ikBasisBend.lengthSq() < 1e-5) {
+          _ikBasisBend.set(0, 0, 1).cross(_ikBasisFwd);
+          if (_ikBasisBend.lengthSq() < 1e-5) {
+            _ikBasisBend.set(1, 0, 0).cross(_ikBasisFwd);
+          }
+        }
+        _ikBasisBend.normalize();
+
+        const cosAlpha = THREE.MathUtils.clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+        const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+
+        _ikMidChar
+          .copy(ctx.ikUpperPosChar)
+          .addScaledVector(_ikBasisFwd, L1 * cosAlpha)
+          .addScaledVector(_ikBasisBend, L1 * sinAlpha);
+
+        _ikDirA.subVectors(_ikMidChar, ctx.ikUpperPosChar).normalize();
+        const clampedEnd = ctx.ikUpperPosChar.clone().addScaledVector(_ikBasisFwd, d);
+        _ikDirB.subVectors(clampedEnd, _ikMidChar).normalize();
+
+        _ikQuatStep.setFromUnitVectors(ctx.ikUpperCurDirChar, _ikDirA);
+        _ikQuatResult.copy(_ikQuatStep).multiply(ctx.ikUpperStartQuat);
+        _ikEulerOut.setFromQuaternion(_ikQuatResult, 'XYZ');
+        const upperPartDef = STORY_PUPPET_PARTS.find((p) => p.id === ctx.ikSpec!.upperPart);
+        const upperAngles = upperPartDef
+          ? clampAnglesForPart(
+              upperPartDef,
+              THREE.MathUtils.radToDeg(_ikEulerOut.x),
+              THREE.MathUtils.radToDeg(_ikEulerOut.y),
+              THREE.MathUtils.radToDeg(_ikEulerOut.z),
+              clamped
+            )
+          : {
+              rxDeg: round1(THREE.MathUtils.radToDeg(_ikEulerOut.x)),
+              ryDeg: round1(THREE.MathUtils.radToDeg(_ikEulerOut.y)),
+              rzDeg: round1(THREE.MathUtils.radToDeg(_ikEulerOut.z)),
+            };
+
+        _ikQuatStep.setFromUnitVectors(ctx.ikLowerCurDirChar, _ikDirB);
+        _ikQuatResult.copy(_ikQuatStep).multiply(ctx.ikLowerStartQuat);
+        _ikEulerOut.setFromQuaternion(_ikQuatResult, 'XYZ');
+        const lowerPartDef = STORY_PUPPET_PARTS.find((p) => p.id === ctx.ikSpec!.lowerPart);
+        const lowerAngles = lowerPartDef
+          ? clampAnglesForPart(
+              lowerPartDef,
+              THREE.MathUtils.radToDeg(_ikEulerOut.x),
+              THREE.MathUtils.radToDeg(_ikEulerOut.y),
+              THREE.MathUtils.radToDeg(_ikEulerOut.z),
+              clamped
+            )
+          : {
+              rxDeg: round1(THREE.MathUtils.radToDeg(_ikEulerOut.x)),
+              ryDeg: round1(THREE.MathUtils.radToDeg(_ikEulerOut.y)),
+              rzDeg: round1(THREE.MathUtils.radToDeg(_ikEulerOut.z)),
+            };
+
+        if (cur.onBatchUpdatePuppetJoints) {
+          cur.onBatchUpdatePuppetJoints(sceneItem.id, {
+            [ctx.ikSpec.upperPart]: upperAngles,
+            [ctx.ikSpec.lowerPart]: lowerAngles,
+          });
+        } else {
+          cur.onUpdatePuppetJoint(sceneItem.id, ctx.ikSpec.upperPart, upperAngles);
+          cur.onUpdatePuppetJoint(sceneItem.id, ctx.ikSpec.lowerPart, lowerAngles);
+        }
+        return;
+      }
+
+      // 3) Dragging Elbow / Knee Aims the Upper Bone (Shoulder / Hip) toward dragged position
+      if (
+        ctx.ikSpec &&
+        partDef.id === ctx.ikSpec.lowerPart &&
+        ctx.ikUpperPosChar &&
+        ctx.ikUpperCurDirChar &&
+        ctx.ikUpperStartQuat
+      ) {
+        const aimVec = _ikTargetChar.clone().sub(ctx.ikUpperPosChar);
+        if (aimVec.lengthSq() > 1e-5) {
+          aimVec.normalize();
+          _ikQuatStep.setFromUnitVectors(ctx.ikUpperCurDirChar, aimVec);
+          _ikQuatResult.copy(_ikQuatStep).multiply(ctx.ikUpperStartQuat);
+          _ikEulerOut.setFromQuaternion(_ikQuatResult, 'XYZ');
+          const upperPartDef = STORY_PUPPET_PARTS.find((p) => p.id === ctx.ikSpec!.upperPart);
+          if (upperPartDef) {
+            const angles = clampAnglesForPart(
+              upperPartDef,
+              THREE.MathUtils.radToDeg(_ikEulerOut.x),
+              THREE.MathUtils.radToDeg(_ikEulerOut.y),
+              THREE.MathUtils.radToDeg(_ikEulerOut.z),
+              clamped
+            );
+            cur.onUpdatePuppetJoint(sceneItem.id, upperPartDef.id, angles);
+            return;
+          }
+        }
+      }
+
+      // 4) Lever-Arm Aim for Upper Arm / Thigh / Head / Neck / Chest / Shoulder
+      if (ctx.aimCurDirChar && ctx.aimStartQuat) {
+        _boneDeltaPos.subVectors(_ikTargetChar, ctx.startProxyCharPos);
+        const leverAim = ctx.aimCurDirChar.clone().multiplyScalar(0.35).add(_boneDeltaPos);
+        if (leverAim.lengthSq() > 1e-5) {
+          leverAim.normalize();
+          _ikQuatStep.setFromUnitVectors(ctx.aimCurDirChar, leverAim);
+          _ikQuatResult.copy(_ikQuatStep).multiply(ctx.aimStartQuat);
+          _ikEulerOut.setFromQuaternion(_ikQuatResult, 'XYZ');
+          const angles = clampAnglesForPart(
+            partDef,
+            THREE.MathUtils.radToDeg(_ikEulerOut.x),
+            THREE.MathUtils.radToDeg(_ikEulerOut.y),
+            THREE.MathUtils.radToDeg(_ikEulerOut.z),
+            clamped
+          );
+          cur.onUpdatePuppetJoint(sceneItem.id, partDef.id, angles);
+          return;
+        }
+      }
+
+      // Fallback translation offset
+      _boneDeltaPos.subVectors(_ikTargetChar, ctx.startProxyCharPos);
+      const offsetX = clampNum(round2(ctx.startPose.offsetX + _boneDeltaPos.x), -0.35, 0.35);
+      const offsetY = clampNum(round2(ctx.startPose.offsetY + _boneDeltaPos.y), -0.35, 0.35);
+      const offsetZ = clampNum(round2(ctx.startPose.offsetZ + _boneDeltaPos.z), -0.35, 0.35);
+      cur.onUpdatePuppetJoint(sceneItem.id, partDef.id, { offsetX, offsetY, offsetZ });
+    };
+
     const onGizmoDraggingChanged = (e: { value: unknown }) => {
       const dragging = Boolean(e.value);
       refs.gizmoDragging = dragging;
-      if (!dragging) refs.lastGizmoDragEndMs = performance.now();
+      if (!dragging) {
+        refs.lastGizmoDragEndMs = performance.now();
+        boneDragStart = null;
+      } else if (refs.transformControls.object?.userData.isBoneProxy) {
+        const cur = stateRef.current;
+        const primaryId = cur.selectedIds[0];
+        const partId = cur.selectedPuppetPart;
+        const sceneItem = primaryId
+          ? cur.sceneState.items.find((i) => i.id === primaryId)
+          : undefined;
+        const charEntry = primaryId ? refs.itemGroups.get(primaryId) : undefined;
+        const partDef = partId ? STORY_PUPPET_PARTS.find((p) => p.id === partId) : undefined;
+        if (sceneItem && charEntry && partDef) {
+          boneDragStart = captureBoneDragContext(sceneItem, charEntry, partDef);
+        }
+      }
       if (refs.controls) refs.controls.enabled = !dragging;
     };
 
@@ -885,8 +1419,6 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       const itemId = obj.userData.storyItemId as string | undefined;
       const lightId = obj.userData.storyLightId as string | undefined;
       const camId = obj.userData.storyCameraId as string | undefined;
-      const round2 = (n: number) => Math.round(n * 100) / 100;
-      const round1 = (n: number) => Math.round(n * 10) / 10;
 
       if (obj.userData.isBoneProxy && cur.selectedPuppetPart) {
         const primaryId = cur.selectedIds[0];
@@ -894,25 +1426,44 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         const sceneItem = cur.sceneState.items.find((i) => i.id === primaryId);
         if (!sceneItem || sceneItem.locked) return;
         const partDef = STORY_PUPPET_PARTS.find((p) => p.id === cur.selectedPuppetPart);
-        if (!partDef) return;
+        if (!partDef || !cur.onUpdatePuppetJoint) return;
+        const charEntry = refs.itemGroups.get(primaryId);
+        if (!charEntry) return;
 
         if (refs.transformControls.mode === 'rotate') {
-          const rotEuler = new THREE.Euler().setFromQuaternion(obj.quaternion, 'XYZ');
-          const rxDeg = round1(THREE.MathUtils.radToDeg(rotEuler.x));
-          const ryDeg = round1(THREE.MathUtils.radToDeg(rotEuler.y));
-          const rzDeg = round1(THREE.MathUtils.radToDeg(rotEuler.z));
-          if (cur.onUpdatePuppetJoint) {
-            cur.onUpdatePuppetJoint(primaryId, partDef.id, { rxDeg, ryDeg, rzDeg });
+          const rig = charEntry.runtime?.instance.proceduralRig;
+          let rawRx = 0;
+          let rawRy = 0;
+          let rawRz = 0;
+          if (rig) {
+            [rawRx, rawRy, rawRz] = rig.computeAnglesFromGizmoWorldQuat(obj.quaternion);
+          } else {
+            charEntry.group.updateWorldMatrix(true, false);
+            charEntry.group.getWorldQuaternion(_charWorldQuat);
+            _charWorldQuatInv.copy(_charWorldQuat).invert();
+            _localQuat.copy(_charWorldQuatInv).multiply(obj.quaternion);
+            _boneResultEuler.setFromQuaternion(_localQuat, 'XYZ');
+            rawRx = THREE.MathUtils.radToDeg(_boneResultEuler.x);
+            rawRy = THREE.MathUtils.radToDeg(_boneResultEuler.y);
+            rawRz = THREE.MathUtils.radToDeg(_boneResultEuler.z);
           }
+          // If shoulder fell back to upper arm bone, subtract upper arm's own angle
+          if (boneDragStart?.fallbackBasePose) {
+            rawRx -= boneDragStart.fallbackBasePose.rxDeg;
+            rawRy -= boneDragStart.fallbackBasePose.ryDeg;
+            rawRz -= boneDragStart.fallbackBasePose.rzDeg;
+          }
+          const angles = clampAnglesForPart(
+            partDef,
+            rawRx,
+            rawRy,
+            rawRz,
+            sceneItem.puppetClamp !== false
+          );
+          cur.onUpdatePuppetJoint(primaryId, partDef.id, angles);
         } else if (refs.transformControls.mode === 'translate') {
-          const entry = refs.itemGroups.get(primaryId);
-          const restPos = entry?.restBonePositions.get(partDef.role) ?? new THREE.Vector3(0, 0, 0);
-          const offsetX = round2(obj.position.x - restPos.x);
-          const offsetY = round2(obj.position.y - restPos.y);
-          const offsetZ = round2(obj.position.z - restPos.z);
-          if (cur.onUpdatePuppetJoint) {
-            cur.onUpdatePuppetJoint(primaryId, partDef.id, { offsetX, offsetY, offsetZ });
-          }
+          const ctx = boneDragStart ?? captureBoneDragContext(sceneItem, charEntry, partDef);
+          applyBoneTranslateTarget(ctx, obj.position, sceneItem, partDef, cur);
         }
         return;
       }
@@ -955,6 +1506,62 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       ctrlHeld = ev.ctrlKey;
       const hasOrbitMod = ev.ctrlKey || ev.metaKey || ev.shiftKey;
       const wantsPan = stateRef.current.panMode || ev.ctrlKey;
+
+      // Direct drag on the glowing selected joint dot when not clicking a gizmo handle
+      const cur = stateRef.current;
+      const gizmoAxis = (refs.transformControls as unknown as { axis?: string | null })?.axis;
+      if (
+        ev.button === 0 &&
+        !hasOrbitMod &&
+        !wantsPan &&
+        !cur.isPreviewMode &&
+        refs.jointIndicator.visible &&
+        !refs.gizmoDragging &&
+        !gizmoAxis &&
+        cur.selectedIds[0] &&
+        cur.selectedPuppetPart
+      ) {
+        const primaryId = cur.selectedIds[0];
+        const sceneItem = cur.sceneState.items.find((i) => i.id === primaryId);
+        const charEntry = refs.itemGroups.get(primaryId);
+        const partDef = STORY_PUPPET_PARTS.find((p) => p.id === cur.selectedPuppetPart);
+        if (sceneItem && !sceneItem.locked && charEntry && partDef) {
+          const rect = refs.renderer.domElement.getBoundingClientRect();
+          _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+          _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+          _raycaster.setFromCamera(_ndc, camera);
+          const indicatorHits = _raycaster.intersectObject(refs.jointIndicator, true);
+          if (indicatorHits.length > 0) {
+            boneDragStart = captureBoneDragContext(sceneItem, charEntry, partDef);
+            const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+            const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+            const dist = Math.max(0.4, camera.position.distanceTo(refs.jointIndicator.position));
+            const fovRad = THREE.MathUtils.degToRad(camera.fov);
+            const worldUnitsPerPx = (2 * dist * Math.tan(fovRad / 2)) / Math.max(1, rect.height);
+
+            dotDragState = {
+              charId: primaryId,
+              partDef,
+              startClientX: ev.clientX,
+              startClientY: ev.clientY,
+              startPose: {
+                ...(getActiveTargetLayer(sceneItem).puppetPose?.[partDef.id] ??
+                  EMPTY_PUPPET_JOINT_POSE),
+              },
+              moved: false,
+              mode: cur.transformTool === 'move' ? 'translate' : 'rotate',
+              camRight,
+              camUp,
+              worldUnitsPerPx,
+            };
+            refs.gizmoDragging = true;
+            if (refs.controls) refs.controls.enabled = false;
+            ev.stopPropagation();
+            return;
+          }
+        }
+      }
+
       if (refs.controls) {
         refs.controls.mouseButtons.LEFT = wantsPan
           ? hasOrbitMod
@@ -967,8 +1574,59 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       syncCursor(wantsPan && ev.button === 0);
     };
 
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      if (!dotDragState) return;
+      const dx = ev.clientX - dotDragState.startClientX;
+      const dy = ev.clientY - dotDragState.startClientY;
+      if (!dotDragState.moved && Math.hypot(dx, dy) < 4) return;
+      dotDragState.moved = true;
+
+      const cur = stateRef.current;
+      const sceneItem = cur.sceneState.items.find((i) => i.id === dotDragState!.charId);
+      if (!sceneItem || sceneItem.locked || !cur.onUpdatePuppetJoint) return;
+
+      if (dotDragState.mode === 'translate' && boneDragStart) {
+        const targetWorld = boneDragStart.startProxyWorldPos
+          .clone()
+          .addScaledVector(dotDragState.camRight, dx * dotDragState.worldUnitsPerPx)
+          .addScaledVector(dotDragState.camUp, -dy * dotDragState.worldUnitsPerPx);
+        applyBoneTranslateTarget(boneDragStart, targetWorld, sceneItem, dotDragState.partDef, cur);
+      } else {
+        const sens = 1.1;
+        const rawRx = dotDragState.startPose.rxDeg + dy * sens;
+        const rawRy = ev.altKey
+          ? dotDragState.startPose.ryDeg + dx * sens
+          : dotDragState.startPose.ryDeg;
+        const rawRz = ev.altKey
+          ? dotDragState.startPose.rzDeg
+          : dotDragState.startPose.rzDeg + dx * sens;
+        const angles = clampAnglesForPart(
+          dotDragState.partDef,
+          rawRx,
+          rawRy,
+          rawRz,
+          sceneItem.puppetClamp !== false
+        );
+        cur.onUpdatePuppetJoint(sceneItem.id, dotDragState.partDef.id, angles);
+      }
+    };
+
+    const finishDotDrag = () => {
+      if (!dotDragState) return false;
+      const hadMoved = dotDragState.moved;
+      dotDragState = null;
+      boneDragStart = null;
+      refs.gizmoDragging = false;
+      if (hadMoved) {
+        refs.lastGizmoDragEndMs = performance.now();
+      }
+      if (refs.controls) refs.controls.enabled = true;
+      return hadMoved;
+    };
+
     const onPointerUp = (ev: PointerEvent) => {
       syncModKeys(ev.ctrlKey);
+      if (finishDotDrag()) return;
       if (wasGizmoDown || performance.now() - refs.lastGizmoDragEndMs < 120) return;
       if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 6) return;
       if (ev.button !== 0) return;
@@ -1025,28 +1683,36 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           cur.onSelectIds([...cur.selectedIds, pickedId]);
         }
       } else {
-        cur.onSelectIds([pickedId]);
-        if (cur.onSelectPuppetPart && hits.length > 0) {
-          const charEntry = refs.itemGroups.get(pickedId);
-          if (charEntry && charEntry.kind === 'character') {
-            const hitPoint = hits[0].point;
-            let closestPart: StoryPuppetPartId | null = null;
-            let closestDistSq = 0.35 * 0.35;
-            for (const part of STORY_PUPPET_PARTS) {
-              const bNode = resolveCharacterBoneNode(charEntry, part.role);
-              if (bNode) {
-                bNode.getWorldPosition(_jointWorldPos);
-                const distSq = _jointWorldPos.distanceToSquared(hitPoint);
-                if (distSq < closestDistSq) {
-                  closestDistSq = distSq;
-                  closestPart = part.id;
-                }
+        const charEntry = refs.itemGroups.get(pickedId);
+        const allowJointPick = Boolean(
+          cur.onSelectPuppetPart &&
+            (cur.isAnimateMode ||
+              cur.selectedPuppetPart != null ||
+              cur.selectedIds[0] === pickedId)
+        );
+        let closestPart: StoryPuppetPartId | null = null;
+        if (allowJointPick && charEntry && charEntry.kind === 'character' && hits.length > 0) {
+          charEntry.group.updateMatrixWorld(true);
+          charEntry.group.getWorldScale(_boxSize);
+          const scaleFactor = Math.max(0.5, _boxSize.x, _boxSize.y, _boxSize.z);
+          const hitPoint = hits[0].point;
+          let closestDistSq = Math.pow(0.55 * scaleFactor, 2);
+          for (const part of STORY_PUPPET_PARTS) {
+            const bNode = resolvePuppetPartBoneNode(charEntry, part.role, false);
+            if (bNode) {
+              bNode.getWorldPosition(_jointWorldPos);
+              const distSq = _jointWorldPos.distanceToSquared(hitPoint);
+              if (distSq < closestDistSq) {
+                closestDistSq = distSq;
+                closestPart = part.id;
               }
             }
-            if (closestPart) {
-              cur.onSelectPuppetPart(closestPart);
-            }
           }
+        }
+        if (closestPart) {
+          cur.onSelectPuppetPart?.(closestPart, pickedId);
+        } else {
+          cur.onSelectIds([pickedId]);
         }
       }
     };
@@ -1055,7 +1721,6 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       const cur = stateRef.current;
       const activeCamId = cur.sceneState.activeCameraId;
       if (activeCamId !== 'studio') {
-        const round2 = (n: number) => Math.round(n * 100) / 100;
         cur.onUpdateCamera(activeCamId, {
           position: [round2(camera.position.x), round2(camera.position.y), round2(camera.position.z)],
           target: [
@@ -1090,6 +1755,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
       domEl.addEventListener('pointerdown', onPointerDown, { capture: true });
       domEl.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointermove', onWindowPointerMove);
+      window.addEventListener('pointerup', finishDotDrag);
 
       refs.transformControls = transformControls;
       refs.controls = controls;
@@ -1100,6 +1767,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       const domEl = refs.renderer.domElement;
       domEl.removeEventListener('pointerdown', onPointerDown, { capture: true });
       domEl.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', finishDotDrag);
       if (refs.transformControls) {
         refs.transformControls.removeEventListener('dragging-changed', onGizmoDraggingChanged);
         refs.transformControls.removeEventListener('objectChange', onGizmoObjectChange);
@@ -1240,7 +1909,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
           if (!item.parentItemId) {
             if (!refs.gizmoDragging || cur.selectedIds[0] !== item.id) {
-              const evalTr = evaluateItemTransformAtTime(item, cur.playhead);
+              const evalTr = evaluateLayeredItemTransform(
+                item,
+                cur.playhead,
+                cur.sceneState.duration
+              );
               const plantedY =
                 item.kind === 'character' && item.keepFeetPlanted !== false
                   ? Math.max(0, evalTr.position[1])
@@ -1258,7 +1931,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           if (entry.runtime) {
             const inst = entry.runtime.instance;
             const rig = inst.proceduralRig;
-            const evalMotion = evaluateCharacterMotionAndFaceAtTime(item, cur.playhead);
+            const evalMotion = evaluateLayeredCharacterMotionAndFace(
+              item,
+              cur.playhead,
+              cur.sceneState.duration
+            );
 
             // Facial expression + Viseme / Speech drive
             if (rig) {
@@ -1317,7 +1994,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               );
             });
 
-            if (hasPuppetEdits) {
+            if (hasPuppetEdits && evalMotion.baseHasPoseEdits) {
               const bones: Record<string, BonePoseAngles> = {};
               for (const partDef of STORY_PUPPET_PARTS) {
                 const jPose = activePuppetPose?.[partDef.id];
@@ -1335,13 +2012,33 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     rx *= 0.82;
                     rz *= 0.72;
                   }
-                  bones[partDef.role] = [rx, ry, rz];
+                  const directNode = resolveCharacterBoneNode(entry, partDef.role);
+                  let targetRole: RigBoneRole | null = directNode ? partDef.role : null;
+                  if (!targetRole) {
+                    const fallbacks = PUPPET_ROLE_FALLBACKS[partDef.role];
+                    if (fallbacks) {
+                      for (const fb of fallbacks) {
+                        if (resolveCharacterBoneNode(entry, fb)) {
+                          targetRole = fb;
+                          break;
+                        }
+                      }
+                    }
+                  }
+                  if (targetRole) {
+                    const existing = bones[targetRole];
+                    if (existing) {
+                      bones[targetRole] = [existing[0] + rx, existing[1] + ry, existing[2] + rz];
+                    } else {
+                      bones[targetRole] = [rx, ry, rz];
+                    }
+                  }
                 }
               }
+              const rawTorsoY =
+                (activePuppetPose?.torso?.offsetY ?? 0) + (activePuppetPose?.hips?.offsetY ?? 0);
               const hipsOffsetY =
-                item.keepFeetPlanted !== false
-                  ? Math.max(-0.08, activePuppetPose?.torso?.offsetY ?? 0)
-                  : activePuppetPose?.torso?.offsetY ?? 0;
+                item.keepFeetPlanted !== false ? Math.max(-0.28, rawTorsoY) : rawTorsoY;
               inst.setTestOverride({
                 kind: 'poseSnapshot',
                 bones,
@@ -1360,7 +2057,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   entry.restBonePositions.set(partDef.role, boneNode.position.clone());
                 }
                 const restPos = entry.restBonePositions.get(partDef.role)!;
-                const extraY = partDef.id === 'torso' ? 0 : jPose.offsetY;
+                const extraY =
+                  partDef.id === 'torso' || partDef.id === 'hips' ? 0 : jPose.offsetY;
                 boneNode.position.set(
                   restPos.x + jPose.offsetX,
                   restPos.y + extraY,
@@ -1376,6 +2074,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 });
               }
 
+              inst.proceduralRig?.setHandTestOverride(evalMotion.handPoses ?? item.handPoses ?? null);
               if (inst.currentSlot !== evalMotion.slot) {
                 inst.setAction(evalMotion.slot, evalMotion.activeStep?.blendIn ?? 0.18);
               }
@@ -1407,6 +2106,103 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   });
                 }
                 inst.update(0, evalMotion.speed);
+              }
+
+              // Upper-layer pose blending over live clip motion (Override / Additive + Mask + Weight)
+              if (rig && evalMotion.upperLayerContributions.length > 0) {
+                const baseSnap = rig.captureCurrentCharSpacePose();
+                const combinedBones: Record<string, BonePoseAngles> = { ...baseSnap.bones };
+                let combinedHipsOffsetY = baseSnap.hipsOffsetY;
+                const upperPosOffsets: Record<string, [number, number, number]> = {};
+
+                for (const contrib of evalMotion.upperLayerContributions) {
+                  const w = contrib.weight;
+                  if (w <= 0.001) continue;
+
+                  for (const partDef of STORY_PUPPET_PARTS) {
+                    const jPose = contrib.pose[partDef.id];
+                    if (!jPose) continue;
+                    const targetNode = resolvePuppetPartBoneNode(entry, partDef.role, true);
+                    if (!targetNode) continue;
+                    const boneKey = targetNode.name;
+
+                    let rx = jPose.rxDeg;
+                    let ry = jPose.ryDeg;
+                    let rz = jPose.rzDeg;
+                    if (item.autoBalance !== false && partDef.id === 'torso') {
+                      rx *= 0.82;
+                      rz *= 0.72;
+                    }
+
+                    const hasRot =
+                      Math.abs(rx) > 0.01 || Math.abs(ry) > 0.01 || Math.abs(rz) > 0.01;
+                    if (hasRot) {
+                      const prev = combinedBones[boneKey] ?? [0, 0, 0];
+                      if (contrib.blendMode === 'additive') {
+                        combinedBones[boneKey] = [
+                          prev[0] + rx * w,
+                          prev[1] + ry * w,
+                          prev[2] + rz * w,
+                        ];
+                      } else {
+                        combinedBones[boneKey] = [
+                          prev[0] + (rx - prev[0]) * w,
+                          prev[1] + (ry - prev[1]) * w,
+                          prev[2] + (rz - prev[2]) * w,
+                        ];
+                      }
+                    }
+
+                    const hasOffset =
+                      Math.abs(jPose.offsetX) > 0.001 ||
+                      Math.abs(jPose.offsetY) > 0.001 ||
+                      Math.abs(jPose.offsetZ) > 0.001;
+                    if (hasOffset) {
+                      if (partDef.id === 'torso' || partDef.id === 'hips') {
+                        if (contrib.blendMode === 'additive') {
+                          combinedHipsOffsetY += jPose.offsetY * w;
+                        } else {
+                          combinedHipsOffsetY += (jPose.offsetY - combinedHipsOffsetY) * w;
+                        }
+                      }
+                      const prevPos = upperPosOffsets[partDef.role] ?? [0, 0, 0];
+                      if (contrib.blendMode === 'additive') {
+                        upperPosOffsets[partDef.role] = [
+                          prevPos[0] + jPose.offsetX * w,
+                          prevPos[1] + jPose.offsetY * w,
+                          prevPos[2] + jPose.offsetZ * w,
+                        ];
+                      } else {
+                        upperPosOffsets[partDef.role] = [
+                          prevPos[0] + (jPose.offsetX - prevPos[0]) * w,
+                          prevPos[1] + (jPose.offsetY - prevPos[1]) * w,
+                          prevPos[2] + (jPose.offsetZ - prevPos[2]) * w,
+                        ];
+                      }
+                    }
+                  }
+                }
+
+                const finalHipsY =
+                  item.keepFeetPlanted !== false
+                    ? Math.max(-0.28, combinedHipsOffsetY)
+                    : combinedHipsOffsetY;
+                rig.applyPoseSnapshot(combinedBones, finalHipsY);
+
+                for (const [roleKey, off] of Object.entries(upperPosOffsets)) {
+                  const boneNode = resolveCharacterBoneNode(entry, roleKey as RigBoneRole);
+                  if (!boneNode) continue;
+                  if (!entry.restBonePositions.has(roleKey)) {
+                    entry.restBonePositions.set(roleKey, boneNode.position.clone());
+                  }
+                  const restPos = entry.restBonePositions.get(roleKey)!;
+                  const extraY = roleKey === 'spine' || roleKey === 'hips' ? 0 : off[1];
+                  boneNode.position.set(
+                    restPos.x + off[0],
+                    restPos.y + extraY,
+                    restPos.z + off[2]
+                  );
+                }
               }
             }
 
@@ -1476,14 +2272,19 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           targetNode.getWorldQuaternion(_jointWorldQuat);
 
           if (!refs.gizmoDragging || cur.selectedIds[0] !== item.id) {
-            _localPos.set(item.position[0], item.position[1], item.position[2]);
+            const evalPropTr = evaluateLayeredItemTransform(
+              item,
+              cur.playhead,
+              cur.sceneState.duration
+            );
+            _localPos.set(evalPropTr.position[0], evalPropTr.position[1], evalPropTr.position[2]);
             _localPos.applyQuaternion(_jointWorldQuat);
             entry.group.position.copy(_jointWorldPos).add(_localPos);
 
             _localEuler.set(
-              THREE.MathUtils.degToRad(item.rotationDeg[0]),
-              THREE.MathUtils.degToRad(item.rotationDeg[1]),
-              THREE.MathUtils.degToRad(item.rotationDeg[2])
+              THREE.MathUtils.degToRad(evalPropTr.rotationDeg[0]),
+              THREE.MathUtils.degToRad(evalPropTr.rotationDeg[1]),
+              THREE.MathUtils.degToRad(evalPropTr.rotationDeg[2])
             );
             if (item.secondaryMotion?.enabled) {
               let secSt = refs.secondaryStates.get(item.id);
@@ -1515,7 +2316,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             }
             _localQuat.setFromEuler(_localEuler);
             entry.group.quaternion.copy(_jointWorldQuat).multiply(_localQuat);
-            entry.group.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+            entry.group.scale.set(
+              evalPropTr.scale[0],
+              evalPropTr.scale[1],
+              evalPropTr.scale[2]
+            );
           }
         }
 
@@ -1591,38 +2396,80 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           refs.selectionBox.visible = false;
         }
 
-        if (
-          cur.isPreviewMode ||
-          cur.transformTool === 'select' ||
-          !primaryObj ||
-          !primaryObj.visible ||
-          isLocked
-        ) {
-          if (refs.transformControls.object) {
-            refs.transformControls.detach();
-          }
-        }
-
         // Puppet Joint Highlight & Bone Proxy Gizmo Attachment
         let activeBoneNode: THREE.Object3D | null = null;
+        let activeCharEntry: { group: THREE.Group; runtime?: StudioActorRuntime } | null = null;
+        let activePartDef: (typeof STORY_PUPPET_PARTS)[number] | null = null;
         if (primaryId && cur.selectedPuppetPart) {
           const charEntry = refs.itemGroups.get(primaryId);
           if (charEntry && charEntry.kind === 'character') {
+            charEntry.group.updateMatrixWorld(true);
             const partDef = STORY_PUPPET_PARTS.find((p) => p.id === cur.selectedPuppetPart);
             if (partDef) {
-              activeBoneNode = resolveCharacterBoneNode(charEntry, partDef.role);
+              activeBoneNode = resolvePuppetPartBoneNode(charEntry, partDef.role, true);
+              activeCharEntry = charEntry;
+              activePartDef = partDef;
             }
           }
         }
 
-        if (activeBoneNode) {
+        if (activeBoneNode && activeCharEntry && activePartDef) {
           activeBoneNode.getWorldPosition(_jointWorldPos);
           refs.jointIndicator.position.copy(_jointWorldPos);
-          refs.jointIndicator.visible = true;
-          refs.boneProxy.position.copy(_jointWorldPos);
-          refs.boneProxy.quaternion.copy(activeBoneNode.quaternion);
+          refs.jointIndicator.quaternion.copy(camera.quaternion);
+          refs.jointIndicator.scale.setScalar(1 + 0.08 * Math.sin(now * 0.006));
+          refs.jointIndicator.visible = !cur.isPreviewMode;
 
-          if (!cur.isPreviewMode && cur.transformTool !== 'select' && !isLocked) {
+          if (!(refs.gizmoDragging && refs.transformControls.object === refs.boneProxy)) {
+            const primaryItem = cur.sceneState.items.find((i) => i.id === primaryId);
+            const activeLayerPose = primaryItem
+              ? getActiveTargetLayer(primaryItem).puppetPose
+              : undefined;
+            const jPose = activeLayerPose?.[activePartDef.id];
+            let effRx = jPose?.rxDeg ?? 0;
+            let effRy = jPose?.ryDeg ?? 0;
+            let effRz = jPose?.rzDeg ?? 0;
+            if (!resolveCharacterBoneNode(activeCharEntry, activePartDef.role)) {
+              const oppFallbackPose =
+                activePartDef.id === 'leftShoulder'
+                  ? activeLayerPose?.leftArm
+                  : activePartDef.id === 'rightShoulder'
+                  ? activeLayerPose?.rightArm
+                  : undefined;
+              if (oppFallbackPose) {
+                effRx += oppFallbackPose.rxDeg;
+                effRy += oppFallbackPose.ryDeg;
+                effRz += oppFallbackPose.rzDeg;
+              }
+            }
+            const rig = activeCharEntry.runtime?.instance.proceduralRig;
+            if (
+              rig &&
+              rig.getBoneGizmoWorldTransform(
+                activeBoneNode.name,
+                [effRx, effRy, effRz],
+                _jointWorldPos,
+                _jointWorldQuat
+              )
+            ) {
+              refs.boneProxy.position.copy(_jointWorldPos);
+              refs.boneProxy.quaternion.copy(_jointWorldQuat);
+            } else {
+              refs.boneProxy.position.copy(_jointWorldPos);
+              activeCharEntry.group.getWorldQuaternion(_charWorldQuat);
+              _localEuler.set(
+                THREE.MathUtils.degToRad(effRx),
+                THREE.MathUtils.degToRad(effRy),
+                THREE.MathUtils.degToRad(effRz),
+                'XYZ'
+              );
+              _localQuat.setFromEuler(_localEuler);
+              refs.boneProxy.quaternion.copy(_charWorldQuat).multiply(_localQuat);
+            }
+            refs.boneProxy.scale.setScalar(1);
+          }
+
+          if (!cur.isPreviewMode && !isLocked) {
             const desiredMode = cur.transformTool === 'move' ? 'translate' : 'rotate';
             if (refs.transformControls.mode !== desiredMode) {
               refs.transformControls.setMode(desiredMode);

@@ -5,9 +5,46 @@ export type StoryTransformTool = 'select' | 'move' | 'rotate' | 'scale';
 
 export type StoryViewAngle = 'F' | 'B' | 'T' | 'L' | 'R';
 
-export type StoryLeftTab = 'scene' | 'assets' | 'animate' | 'look';
+export type StoryLeftTab = 'scene' | 'assets' | 'animate' | 'layers' | 'look';
 
 export type StoryFps = 24 | 30 | 60;
+
+export type StoryCurveInterpolation = 'linear' | 'smooth' | 'snappy' | 'stepped';
+
+export interface StoryKeyframeChannelCurve {
+  interp?: StoryCurveInterpolation;
+  /** Normalized delta [dt <= 0, dv] for incoming Bezier tangent handle */
+  inHandle?: [number, number];
+  /** Normalized delta [dt >= 0, dv] for outgoing Bezier tangent handle */
+  outHandle?: [number, number];
+}
+
+export type StoryAnimLayerBlendMode = 'override' | 'additive';
+
+export type StoryAnimLayerMask =
+  | 'fullBody'
+  | 'upperBody'
+  | 'headFace'
+  | 'armsOnly'
+  | 'legsOnly';
+
+export interface StoryAnimationLayer {
+  id: string;
+  name: string;
+  isBase?: boolean;
+  visible: boolean;
+  solo?: boolean;
+  weight: number; // 0..1
+  blendMode: StoryAnimLayerBlendMode;
+  mask: StoryAnimLayerMask;
+  fadeIn: number; // seconds
+  fadeOut: number; // seconds
+  keyframes: StorySceneKeyframe[];
+  puppetPose?: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>>;
+  handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
+  expressionId?: string;
+  visemeId?: string;
+}
 
 export type StoryAttachJoint =
   | 'root'
@@ -130,6 +167,8 @@ export interface StorySceneKeyframe {
   time: number; // normalized 0..1 of scene duration
   kind?: 'transform' | 'pose' | 'face';
   holdPose?: boolean;
+  curvePreset?: StoryCurveInterpolation;
+  channelCurves?: Record<string, StoryKeyframeChannelCurve>;
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: [number, number, number];
@@ -228,6 +267,9 @@ export interface StorySceneItem {
   autoBalance?: boolean;
   puppetPose?: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>>;
   handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
+  /** Non-destructive stacked animation layers */
+  animationLayers?: StoryAnimationLayer[];
+  activeLayerId?: string;
   /** Lightweight Cascadeur-style physics & triggers */
   secondaryMotion?: StorySecondaryMotionSettings;
   propPhysics?: StoryPropPhysicsSettings;

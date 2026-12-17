@@ -71,6 +71,7 @@ export type StoryModifyContext =
   | { kind: 'keyframe'; itemId: string; keyframeId: string }
   | { kind: 'cameraLookCue'; cueId: string }
   | { kind: 'beat'; beatId: string }
+  | { kind: 'animLayer'; itemId: string; layerId: string }
   | null;
 
 export interface StoryMotionPresetDef {
@@ -224,7 +225,7 @@ export const STORY_PUPPET_PARTS: StoryPuppetPartDef[] = [
     shortLabel: 'L Forearm',
     role: 'leftLowerArm',
     oppositeId: 'rightLowerArm',
-    limitsDeg: { rx: [-15, 145], ry: [-90, 90], rz: [-35, 35] },
+    limitsDeg: { rx: [-145, 45], ry: [-110, 110], rz: [-120, 120] },
   },
   {
     id: 'rightLowerArm',
@@ -232,7 +233,7 @@ export const STORY_PUPPET_PARTS: StoryPuppetPartDef[] = [
     shortLabel: 'R Forearm',
     role: 'rightLowerArm',
     oppositeId: 'leftLowerArm',
-    limitsDeg: { rx: [-15, 145], ry: [-90, 90], rz: [-35, 35] },
+    limitsDeg: { rx: [-145, 45], ry: [-110, 110], rz: [-120, 120] },
   },
   {
     id: 'leftHand',
@@ -272,7 +273,7 @@ export const STORY_PUPPET_PARTS: StoryPuppetPartDef[] = [
     shortLabel: 'L Shin',
     role: 'leftLowerLeg',
     oppositeId: 'rightLowerLeg',
-    limitsDeg: { rx: [-145, 10], ry: [-30, 30], rz: [-25, 25] },
+    limitsDeg: { rx: [-15, 145], ry: [-35, 35], rz: [-30, 30] },
   },
   {
     id: 'rightLowerLeg',
@@ -280,7 +281,7 @@ export const STORY_PUPPET_PARTS: StoryPuppetPartDef[] = [
     shortLabel: 'R Shin',
     role: 'rightLowerLeg',
     oppositeId: 'leftLowerLeg',
-    limitsDeg: { rx: [-145, 10], ry: [-30, 30], rz: [-25, 25] },
+    limitsDeg: { rx: [-15, 145], ry: [-35, 35], rz: [-30, 30] },
   },
   {
     id: 'leftFoot',

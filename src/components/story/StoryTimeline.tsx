@@ -32,6 +32,7 @@ import type {
   StoryFps,
   StoryMotionChainStep,
   StorySceneItem,
+  StorySceneKeyframe,
   StorySceneState,
 } from '../../types/maker';
 import {
@@ -41,12 +42,14 @@ import {
   EMBOSSED_TAB_GREEN,
   EMBOSSED_TAB_YELLOW,
 } from '../world/DrawnWorldIcons';
+import { StoryCurveEditor } from './StoryCurveEditor';
 import {
   clampNum,
   formatFrameTimecode,
   resolveMotionChainSpans,
   type StoryModifyContext,
 } from './storyHelpers';
+import { getActiveTargetLayer } from './storyLayerCurveHelpers';
 
 export type TimelineSelectionTarget =
   | { kind: 'motionClip'; itemId: string; stepId: string }
@@ -104,6 +107,12 @@ interface StoryTimelineProps {
   onJumpToBeat: (beat: StoryBeatMarker) => void;
   onMoveBeat: (beatId: string, nextTime: number) => void;
   onSmoothRecordedPath: () => void;
+  onUpdateLayerKeyframes: (
+    itemId: string,
+    layerId: string,
+    nextKeyframes: StorySceneKeyframe[],
+    recordUndo?: boolean
+  ) => void;
 }
 
 const WAVEFORM_BARS = [
@@ -154,7 +163,9 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   onJumpToBeat,
   onMoveBeat,
   onSmoothRecordedPath,
+  onUpdateLayerKeyframes,
 }) => {
+  const [bottomTab, setBottomTab] = useState<'timeline' | 'curves'>('timeline');
   const [heightPx, setHeightPx] = useState(212);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -255,14 +266,19 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   const cues: StoryCameraLookCue[] = sceneState.cameraLookCues ?? [];
   const beats: StoryBeatMarker[] = sceneState.beats ?? [];
 
-  // All keyframe times across selected item for Prev Key / Next Key stepping
+  const activeLayer = useMemo(
+    () => (motionTargetItem ? getActiveTargetLayer(motionTargetItem) : null),
+    [motionTargetItem]
+  );
+
+  const activeLayerKeyframes = activeLayer?.keyframes ?? [];
+
+  // All keyframe times across active target layer for Prev Key / Next Key stepping
   const allKeyTimes = useMemo(() => {
     const set = new Set<number>();
-    if (motionTargetItem) {
-      motionTargetItem.keyframes.forEach((k) => set.add(k.time));
-    }
+    activeLayerKeyframes.forEach((k) => set.add(k.time));
     return Array.from(set).sort((a, b) => a - b);
-  }, [motionTargetItem]);
+  }, [activeLayerKeyframes]);
 
   const stepPrevKey = () => {
     const prev = [...allKeyTimes].reverse().find((t) => t < playhead - 0.005);
@@ -333,9 +349,16 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
 
   const selectedKf =
     selectedClipOrKey?.kind === 'keyframe'
-      ? sceneState.items
-          .find((i) => i.id === selectedClipOrKey.itemId)
-          ?.keyframes.find((k) => k.id === selectedClipOrKey.keyframeId) ?? null
+      ? (() => {
+          const item = sceneState.items.find((i) => i.id === selectedClipOrKey.itemId);
+          if (!item) return null;
+          const layer = getActiveTargetLayer(item);
+          return (
+            layer.keyframes.find((k) => k.id === selectedClipOrKey.keyframeId) ??
+            item.keyframes.find((k) => k.id === selectedClipOrKey.keyframeId) ??
+            null
+          );
+        })()
       : null;
 
   const handleActionHoldPose = (target = selectedClipOrKey) => {
@@ -427,8 +450,35 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
 
       {/* Top Transport & Controls Bar */}
       <div className="shrink-0 px-2.5 py-1.5 bg-[#D3E3D0] dark:bg-[#111F16] border-b-2 border-[#365B43] flex flex-wrap items-center justify-between gap-1.5">
-        {/* Left: Transport + Step Frames + Record */}
+        {/* Left: TIMELINE | CURVES Switcher + Transport + Step Frames + Record */}
         <div className="flex flex-wrap items-center gap-1">
+          <div className="inline-flex items-center rounded-lg bg-[#0B1710] border border-[#365B43] p-0.5 mr-0.5">
+            <button
+              type="button"
+              onClick={() => setBottomTab('timeline')}
+              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wide whitespace-nowrap ${
+                bottomTab === 'timeline'
+                  ? 'bg-[#F3C454] text-[#171C18]'
+                  : 'text-[#9CB0A3] hover:text-white'
+              }`}
+            >
+              Timeline
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBottomTab('curves');
+                setHeightPx((h) => Math.max(h, 260));
+              }}
+              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wide whitespace-nowrap ${
+                bottomTab === 'curves'
+                  ? 'bg-[#F3C454] text-[#171C18]'
+                  : 'text-[#9CB0A3] hover:text-white'
+              }`}
+            >
+              Curves
+            </button>
+          </div>
           <button
             type="button"
             onClick={onTogglePlay}
@@ -582,7 +632,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
 
           <button
             type="button"
-            disabled={!motionTargetItem || motionTargetItem.keyframes.length < 3}
+            disabled={!motionTargetItem || activeLayerKeyframes.length < 3}
             onClick={onSmoothRecordedPath}
             title="Smooth jitter on recorded keyframes"
             className="px-2 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-35"
@@ -733,7 +783,28 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
         </div>
       </div>
 
-      {/* Scrollable Three-Track Multi-Lane Workspace */}
+      {/* Bottom Dock Workspace: CURVES Tab OR 3-Track TIMELINE */}
+      {bottomTab === 'curves' ? (
+        <StoryCurveEditor
+          targetItem={motionTargetItem}
+          activeLayer={activeLayer}
+          playhead={playhead}
+          durationSec={durationSec}
+          fps={fps}
+          zoom={zoom}
+          rulerTicks={rulerTicks}
+          scrollWrapRef={scrollWrapRef}
+          modifyContext={modifyContext}
+          beats={beats}
+          onScrub={onScrub}
+          onChangeZoom={onChangeZoom}
+          onSelectKeyframe={(itemId, keyframeId) =>
+            onSelectTimelineTarget({ kind: 'keyframe', itemId, keyframeId })
+          }
+          onJumpToBeat={onJumpToBeat}
+          onUpdateLayerKeyframes={onUpdateLayerKeyframes}
+        />
+      ) : (
       <div className="flex-1 min-h-0 flex bg-[#E6F0E4] dark:bg-[#0E1B13] overflow-hidden">
         {/* Sticky Left Track Labels Column */}
         <div className="w-40 sm:w-44 shrink-0 border-r-2 border-[#365B43] bg-[#D3E3D0] dark:bg-[#122218] flex flex-col">
@@ -763,7 +834,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 {motionTargetItem?.name ?? 'Motion & Pose'}
               </div>
               <div className="text-[9px] text-slate-600 dark:text-[#9CB0A3] truncate">
-                {motionSpans.length} clips · {motionTargetItem?.keyframes.length ?? 0} keys
+                {activeLayer && !activeLayer.isBase ? `${activeLayer.name} · ` : ''}
+                {motionSpans.length} clips · {activeLayerKeyframes.length} keys
               </div>
             </div>
           </div>
@@ -1091,7 +1163,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                   e.currentTarget.releasePointerCapture(e.pointerId);
                 }
                 if (act?.mode === 'keyframe' && !act.moved) {
-                  const kf = motionTargetItem?.keyframes.find((k) => k.id === act.kfId);
+                  const kf = activeLayerKeyframes.find((k) => k.id === act.kfId);
                   if (kf) onScrub(kf.time);
                   onSelectTimelineTarget({
                     kind: 'keyframe',
@@ -1205,7 +1277,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 })}
 
               {/* Keyframe Diamond Markers (Transform, Puppet Pose, Face/Viseme) */}
-              {motionTargetItem?.keyframes.map((kf, idx) => {
+              {motionTargetItem &&
+                activeLayerKeyframes.map((kf, idx) => {
                 const isSel =
                   selectedClipOrKey?.kind === 'keyframe' &&
                   selectedClipOrKey.keyframeId === kf.id;
@@ -1345,6 +1418,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* Lightweight Context Menu for Right-Click on Clips/Keyframes */}
       {contextMenu && (

@@ -1,11 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   FlipHorizontal2,
   Hand,
   RotateCcw,
   Sparkles,
   User,
-  SlidersHorizontal,
 } from 'lucide-react';
 import type {
   StoryHandGesturePresetId,
@@ -15,6 +14,7 @@ import type {
   StorySceneItem,
 } from '../../types/maker';
 import {
+  clampNum,
   DEFAULT_HAND_POSE,
   EMPTY_PUPPET_JOINT_POSE,
   STORY_HAND_GESTURE_PRESETS,
@@ -39,6 +39,9 @@ export interface StoryMannequinPoserProps {
     pose: Partial<StoryHandPose>,
     mirrorOpposite?: boolean
   ) => void;
+  activeTab?: 'body' | 'hands';
+  onChangeTab?: (tab: 'body' | 'hands') => void;
+  hideTabSwitcher?: boolean;
 }
 
 interface JointHotspot {
@@ -55,20 +58,20 @@ const MANNEQUIN_HOTSPOTS: JointHotspot[] = [
   { id: 'chest', label: 'Chest', x: 100, y: 72, r: 8 },
   { id: 'torso', label: 'Spine / Torso', x: 100, y: 98, r: 7 },
   { id: 'hips', label: 'Hips / Pelvis', x: 100, y: 124, r: 9 },
-  { id: 'leftShoulder', label: 'L Shoulder', x: 74, y: 58, r: 6 },
-  { id: 'rightShoulder', label: 'R Shoulder', x: 126, y: 58, r: 6 },
-  { id: 'leftArm', label: 'L Upper Arm', x: 58, y: 88, r: 7 },
-  { id: 'rightArm', label: 'R Upper Arm', x: 142, y: 88, r: 7 },
-  { id: 'leftLowerArm', label: 'L Forearm / Elbow', x: 46, y: 122, r: 6.5 },
-  { id: 'rightLowerArm', label: 'R Forearm / Elbow', x: 154, y: 122, r: 6.5 },
-  { id: 'leftHand', label: 'L Hand & Wrist', x: 36, y: 154, r: 7.5 },
-  { id: 'rightHand', label: 'R Hand & Wrist', x: 164, y: 154, r: 7.5 },
-  { id: 'leftLeg', label: 'L Upper Leg / Thigh', x: 82, y: 156, r: 8 },
-  { id: 'rightLeg', label: 'R Upper Leg / Thigh', x: 118, y: 156, r: 8 },
-  { id: 'leftLowerLeg', label: 'L Lower Leg / Knee', x: 78, y: 196, r: 7 },
-  { id: 'rightLowerLeg', label: 'R Lower Leg / Knee', x: 122, y: 196, r: 7 },
-  { id: 'leftFoot', label: 'L Foot & Ankle', x: 72, y: 232, r: 7 },
-  { id: 'rightFoot', label: 'R Foot & Ankle', x: 128, y: 232, r: 7 },
+  { id: 'rightShoulder', label: 'R Shoulder', x: 74, y: 58, r: 6 },
+  { id: 'leftShoulder', label: 'L Shoulder', x: 126, y: 58, r: 6 },
+  { id: 'rightArm', label: 'R Upper Arm', x: 58, y: 88, r: 7 },
+  { id: 'leftArm', label: 'L Upper Arm', x: 142, y: 88, r: 7 },
+  { id: 'rightLowerArm', label: 'R Forearm / Elbow', x: 46, y: 122, r: 6.5 },
+  { id: 'leftLowerArm', label: 'L Forearm / Elbow', x: 154, y: 122, r: 6.5 },
+  { id: 'rightHand', label: 'R Hand & Wrist', x: 36, y: 154, r: 7.5 },
+  { id: 'leftHand', label: 'L Hand & Wrist', x: 164, y: 154, r: 7.5 },
+  { id: 'rightLeg', label: 'R Upper Leg / Thigh', x: 82, y: 156, r: 8 },
+  { id: 'leftLeg', label: 'L Upper Leg / Thigh', x: 118, y: 156, r: 8 },
+  { id: 'rightLowerLeg', label: 'R Lower Leg / Knee', x: 78, y: 196, r: 7 },
+  { id: 'leftLowerLeg', label: 'L Lower Leg / Knee', x: 122, y: 196, r: 7 },
+  { id: 'rightFoot', label: 'R Foot & Ankle', x: 72, y: 232, r: 7 },
+  { id: 'leftFoot', label: 'L Foot & Ankle', x: 128, y: 232, r: 7 },
 ];
 
 export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
@@ -76,13 +79,28 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
   activePartId,
   onSelectPart,
   onUpdatePuppetJoint,
-  onResetPuppetJoint,
-  onResetAllPuppetJoints,
   onUpdateHandPose,
+  activeTab: controlledTab,
+  onChangeTab,
+  hideTabSwitcher = false,
 }) => {
-  const [activeTab, setActiveTab] = useState<'body' | 'hands'>('body');
+  const [internalTab, setInternalTab] = useState<'body' | 'hands'>('body');
+  const activeTab = controlledTab ?? internalTab;
+  const setActiveTab = (next: 'body' | 'hands') => {
+    setInternalTab(next);
+    onChangeTab?.(next);
+  };
   const [activeHandSide, setActiveHandSide] = useState<'left' | 'right'>('right');
   const [hoveredPart, setHoveredPart] = useState<string | null>(null);
+  const svgDragRef = useRef<{
+    partId: StoryPuppetPartId;
+    startX: number;
+    startY: number;
+    startRx: number;
+    startRy: number;
+    startRz: number;
+    moved: boolean;
+  } | null>(null);
 
   if (!character) {
     return (
@@ -104,23 +122,6 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
     ? puppetPose[activePartId] ?? EMPTY_PUPPET_JOINT_POSE
     : EMPTY_PUPPET_JOINT_POSE;
 
-  const clamped = character.puppetClamp ?? true;
-  const rxBounds = currentPartDef
-    ? clamped
-      ? currentPartDef.limitsDeg.rx
-      : [-180, 180]
-    : [-90, 90];
-  const ryBounds = currentPartDef
-    ? clamped
-      ? currentPartDef.limitsDeg.ry
-    : [-180, 180]
-    : [-90, 90];
-  const rzBounds = currentPartDef
-    ? clamped
-      ? currentPartDef.limitsDeg.rz
-    : [-180, 180]
-    : [-90, 90];
-
   const handleApplyGesturePreset = (presetId: StoryHandGesturePresetId) => {
     const preset = STORY_HAND_GESTURE_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
@@ -130,37 +131,47 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
   return (
     <div className="space-y-3">
       {/* Tab Switcher: Full Body Mannequin vs Hand & Fingers */}
-      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[#C3D7C0]/70 dark:bg-[#13241A] border border-[#365B43]">
-        <button
-          type="button"
-          onClick={() => setActiveTab('body')}
-          className={`py-1.5 px-2 rounded-lg text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'body'
-              ? 'bg-[#F3C454] text-[#171C18] shadow-sm'
-              : 'text-slate-700 dark:text-[#DCE8DC] hover:text-[#F3C454]'
-          }`}
-        >
-          <User size={13} />
-          <span>Body Mannequin</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('hands');
-            if (activePartId !== 'leftHand' && activePartId !== 'rightHand') {
-              onSelectPart(activeHandSide === 'left' ? 'leftHand' : 'rightHand');
-            }
-          }}
-          className={`py-1.5 px-2 rounded-lg text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'hands'
-              ? 'bg-[#F3C454] text-[#171C18] shadow-sm'
-              : 'text-slate-700 dark:text-[#DCE8DC] hover:text-[#F3C454]'
-          }`}
-        >
-          <Hand size={13} />
-          <span>Hand &amp; Fingers</span>
-        </button>
-      </div>
+      {!hideTabSwitcher && (
+        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[#C3D7C0]/70 dark:bg-[#13241A] border border-[#365B43]">
+          <button
+            type="button"
+            onClick={() => setActiveTab('body')}
+            title="Body Mannequin"
+            aria-label="Body Mannequin"
+            className={`py-1.5 px-2 rounded-lg text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'body'
+                ? 'bg-[#F3C454] text-[#171C18] shadow-sm'
+                : 'text-slate-700 dark:text-[#DCE8DC] hover:text-[#F3C454]'
+            }`}
+          >
+            <User size={13} />
+            <span>Body Mannequin</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('hands');
+              if (activePartId === 'leftHand') {
+                setActiveHandSide('left');
+              } else if (activePartId === 'rightHand') {
+                setActiveHandSide('right');
+              } else {
+                onSelectPart(activeHandSide === 'left' ? 'leftHand' : 'rightHand');
+              }
+            }}
+            title="Hand & Fingers"
+            aria-label="Hand & Fingers"
+            className={`py-1.5 px-2 rounded-lg text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'hands'
+                ? 'bg-[#F3C454] text-[#171C18] shadow-sm'
+                : 'text-slate-700 dark:text-[#DCE8DC] hover:text-[#F3C454]'
+            }`}
+          >
+            <Hand size={13} />
+            <span>Hand &amp; Fingers</span>
+          </button>
+        </div>
+      )}
 
       {/* ===================== VIEW 1: BODY MANNEQUIN ===================== */}
       {activeTab === 'body' && (
@@ -168,15 +179,18 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
           {/* Interactive Anatomical SVG Mannequin Graphic */}
           <div className="relative rounded-2xl bg-[#E6F0E4]/80 dark:bg-[#15251B] border-2 border-[#365B43] p-2 flex flex-col items-center select-none overflow-hidden">
             <div className="w-full flex items-center justify-between text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3] mb-1 px-1">
-              <span>Click joint to target</span>
-              <span className="text-[#D99B26] dark:text-[#F3C454] font-semibold">
-                {hoveredPart || currentPartDef?.label || 'None selected'}
+              <span>Click or drag joint</span>
+              <span className="text-[#D99B26] dark:text-[#F3C454] font-semibold truncate max-w-[130px]">
+                {hoveredPart ||
+                  (currentPartDef
+                    ? `${currentPartDef.shortLabel} (${Math.round(currentJointPose.rxDeg)}°, ${Math.round(currentJointPose.rzDeg)}°)`
+                    : 'None selected')}
               </span>
             </div>
 
             <svg
               viewBox="0 0 200 252"
-              className="w-full max-w-[210px] h-[220px] drop-shadow-md cursor-pointer"
+              className="w-full max-w-[210px] h-[220px] drop-shadow-md cursor-pointer touch-none"
             >
               {/* Silhouette Body Underlay */}
               <defs>
@@ -263,11 +277,79 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
                 return (
                   <g
                     key={hotspot.id}
-                    onClick={() => onSelectPart(hotspot.id)}
+                    onPointerDown={(ev) => {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      try {
+                        ev.currentTarget.setPointerCapture(ev.pointerId);
+                      } catch {
+                        // ignore if unsupported
+                      }
+                      const curPose = puppetPose[hotspot.id] ?? EMPTY_PUPPET_JOINT_POSE;
+                      svgDragRef.current = {
+                        partId: hotspot.id,
+                        startX: ev.clientX,
+                        startY: ev.clientY,
+                        startRx: curPose.rxDeg,
+                        startRy: curPose.ryDeg,
+                        startRz: curPose.rzDeg,
+                        moved: false,
+                      };
+                      onSelectPart(hotspot.id);
+                    }}
+                    onPointerMove={(ev) => {
+                      const drag = svgDragRef.current;
+                      if (!drag || drag.partId !== hotspot.id) return;
+                      const dx = ev.clientX - drag.startX;
+                      const dy = ev.clientY - drag.startY;
+                      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+                      drag.moved = true;
+                      const partDef = STORY_PUPPET_PARTS.find((p) => p.id === hotspot.id);
+                      const useClamp = character.puppetClamp ?? true;
+                      const rxMin = useClamp && partDef ? partDef.limitsDeg.rx[0] : -180;
+                      const rxMax = useClamp && partDef ? partDef.limitsDeg.rx[1] : 180;
+                      const ryMin = useClamp && partDef ? partDef.limitsDeg.ry[0] : -180;
+                      const ryMax = useClamp && partDef ? partDef.limitsDeg.ry[1] : 180;
+                      const rzMin = useClamp && partDef ? partDef.limitsDeg.rz[0] : -180;
+                      const rzMax = useClamp && partDef ? partDef.limitsDeg.rz[1] : 180;
+                      const sens = 1.4;
+                      const round1 = (n: number) => Math.round(n * 10) / 10;
+                      const nextRx = clampNum(round1(drag.startRx + dy * sens), rxMin, rxMax);
+                      if (ev.shiftKey) {
+                        const nextRy = clampNum(round1(drag.startRy + dx * sens), ryMin, ryMax);
+                        onUpdatePuppetJoint(character.id, hotspot.id, {
+                          rxDeg: nextRx,
+                          ryDeg: nextRy,
+                        });
+                      } else {
+                        const nextRz = clampNum(round1(drag.startRz + dx * sens), rzMin, rzMax);
+                        onUpdatePuppetJoint(character.id, hotspot.id, {
+                          rxDeg: nextRx,
+                          rzDeg: nextRz,
+                        });
+                      }
+                    }}
+                    onPointerUp={(ev) => {
+                      if (svgDragRef.current?.partId === hotspot.id) {
+                        svgDragRef.current = null;
+                      }
+                      try {
+                        if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
+                          ev.currentTarget.releasePointerCapture(ev.pointerId);
+                        }
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      if (svgDragRef.current?.partId === hotspot.id) {
+                        svgDragRef.current = null;
+                      }
+                    }}
                     onMouseEnter={() => setHoveredPart(hotspot.label)}
                     onMouseLeave={() => setHoveredPart(null)}
-                    className="transition-transform duration-100 hover:scale-125"
-                    style={{ transformOrigin: `${hotspot.x}px ${hotspot.y}px` }}
+                    className="transition-transform duration-100 hover:scale-125 cursor-grab active:cursor-grabbing"
+                    style={{ transformOrigin: `${hotspot.x}px ${hotspot.y}px`, touchAction: 'none' }}
                   >
                     {/* Pulsing ring on selected joint */}
                     {isSelected && (
@@ -308,8 +390,8 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
 
             {/* Quick Helper Labels on the sides */}
             <div className="w-full flex items-center justify-between text-[10px] text-slate-500 dark:text-[#9CB0A3] px-2 pt-1 border-t border-[#365B43]/50">
-              <span>L (Character Right)</span>
-              <span>R (Character Left)</span>
+              <span>Character Right</span>
+              <span>Character Left</span>
             </div>
           </div>
 
@@ -342,277 +424,6 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
             })}
           </div>
 
-          {/* Contextual Axis-by-Axis Slider Panel for Selected Joint */}
-          {currentPartDef ? (
-            <div className="p-3 rounded-2xl bg-[#D1E2CE]/80 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
-              <div className="flex items-center justify-between gap-2 border-b border-[#365B43]/60 pb-2">
-                <div>
-                  <div className="text-xs font-black text-slate-900 dark:text-[#FFF5C8]">
-                    {currentPartDef.label}
-                  </div>
-                  <div className="text-[10px] text-slate-600 dark:text-[#9CB0A3]">
-                    Target joint rotation &amp; offset
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  {currentPartDef.oppositeId && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdatePuppetJoint(
-                          character.id,
-                          currentPartDef.id,
-                          currentJointPose,
-                          true
-                        )
-                      }
-                      title="Mirror angles to opposite limb"
-                      className="px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[10px] font-bold hover:border-[#F3C454] inline-flex items-center gap-1"
-                    >
-                      <FlipHorizontal2 size={11} />
-                      <span>Mirror</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onResetPuppetJoint(character.id, currentPartDef.id)}
-                    title="Reset this joint to 0°"
-                    className="px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[10px] font-bold hover:border-[#F3C454] inline-flex items-center gap-1"
-                  >
-                    <RotateCcw size={11} />
-                    <span>Reset</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 3 Rotation Sliders: Target One Axis at a Time */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-[#DCE8DC]">
-                  <span>Target Rotation Axis</span>
-                  <span className="font-mono text-slate-500">Degree Limits</span>
-                </div>
-
-                {/* X Axis: Pitch / Tilt */}
-                <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-500 text-[10px] font-black border border-rose-500/40">
-                        X
-                      </span>
-                      <span>Tilt / Pitch</span>
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-extrabold text-[#D99B26] dark:text-[#F3C454]">
-                        {currentJointPose.rxDeg}°
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdatePuppetJoint(character.id, currentPartDef.id, { rxDeg: 0 })
-                        }
-                        className="px-1.5 py-0.5 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43] hover:text-[#F3C454]"
-                        title="Reset X to 0°"
-                      >
-                        0°
-                      </button>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    min={rxBounds[0]}
-                    max={rxBounds[1]}
-                    step={1}
-                    value={currentJointPose.rxDeg}
-                    onChange={(e) =>
-                      onUpdatePuppetJoint(character.id, currentPartDef.id, {
-                        rxDeg: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
-                  />
-                </div>
-
-                {/* Y Axis: Twist / Turn */}
-                <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-500 text-[10px] font-black border border-emerald-500/40">
-                        Y
-                      </span>
-                      <span>Twist / Yaw</span>
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-extrabold text-[#D99B26] dark:text-[#F3C454]">
-                        {currentJointPose.ryDeg}°
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdatePuppetJoint(character.id, currentPartDef.id, { ryDeg: 0 })
-                        }
-                        className="px-1.5 py-0.5 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43] hover:text-[#F3C454]"
-                        title="Reset Y to 0°"
-                      >
-                        0°
-                      </button>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    min={ryBounds[0]}
-                    max={ryBounds[1]}
-                    step={1}
-                    value={currentJointPose.ryDeg}
-                    onChange={(e) =>
-                      onUpdatePuppetJoint(character.id, currentPartDef.id, {
-                        ryDeg: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
-                  />
-                </div>
-
-                {/* Z Axis: Roll / Lean */}
-                <div className="space-y-1 bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-2 rounded-xl border border-[#365B43]/70">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-500 text-[10px] font-black border border-sky-500/40">
-                        Z
-                      </span>
-                      <span>Roll / Lean</span>
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-extrabold text-[#D99B26] dark:text-[#F3C454]">
-                        {currentJointPose.rzDeg}°
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdatePuppetJoint(character.id, currentPartDef.id, { rzDeg: 0 })
-                        }
-                        className="px-1.5 py-0.5 rounded text-[10px] bg-[#C3D7C0]/60 dark:bg-[#13241A] border border-[#365B43] hover:text-[#F3C454]"
-                        title="Reset Z to 0°"
-                      >
-                        0°
-                      </button>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    min={rzBounds[0]}
-                    max={rzBounds[1]}
-                    step={1}
-                    value={currentJointPose.rzDeg}
-                    onChange={(e) =>
-                      onUpdatePuppetJoint(character.id, currentPartDef.id, {
-                        rzDeg: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-[#F3C454] cursor-pointer h-1.5 bg-[#C3D7C0] dark:bg-[#23382B] rounded-lg"
-                  />
-                </div>
-              </div>
-
-              {/* 3 Translation Offset Sliders: Target One Axis at a Time */}
-              <div className="space-y-2 pt-2 border-t border-[#365B43]/60">
-                <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-700 dark:text-[#DCE8DC]">
-                  <span>Position Offset (Meters)</span>
-                  <span className="text-[10px] font-mono text-slate-500">±0.35m</span>
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5">
-                  {/* Offset X */}
-                  <div className="bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-1.5 rounded-lg border border-[#365B43]/70 space-y-1">
-                    <div className="flex items-center justify-between text-[10px] font-bold">
-                      <span className="text-rose-500 font-black">X</span>
-                      <span className="font-mono text-[10px]">
-                        {currentJointPose.offsetX.toFixed(2)}m
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-0.35}
-                      max={0.35}
-                      step={0.01}
-                      value={currentJointPose.offsetX}
-                      onChange={(e) =>
-                        onUpdatePuppetJoint(character.id, currentPartDef.id, {
-                          offsetX: Number(e.target.value),
-                        })
-                      }
-                      className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
-                    />
-                  </div>
-
-                  {/* Offset Y */}
-                  <div className="bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-1.5 rounded-lg border border-[#365B43]/70 space-y-1">
-                    <div className="flex items-center justify-between text-[10px] font-bold">
-                      <span className="text-emerald-500 font-black">Y</span>
-                      <span className="font-mono text-[10px]">
-                        {currentJointPose.offsetY.toFixed(2)}m
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-0.35}
-                      max={0.35}
-                      step={0.01}
-                      value={currentJointPose.offsetY}
-                      onChange={(e) =>
-                        onUpdatePuppetJoint(character.id, currentPartDef.id, {
-                          offsetY: Number(e.target.value),
-                        })
-                      }
-                      className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
-                    />
-                  </div>
-
-                  {/* Offset Z */}
-                  <div className="bg-[#E6F0E4]/60 dark:bg-[#15251B]/80 p-1.5 rounded-lg border border-[#365B43]/70 space-y-1">
-                    <div className="flex items-center justify-between text-[10px] font-bold">
-                      <span className="text-sky-500 font-black">Z</span>
-                      <span className="font-mono text-[10px]">
-                        {currentJointPose.offsetZ.toFixed(2)}m
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-0.35}
-                      max={0.35}
-                      step={0.01}
-                      value={currentJointPose.offsetZ}
-                      onChange={(e) =>
-                        onUpdatePuppetJoint(character.id, currentPartDef.id, {
-                          offsetZ: Number(e.target.value),
-                        })
-                      }
-                      className="w-full accent-[#F3C454] cursor-pointer h-1 bg-[#C3D7C0] dark:bg-[#23382B] rounded"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="p-3 rounded-xl bg-[#D1E2CE]/50 dark:bg-[#0F1C14] border border-[#365B43] text-center text-xs text-slate-600 dark:text-[#9CB0A3]">
-              Click a joint circle on the mannequin or viewport to target its sliders.
-            </div>
-          )}
-
-          {/* Poser Action Buttons */}
-          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#365B43]/60">
-            <button
-              type="button"
-              onClick={onResetAllPuppetJoints}
-              className="px-3 py-1.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold text-slate-800 dark:text-[#DCE8DC] hover:text-[#F3C454] inline-flex items-center gap-1.5"
-            >
-              <RotateCcw size={12} />
-              <span>Reset Entire Pose</span>
-            </button>
-            <span className="text-[10px] text-slate-500 dark:text-[#9CB0A3]">
-              Tip: You can also drag bones in 3D viewport
-            </span>
-          </div>
         </div>
       )}
 

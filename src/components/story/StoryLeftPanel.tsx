@@ -11,18 +11,18 @@ import {
   Flag,
   FlipHorizontal2,
   GripVertical,
+  Hand,
   Image as ImageIcon,
   Lightbulb,
   Link2,
   Lock,
   Mic,
   Mountain,
-  Move,
   Music,
   Play,
   Plus,
   RotateCcw,
-  RotateCw,
+  Scale,
   Search,
   Square,
   Sun,
@@ -36,6 +36,7 @@ import { listStudioActors } from '../../three/animation/universalMotionAdapter';
 import type { MakerStore } from '../../store/useMakerStore';
 import type {
   AudioClipMeta,
+  StoryAnimationLayer,
   StoryAttachJoint,
   StoryBeatMarker,
   StoryHandPose,
@@ -49,7 +50,9 @@ import type {
   StorySceneState,
   StoryTransformTool,
 } from '../../types/maker';
+import { StoryLayersPanel } from './StoryLayersPanel';
 import { StoryMannequinPoser } from './StoryMannequinPoser';
+import { BASE_LAYER_ID, getActiveTargetLayer } from './storyLayerCurveHelpers';
 import { useAudioLibrary } from '../../utils/audio/useAudioLibrary';
 import { analyzeUploadedAudio, saveAudioRecord } from '../../utils/audio/audioVault';
 import { uid } from '../../utils/terrain';
@@ -141,12 +144,21 @@ interface StoryLeftPanelProps {
   onAddBeatAtPlayhead: () => void;
   onJumpToBeat: (beat: StoryBeatMarker) => void;
   onSelectBeat: (beatId: string) => void;
+  onSelectAnimLayer: (itemId: string, layerId: string) => void;
+  onAddAnimLayer: (itemId: string) => void;
+  onDuplicateAnimLayer: (itemId: string, layerId: string) => void;
+  onMergeAnimLayerDown: (itemId: string, layerId: string) => void;
+  onFlattenAllAnimLayers: (itemId: string) => void;
+  onDeleteAnimLayer: (itemId: string, layerId: string) => void;
+  onUpdateAnimLayer: (itemId: string, layerId: string, patch: Partial<StoryAnimationLayer>) => void;
+  onReorderAnimLayers: (itemId: string, fromUpperIdx: number, toUpperIdx: number) => void;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
   { id: 'scene', label: 'SCENE' },
   { id: 'assets', label: 'ASSETS' },
   { id: 'animate', label: 'ANIMATE' },
+  { id: 'layers', label: 'LAYERS' },
   { id: 'look', label: 'LOOK' },
 ];
 
@@ -239,6 +251,24 @@ const VisemeMouthGlyph: React.FC<{
   );
 };
 
+const PlantedFeetIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M5.5 16.5v-4.5a2 2 0 0 1 2-2h.8a2 2 0 0 1 1.9 1.4l.7 2.6a1.6 1.6 0 0 1-1.5 2H5.5Z" />
+    <path d="M18.5 16.5v-4.5a2 2 0 0 0-2-2h-.8a2 2 0 0 0-1.9 1.4l-.7 2.6a1.6 1.6 0 0 0 1.5 2h3.9Z" />
+    <line x1="2.5" y1="20" x2="21.5" y2="20" strokeWidth="2.4" />
+  </svg>
+);
+
 export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   store,
   activeTab,
@@ -247,8 +277,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   selectedIds,
   modifyContext,
   activeCharacter,
-  transformTool,
-  onSelectTransformTool,
+  transformTool: _transformTool,
+  onSelectTransformTool: _onSelectTransformTool,
   onSelectAndFocus,
   onToggleVisibility,
   onToggleLock,
@@ -289,6 +319,14 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onAddBeatAtPlayhead,
   onJumpToBeat,
   onSelectBeat,
+  onSelectAnimLayer,
+  onAddAnimLayer,
+  onDuplicateAnimLayer,
+  onMergeAnimLayerDown,
+  onFlattenAllAnimLayers,
+  onDeleteAnimLayer,
+  onUpdateAnimLayer,
+  onReorderAnimLayers,
 }) => {
   const { currentProject, currentLevel, customAssets } = store;
   const { clips: audioClips } = useAudioLibrary();
@@ -307,9 +345,10 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   const speechAudioInputRef = useRef<HTMLInputElement | null>(null);
 
   // ANIMATE tab local state
-  const [openPoseMotion, setOpenPoseMotion] = useState(true);
-  const [openFaceSpeech, setOpenFaceSpeech] = useState(true);
+  const [openPoseMotion, setOpenPoseMotion] = useState(false);
+  const [openFaceSpeech, setOpenFaceSpeech] = useState(false);
   const [openPuppet, setOpenPuppet] = useState(true);
+  const [poserSubTab, setPoserSubTab] = useState<'body' | 'hands'>('body');
   const [motionCat, setMotionCat] = useState<MotionCategoryFilter>('All');
   const [dragChainIdx, setDragChainIdx] = useState<number | null>(null);
 
@@ -508,12 +547,37 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
     [motionCat]
   );
 
+  const activeAnimLayer = useMemo(
+    () => (activeCharacter ? getActiveTargetLayer(activeCharacter) : null),
+    [activeCharacter]
+  );
+
+  const activeCharacterForLayer = useMemo((): StorySceneItem | null => {
+    if (!activeCharacter || !activeAnimLayer || activeAnimLayer.isBase) {
+      return activeCharacter;
+    }
+    return {
+      ...activeCharacter,
+      puppetPose: activeAnimLayer.puppetPose,
+      handPoses: activeAnimLayer.handPoses,
+      expressionId: activeAnimLayer.expressionId ?? activeCharacter.expressionId,
+      visemeId: activeAnimLayer.visemeId ?? activeCharacter.visemeId,
+    };
+  }, [activeCharacter, activeAnimLayer]);
+
+  const layerTargetItem = useMemo(() => {
+    const picked = selectedIds
+      .map((id) => sceneState.items.find((i) => i.id === id))
+      .find((i) => i && i.kind !== 'audio');
+    return picked ?? activeCharacter ?? null;
+  }, [selectedIds, sceneState.items, activeCharacter]);
+
   const activeChain: StoryMotionChainStep[] = activeCharacter?.motionChain ?? [];
-  const activeExpressionId = activeCharacter?.expressionId ?? 'neutral';
+  const activeExpressionId = activeCharacterForLayer?.expressionId ?? 'neutral';
   const activeVisemeId =
     modifyContext?.kind === 'viseme'
       ? modifyContext.visemeId
-      : activeCharacter?.visemeId ?? 'rest';
+      : activeCharacterForLayer?.visemeId ?? 'rest';
   const activePuppetPart: StoryPuppetPartId | null =
     modifyContext?.kind === 'puppetPart' ? modifyContext.part : null;
 
@@ -661,8 +725,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
       aria-label="Story Left Studio Dock"
       className={`w-full lg:w-[310px] xl:w-[336px] shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden ${EMBOSSED_PANEL_CLASS}`}
     >
-      {/* 4 Top-Level Tabs: SCENE, ASSETS, ANIMATE, LOOK */}
-      <div className="shrink-0 p-2 bg-[#D3E3D0] dark:bg-[#0F1C14] border-b-2 border-[#365B43] grid grid-cols-4 gap-1.5">
+      {/* 5 Top-Level Tabs: SCENE, ASSETS, ANIMATE, LAYERS, LOOK */}
+      <div className="shrink-0 p-1.5 bg-[#D3E3D0] dark:bg-[#0F1C14] border-b-2 border-[#365B43] grid grid-cols-5 gap-1">
         {LEFT_TABS.map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -670,7 +734,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onChangeTab(tab.id)}
-              className={`py-2 px-1 rounded-xl text-[11px] font-black tracking-wide uppercase text-center whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+              className={`py-2 px-0.5 rounded-xl text-[10px] font-black tracking-wide uppercase text-center whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
                 active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
               }`}
             >
@@ -1195,7 +1259,164 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
         {/* ================= 3. ANIMATE PANEL ================= */}
         {activeTab === 'animate' && (
           <div className="space-y-3">
-            {/* Section 1: Pose / Motion */}
+            {/* Section 1 (Top): Puppet Manipulation / Poser */}
+            <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenPuppet((v) => !v)}
+                className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
+              >
+                <div className="flex items-center gap-1.5">
+                  <User size={13} className="text-[#D99B26] dark:text-[#F3C454]" />
+                  <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                    Poser / Mannequin
+                  </span>
+                </div>
+                {openPuppet ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              </button>
+
+              {openPuppet && (
+                <div className="p-2.5 space-y-2">
+                  {/* Compressed Single-Row Icon Toolbar */}
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <div className="inline-flex items-center p-0.5 rounded-lg bg-[#C3D7C0]/70 dark:bg-[#13241A] border border-[#365B43]">
+                      <button
+                        type="button"
+                        onClick={() => setPoserSubTab('body')}
+                        title="Body Mannequin"
+                        aria-label="Body Mannequin"
+                        className={`p-1.5 rounded-md transition-colors ${
+                          poserSubTab === 'body'
+                            ? 'bg-[#F3C454] text-[#171C18] shadow-sm'
+                            : 'text-slate-700 dark:text-[#DCE8DC] hover:text-[#F3C454]'
+                        }`}
+                      >
+                        <User size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPoserSubTab('hands');
+                          if (activePuppetPart !== 'leftHand' && activePuppetPart !== 'rightHand') {
+                            onSelectPuppetPart('rightHand');
+                          }
+                        }}
+                        title="Hand & Fingers"
+                        aria-label="Hand & Fingers"
+                        className={`p-1.5 rounded-md transition-colors ${
+                          poserSubTab === 'hands'
+                            ? 'bg-[#F3C454] text-[#171C18] shadow-sm'
+                            : 'text-slate-700 dark:text-[#DCE8DC] hover:text-[#F3C454]'
+                        }`}
+                      >
+                        <Hand size={13} />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={onTogglePuppetMode}
+                      title={
+                        activeCharacter?.puppetMode === 'IK'
+                          ? 'IK Mode (click for FK)'
+                          : 'FK Mode (click for IK)'
+                      }
+                      className={`px-2 py-1 rounded-lg text-[10px] font-black ${EMBOSSED_TAB_BASE} ${
+                        activeCharacter?.puppetMode === 'IK' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      {activeCharacter?.puppetMode === 'IK' ? 'IK' : 'FK'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleKeepFeetPlanted}
+                      title="Keep Feet Planted"
+                      aria-label="Keep Feet Planted"
+                      className={`p-1.5 rounded-lg inline-flex items-center justify-center ${EMBOSSED_TAB_BASE} ${
+                        activeCharacter?.keepFeetPlanted !== false
+                          ? EMBOSSED_TAB_GREEN
+                          : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      <PlantedFeetIcon size={13} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleAutoBalance}
+                      title="Auto-Balance"
+                      aria-label="Auto-Balance"
+                      className={`p-1.5 rounded-lg inline-flex items-center justify-center ${EMBOSSED_TAB_BASE} ${
+                        activeCharacter?.autoBalance !== false
+                          ? EMBOSSED_TAB_GREEN
+                          : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      <Scale size={13} />
+                    </button>
+
+                    <div className="flex items-center gap-1 ml-auto">
+                      <button
+                        type="button"
+                        onClick={onTogglePuppetSymmetry}
+                        title="Mirror pose changes to opposite limb"
+                        aria-label="Mirror"
+                        className={`p-1.5 rounded-lg inline-flex items-center justify-center ${EMBOSSED_TAB_BASE} ${
+                          activeCharacter?.puppetSymmetry ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                        }`}
+                      >
+                        <FlipHorizontal2 size={13} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={onResetPuppetPose}
+                        title="Reset Pose"
+                        aria-label="Reset Pose"
+                        className={`p-1.5 rounded-lg inline-flex items-center justify-center ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARKER}`}
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Interactive Mannequin Poser Component with Axis Sliders & Hand Controls */}
+                  {activeAnimLayer && !activeAnimLayer.isBase && (
+                    <div className="px-2 py-1 rounded-lg bg-[#F3C454]/15 border border-[#F3C454]/60 text-[10px] font-extrabold text-[#8B5E00] dark:text-[#F3C454] flex items-center justify-between gap-2">
+                      <span className="truncate">Recording Layer: {activeAnimLayer.name}</span>
+                      <span className="uppercase text-[9px] shrink-0">{activeAnimLayer.blendMode}</span>
+                    </div>
+                  )}
+                  <StoryMannequinPoser
+                    character={activeCharacterForLayer}
+                    activePartId={activePuppetPart}
+                    activeTab={poserSubTab}
+                    onChangeTab={setPoserSubTab}
+                    hideTabSwitcher
+                    onSelectPart={onSelectPuppetPart}
+                    onUpdatePuppetJoint={(charId, partId, pose, mirror) => {
+                      if (onUpdatePuppetJoint) {
+                        onUpdatePuppetJoint(charId, partId, pose, mirror);
+                      }
+                    }}
+                    onResetPuppetJoint={(charId, partId) => {
+                      if (onResetPuppetJoint) {
+                        onResetPuppetJoint(charId, partId);
+                      }
+                    }}
+                    onResetAllPuppetJoints={onResetPuppetPose}
+                    onUpdateHandPose={(charId, side, pose, mirror) => {
+                      if (onUpdateHandPose) {
+                        onUpdateHandPose(charId, side, pose, mirror);
+                      }
+                    }}
+                  />
+                </div>
+              )}
+            </section>
+
+            {/* Section 2: Pose / Motion (Collapsed by default) */}
             <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
               <button
                 type="button"
@@ -1350,7 +1571,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
               )}
             </section>
 
-            {/* Section 2: Face Key / Speech */}
+            {/* Section 3: Face Key / Speech (Collapsed by default) */}
             <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
               <button
                 type="button"
@@ -1479,136 +1700,31 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
                 </div>
               )}
             </section>
-
-            {/* Section 3: Puppet Manipulation / Poser */}
-            <section className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOpenPuppet((v) => !v)}
-                className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#C3D7C0]/70 dark:bg-[#13241A]"
-              >
-                <div className="flex items-center gap-1.5">
-                  <User size={13} className="text-[#D99B26] dark:text-[#F3C454]" />
-                  <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-                    Poser / Mannequin
-                  </span>
-                </div>
-                {openPuppet ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              </button>
-
-              {openPuppet && (
-                <div className="p-2.5 space-y-2.5">
-                  {/* FK/IK + Move/Rotate + Symmetry + Reset */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={onTogglePuppetMode}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${EMBOSSED_TAB_BASE} ${
-                        activeCharacter?.puppetMode === 'IK' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                      }`}
-                    >
-                      {activeCharacter?.puppetMode === 'IK' ? 'IK Mode' : 'FK Mode'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onSelectTransformTool('move')}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
-                        transformTool === 'move' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                      }`}
-                    >
-                      <Move size={11} />
-                      <span>Move</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onSelectTransformTool('rotate')}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
-                        transformTool === 'rotate' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                      }`}
-                    >
-                      <RotateCw size={11} />
-                      <span>Rotate</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={onTogglePuppetSymmetry}
-                      title="Mirror pose changes to opposite limb"
-                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
-                        activeCharacter?.puppetSymmetry ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                      }`}
-                    >
-                      <FlipHorizontal2 size={11} />
-                      <span>Mirror</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={onResetPuppetPose}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ml-auto ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARKER}`}
-                    >
-                      <RotateCcw size={11} />
-                      <span>Reset Pose</span>
-                    </button>
-                  </div>
-
-                  {/* Balance & Grounding Assist Quick Toggles */}
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={onToggleKeepFeetPlanted}
-                      className={`py-1 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-                        activeCharacter?.keepFeetPlanted !== false
-                          ? EMBOSSED_TAB_GREEN
-                          : EMBOSSED_TAB_DARK
-                      }`}
-                    >
-                      Keep Feet Planted
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onToggleAutoBalance}
-                      className={`py-1 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-                        activeCharacter?.autoBalance !== false
-                          ? EMBOSSED_TAB_GREEN
-                          : EMBOSSED_TAB_DARK
-                      }`}
-                    >
-                      Auto-Balance
-                    </button>
-                  </div>
-
-                  {/* Interactive Mannequin Poser Component with Axis Sliders & Hand Controls */}
-                  <StoryMannequinPoser
-                    character={activeCharacter}
-                    activePartId={activePuppetPart}
-                    onSelectPart={onSelectPuppetPart}
-                    onUpdatePuppetJoint={(charId, partId, pose, mirror) => {
-                      if (onUpdatePuppetJoint) {
-                        onUpdatePuppetJoint(charId, partId, pose, mirror);
-                      }
-                    }}
-                    onResetPuppetJoint={(charId, partId) => {
-                      if (onResetPuppetJoint) {
-                        onResetPuppetJoint(charId, partId);
-                      }
-                    }}
-                    onResetAllPuppetJoints={onResetPuppetPose}
-                    onUpdateHandPose={(charId, side, pose, mirror) => {
-                      if (onUpdateHandPose) {
-                        onUpdateHandPose(charId, side, pose, mirror);
-                      }
-                    }}
-                  />
-                </div>
-              )}
-            </section>
           </div>
         )}
 
-        {/* ================= 4. LOOK PANEL ================= */}
+        {/* ================= 4. LAYERS PANEL ================= */}
+        {activeTab === 'layers' && (
+          <StoryLayersPanel
+            targetItem={layerTargetItem}
+            selectedLayerId={
+              modifyContext?.kind === 'animLayer' &&
+              modifyContext.itemId === layerTargetItem?.id
+                ? modifyContext.layerId
+                : layerTargetItem?.activeLayerId ?? BASE_LAYER_ID
+            }
+            onSelectLayer={onSelectAnimLayer}
+            onAddLayer={onAddAnimLayer}
+            onDuplicateLayer={onDuplicateAnimLayer}
+            onMergeLayerDown={onMergeAnimLayerDown}
+            onFlattenAllLayers={onFlattenAllAnimLayers}
+            onDeleteLayer={onDeleteAnimLayer}
+            onUpdateLayer={onUpdateAnimLayer}
+            onReorderLayers={onReorderAnimLayers}
+          />
+        )}
+
+        {/* ================= 5. LOOK PANEL ================= */}
         {activeTab === 'look' && (
           <div className="space-y-4">
             {/* Lighting & Atmosphere Presets */}

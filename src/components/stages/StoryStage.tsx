@@ -9,11 +9,13 @@ import {
   createDefaultStoryLights,
   createDefaultStoryLook,
   createDefaultStoryScene,
+  type StoryAnimationLayer,
   type StoryAttachJoint,
   type StoryBeatMarker,
   type StoryCameraItem,
   type StoryCameraLookCue,
   type StoryFps,
+  type StoryHandPose,
   type StoryLeftTab,
   type StoryLightItem,
   type StoryLookSettings,
@@ -41,6 +43,7 @@ import {
 import {
   bakePropPhysicsKeyframes,
   clampNum,
+  DEFAULT_HAND_POSE,
   EMPTY_PUPPET_JOINT_POSE,
   formatFrameTimecode,
   resolveMotionChainSpans,
@@ -54,6 +57,16 @@ import {
   type StoryModifyContext,
   type StoryMotionPresetDef,
 } from '../story/storyHelpers';
+import {
+  bakeAllLayersToBase,
+  BASE_LAYER_ID,
+  commitLayerPatchToItem,
+  createDefaultBaseLayerMeta,
+  evaluateLayeredItemTransform,
+  getActiveTargetLayer,
+  getNormalizedItemLayers,
+  mergeLayerDown,
+} from '../story/storyLayerCurveHelpers';
 
 const SPEECH_VISEME_CYCLE = ['ai', 'e', 'o', 'mbp', 'lth', 'u', 'cdg', 'fv'];
 
@@ -411,34 +424,74 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     []
   );
 
-  // Upserts a keyframe at current playhead (used by Auto-Key & Live Puppet Record)
+  // Upserts a keyframe into a keyframe array at current playhead (used by Auto-Key & Live Puppet Record)
+  const upsertKeyframeIntoList = useCallback(
+    (
+      keyframes: StorySceneKeyframe[],
+      payload: {
+        position: [number, number, number];
+        rotationDeg: [number, number, number];
+        scale: [number, number, number];
+        puppetPose?: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>>;
+        handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
+        expressionId?: string;
+        visemeId?: string;
+      },
+      kind: 'transform' | 'pose' | 'face',
+      tRaw: number,
+      minDelta = 0.015
+    ): StorySceneKeyframe[] => {
+      const t = clampNum(Math.round(tRaw * 1000) / 1000, 0, 1);
+      const nearIdx = keyframes.findIndex(
+        (kf) => Math.abs(kf.time - t) < minDelta && (kf.kind ?? 'transform') === kind
+      );
+      const existing = nearIdx >= 0 ? keyframes[nearIdx] : null;
+      const nextKf: StorySceneKeyframe = {
+        id: existing ? existing.id : `kf_${uid()}`,
+        time: t,
+        kind,
+        curvePreset: existing?.curvePreset,
+        channelCurves: existing?.channelCurves,
+        holdPose: existing?.holdPose,
+        position: [...payload.position] as [number, number, number],
+        rotationDeg: [...payload.rotationDeg] as [number, number, number],
+        scale: [...payload.scale] as [number, number, number],
+        puppetPose: payload.puppetPose ? { ...payload.puppetPose } : undefined,
+        handPoses: payload.handPoses ? { ...payload.handPoses } : undefined,
+        expressionId: payload.expressionId,
+        visemeId: payload.visemeId,
+      };
+      return nearIdx >= 0
+        ? keyframes.map((kf, idx) => (idx === nearIdx ? nextKf : kf))
+        : [...keyframes, nextKf].sort((a, b) => a.time - b.time);
+    },
+    []
+  );
+
+  // Backward-compatible wrapper targeting root item fields
   const upsertKeyframeAtCurrentTime = useCallback(
     (
       item: StorySceneItem,
       kind: 'transform' | 'pose' | 'face',
       tRaw: number,
       minDelta = 0.015
-    ): StorySceneKeyframe[] => {
-      const t = clampNum(Math.round(tRaw * 1000) / 1000, 0, 1);
-      const nearIdx = item.keyframes.findIndex(
-        (kf) => Math.abs(kf.time - t) < minDelta && (kf.kind ?? 'transform') === kind
-      );
-      const nextKf: StorySceneKeyframe = {
-        id: nearIdx >= 0 ? item.keyframes[nearIdx].id : `kf_${uid()}`,
-        time: t,
+    ): StorySceneKeyframe[] =>
+      upsertKeyframeIntoList(
+        item.keyframes,
+        {
+          position: item.position,
+          rotationDeg: item.rotationDeg,
+          scale: item.scale,
+          puppetPose: item.puppetPose,
+          handPoses: item.handPoses,
+          expressionId: item.expressionId,
+          visemeId: item.visemeId,
+        },
         kind,
-        position: [...item.position] as [number, number, number],
-        rotationDeg: [...item.rotationDeg] as [number, number, number],
-        scale: [...item.scale] as [number, number, number],
-        puppetPose: item.puppetPose ? { ...item.puppetPose } : undefined,
-        expressionId: item.expressionId,
-        visemeId: item.visemeId,
-      };
-      return nearIdx >= 0
-        ? item.keyframes.map((kf, idx) => (idx === nearIdx ? nextKf : kf))
-        : [...item.keyframes, nextKf].sort((a, b) => a.time - b.time);
-    },
-    []
+        tRaw,
+        minDelta
+      ),
+    [upsertKeyframeIntoList]
   );
 
   const handleUpdateSceneItem = useCallback(
@@ -448,8 +501,74 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ...prev,
         items: prev.items.map((item) => {
           if (item.id !== id) return item;
-          const updated = { ...item, ...patch };
+          const activeLayer = getActiveTargetLayer(item);
           const isTransformEdit = Boolean(patch.position || patch.rotationDeg || patch.scale);
+
+          if (!activeLayer.isBase && isTransformEdit) {
+            // Apply transform edit into the active non-Base layer without overwriting Base root
+            const baseOnlyItem: StorySceneItem = {
+              ...item,
+              animationLayers: [{ ...createDefaultBaseLayerMeta(), keyframes: [] }],
+            };
+            const baseEval = evaluateLayeredItemTransform(baseOnlyItem, tNow, prev.duration);
+            const targetPos = patch.position ?? item.position;
+            const targetRot = patch.rotationDeg ?? item.rotationDeg;
+            const targetScale = patch.scale ?? item.scale;
+            const layerPos: [number, number, number] =
+              activeLayer.blendMode === 'additive'
+                ? [
+                    Number((targetPos[0] - baseEval.position[0]).toFixed(2)),
+                    Number((targetPos[1] - baseEval.position[1]).toFixed(2)),
+                    Number((targetPos[2] - baseEval.position[2]).toFixed(2)),
+                  ]
+                : targetPos;
+            const layerRot: [number, number, number] =
+              activeLayer.blendMode === 'additive'
+                ? [
+                    Number((targetRot[0] - baseEval.rotationDeg[0]).toFixed(1)),
+                    Number((targetRot[1] - baseEval.rotationDeg[1]).toFixed(1)),
+                    Number((targetRot[2] - baseEval.rotationDeg[2]).toFixed(1)),
+                  ]
+                : targetRot;
+            const layerScale: [number, number, number] =
+              activeLayer.blendMode === 'additive'
+                ? [
+                    Number((targetScale[0] / Math.max(0.05, baseEval.scale[0])).toFixed(2)),
+                    Number((targetScale[1] / Math.max(0.05, baseEval.scale[1])).toFixed(2)),
+                    Number((targetScale[2] / Math.max(0.05, baseEval.scale[2])).toFixed(2)),
+                  ]
+                : targetScale;
+
+            const nonTransformPatch = { ...patch };
+            delete nonTransformPatch.position;
+            delete nonTransformPatch.rotationDeg;
+            delete nonTransformPatch.scale;
+
+            const withMeta = { ...item, ...nonTransformPatch };
+            return commitLayerPatchToItem(withMeta, activeLayer.id, (layer) => {
+              const nextKfs =
+                prev.autoKey || isRecording || layer.keyframes.length <= 1
+                  ? upsertKeyframeIntoList(
+                      layer.keyframes,
+                      {
+                        position: layerPos,
+                        rotationDeg: layerRot,
+                        scale: layerScale,
+                        puppetPose: layer.puppetPose,
+                        handPoses: layer.handPoses,
+                        expressionId: layer.expressionId,
+                        visemeId: layer.visemeId,
+                      },
+                      'transform',
+                      tNow,
+                      isRecording ? 0.018 : 0.025
+                    )
+                  : layer.keyframes;
+              return { ...layer, keyframes: nextKfs };
+            });
+          }
+
+          const updated = { ...item, ...patch };
           if (isTransformEdit) {
             if (prev.autoKey || isRecording) {
               updated.keyframes = upsertKeyframeAtCurrentTime(
@@ -475,7 +594,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         }),
       }));
     },
-    [isRecording, updateStoryScene, upsertKeyframeAtCurrentTime]
+    [isRecording, updateStoryScene, upsertKeyframeAtCurrentTime, upsertKeyframeIntoList]
   );
 
   const handleUpdateLight = useCallback(
@@ -810,7 +929,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [handleApplyBackdrop, playhead, sceneState.duration, sceneState.items, updateStoryScene]
   );
 
-  // Keyframe CRUD
+  // Keyframe CRUD (layer-aware: records/edits onto active target layer)
   const handleAddKeyframeForSelected = useCallback(() => {
     const targetIds = selectedIds.filter((id) =>
       sceneState.items.some((i) => i.id === id && i.kind !== 'audio')
@@ -822,20 +941,42 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ...prev,
         items: prev.items.map((item) => {
           if (!targetIds.includes(item.id) || item.kind === 'audio') return item;
-          return {
-            ...item,
-            keyframes: upsertKeyframeAtCurrentTime(
-              item,
-              item.puppetPose ? 'pose' : 'transform',
+          const activeLayer = getActiveTargetLayer(item);
+          return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+            ...layer,
+            keyframes: upsertKeyframeIntoList(
+              layer.keyframes,
+              {
+                position: layer.isBase
+                  ? item.position
+                  : activeLayer.blendMode === 'additive'
+                  ? [0, 0, 0]
+                  : item.position,
+                rotationDeg: layer.isBase
+                  ? item.rotationDeg
+                  : activeLayer.blendMode === 'additive'
+                  ? [0, 0, 0]
+                  : item.rotationDeg,
+                scale: layer.isBase
+                  ? item.scale
+                  : activeLayer.blendMode === 'additive'
+                  ? [1, 1, 1]
+                  : item.scale,
+                puppetPose: layer.puppetPose,
+                handPoses: layer.handPoses,
+                expressionId: layer.expressionId,
+                visemeId: layer.visemeId,
+              },
+              layer.puppetPose ? 'pose' : 'transform',
               t,
               0.02
             ),
-          };
+          }));
         }),
       }),
       true
     );
-  }, [playhead, sceneState.items, selectedIds, updateStoryScene, upsertKeyframeAtCurrentTime]);
+  }, [playhead, sceneState.items, selectedIds, updateStoryScene, upsertKeyframeIntoList]);
 
   const handleMoveKeyframe = useCallback(
     (itemId: string, kfId: string, nextTime: number) => {
@@ -843,14 +984,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ...prev,
         items: prev.items.map((item) => {
           if (item.id !== itemId) return item;
-          return {
-            ...item,
-            keyframes: item.keyframes
+          const activeLayer = getActiveTargetLayer(item);
+          return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+            ...layer,
+            keyframes: layer.keyframes
               .map((kf) =>
                 kf.id === kfId ? { ...kf, time: clampNum(nextTime, 0, 1) } : kf
               )
               .sort((a, b) => a.time - b.time),
-          };
+          }));
         }),
       }));
     },
@@ -861,16 +1003,16 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     (itemId: string, kfId: string, patch: Partial<StorySceneKeyframe>) => {
       updateStoryScene((prev) => ({
         ...prev,
-        items: prev.items.map((item) =>
-          item.id === itemId
-            ? {
-                ...item,
-                keyframes: item.keyframes
-                  .map((kf) => (kf.id === kfId ? { ...kf, ...patch } : kf))
-                  .sort((a, b) => a.time - b.time),
-              }
-            : item
-        ),
+        items: prev.items.map((item) => {
+          if (item.id !== itemId) return item;
+          const activeLayer = getActiveTargetLayer(item);
+          return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+            ...layer,
+            keyframes: layer.keyframes
+              .map((kf) => (kf.id === kfId ? { ...kf, ...patch } : kf))
+              .sort((a, b) => a.time - b.time),
+          }));
+        }),
       }));
     },
     [updateStoryScene]
@@ -881,16 +1023,22 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       updateStoryScene(
         (prev) => ({
           ...prev,
-          items: prev.items.map((item) =>
-            item.id === itemId
-              ? {
-                  ...item,
-                  keyframes: item.keyframes.map((kf) =>
-                    kf.id === kfId ? { ...kf, holdPose: !kf.holdPose } : kf
-                  ),
-                }
-              : item
-          ),
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const activeLayer = getActiveTargetLayer(item);
+            return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+              ...layer,
+              keyframes: layer.keyframes.map((kf) =>
+                kf.id === kfId
+                  ? {
+                      ...kf,
+                      holdPose: !kf.holdPose,
+                      curvePreset: !kf.holdPose ? 'stepped' : 'linear',
+                    }
+                  : kf
+              ),
+            }));
+          }),
         }),
         true
       );
@@ -906,17 +1054,18 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           ...prev,
           items: prev.items.map((item) => {
             if (item.id !== itemId) return item;
-            const orig = item.keyframes.find((k) => k.id === kfId);
+            const activeLayer = getActiveTargetLayer(item);
+            const orig = activeLayer.keyframes.find((k) => k.id === kfId);
             if (!orig) return item;
             const copy: StorySceneKeyframe = {
               ...orig,
               id: newKfId,
               time: clampNum(orig.time + 0.06, 0, 1),
             };
-            return {
-              ...item,
-              keyframes: [...item.keyframes, copy].sort((a, b) => a.time - b.time),
-            };
+            return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+              ...layer,
+              keyframes: [...layer.keyframes, copy].sort((a, b) => a.time - b.time),
+            }));
           }),
         }),
         true
@@ -931,11 +1080,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       updateStoryScene(
         (prev) => ({
           ...prev,
-          items: prev.items.map((item) =>
-            item.id === itemId
-              ? { ...item, keyframes: item.keyframes.filter((kf) => kf.id !== kfId) }
-              : item
-          ),
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const activeLayer = getActiveTargetLayer(item);
+            return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+              ...layer,
+              keyframes: layer.keyframes.filter((kf) => kf.id !== kfId),
+            }));
+          }),
         }),
         true
       );
@@ -944,6 +1096,271 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           ? { kind: 'sceneItem', itemId }
           : prev
       );
+    },
+    [updateStoryScene]
+  );
+
+  const handleUpdateLayerKeyframes = useCallback(
+    (
+      itemId: string,
+      layerId: string,
+      nextKeyframes: StorySceneKeyframe[],
+      recordUndo = false
+    ) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === itemId
+              ? commitLayerPatchToItem(item, layerId, (layer) => ({
+                  ...layer,
+                  keyframes: [...nextKeyframes].sort((a, b) => a.time - b.time),
+                }))
+              : item
+          ),
+        }),
+        recordUndo
+      );
+    },
+    [updateStoryScene]
+  );
+
+  // Animation Layers CRUD (Base + Stacked Upper Layers)
+  const handleSelectAnimLayer = useCallback(
+    (itemId: string, layerId: string) => {
+      updateStoryScene((prev) => ({
+        ...prev,
+        items: prev.items.map((item) =>
+          item.id === itemId ? { ...item, activeLayerId: layerId } : item
+        ),
+      }));
+      setModifyContext({ kind: 'animLayer', itemId, layerId });
+    },
+    [updateStoryScene]
+  );
+
+  const handleAddAnimLayer = useCallback(
+    (itemId: string) => {
+      const newLayerId = `layer_${uid()}`;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const layers = getNormalizedItemLayers(item);
+            const upperCount = layers.length - 1;
+            const newLayer: StoryAnimationLayer = {
+              id: newLayerId,
+              name: `Layer ${upperCount + 1}`,
+              isBase: false,
+              visible: true,
+              solo: false,
+              weight: 1,
+              blendMode: 'override',
+              mask: 'fullBody',
+              fadeIn: 0,
+              fadeOut: 0,
+              keyframes: [],
+            };
+            const baseMeta = {
+              ...layers[0],
+              keyframes: [],
+              puppetPose: undefined,
+              handPoses: undefined,
+              expressionId: undefined,
+              visemeId: undefined,
+            };
+            return {
+              ...item,
+              activeLayerId: newLayerId,
+              animationLayers: [baseMeta, ...layers.slice(1), newLayer],
+            };
+          }),
+        }),
+        true
+      );
+      setModifyContext({ kind: 'animLayer', itemId, layerId: newLayerId });
+    },
+    [updateStoryScene]
+  );
+
+  const handleDuplicateAnimLayer = useCallback(
+    (itemId: string, layerId: string) => {
+      const newLayerId = `layer_${uid()}`;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const layers = getNormalizedItemLayers(item);
+            const idx = layers.findIndex((l) => l.id === layerId);
+            const src = layers[idx] ?? layers[0];
+            const copy: StoryAnimationLayer = {
+              ...src,
+              id: newLayerId,
+              name: `${src.name} Copy`,
+              isBase: false,
+              keyframes: src.keyframes.map((k) => ({ ...k, id: `kf_${uid()}` })),
+              puppetPose: src.puppetPose ? { ...src.puppetPose } : undefined,
+              handPoses: src.handPoses ? { ...src.handPoses } : undefined,
+            };
+            const baseMeta = {
+              ...layers[0],
+              keyframes: [],
+              puppetPose: undefined,
+              handPoses: undefined,
+              expressionId: undefined,
+              visemeId: undefined,
+            };
+            const upper = [...layers.slice(1)];
+            const insertAt = idx <= 0 ? upper.length : idx;
+            upper.splice(insertAt, 0, copy);
+            return {
+              ...item,
+              activeLayerId: newLayerId,
+              animationLayers: [baseMeta, ...upper],
+            };
+          }),
+        }),
+        true
+      );
+      setModifyContext({ kind: 'animLayer', itemId, layerId: newLayerId });
+    },
+    [updateStoryScene]
+  );
+
+  const handleUpdateAnimLayer = useCallback(
+    (itemId: string, layerId: string, patch: Partial<StoryAnimationLayer>) => {
+      updateStoryScene((prev) => ({
+        ...prev,
+        items: prev.items.map((item) =>
+          item.id === itemId
+            ? commitLayerPatchToItem(item, layerId, (layer) => ({
+                ...layer,
+                ...patch,
+                isBase: layer.isBase,
+                blendMode: layer.isBase ? 'override' : patch.blendMode ?? layer.blendMode,
+              }))
+            : item
+        ),
+      }));
+    },
+    [updateStoryScene]
+  );
+
+  const handleDeleteAnimLayer = useCallback(
+    (itemId: string, layerId: string) => {
+      if (layerId === BASE_LAYER_ID) return;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const layers = getNormalizedItemLayers(item);
+            const upper = layers.slice(1).filter((l) => l.id !== layerId);
+            const baseMeta = {
+              ...layers[0],
+              keyframes: [],
+              puppetPose: undefined,
+              handPoses: undefined,
+              expressionId: undefined,
+              visemeId: undefined,
+            };
+            const nextActive =
+              item.activeLayerId === layerId
+                ? upper[upper.length - 1]?.id ?? BASE_LAYER_ID
+                : item.activeLayerId ?? BASE_LAYER_ID;
+            return {
+              ...item,
+              activeLayerId: nextActive,
+              animationLayers: [baseMeta, ...upper],
+            };
+          }),
+        }),
+        true
+      );
+      setModifyContext((prev) =>
+        prev?.kind === 'animLayer' && prev.layerId === layerId
+          ? { kind: 'animLayer', itemId, layerId: BASE_LAYER_ID }
+          : prev
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleReorderAnimLayers = useCallback(
+    (itemId: string, fromUpperIdx: number, toUpperIdx: number) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const layers = getNormalizedItemLayers(item);
+            const upper = [...layers.slice(1)];
+            if (
+              fromUpperIdx < 0 ||
+              fromUpperIdx >= upper.length ||
+              toUpperIdx < 0 ||
+              toUpperIdx >= upper.length
+            ) {
+              return item;
+            }
+            const [moved] = upper.splice(fromUpperIdx, 1);
+            upper.splice(toUpperIdx, 0, moved);
+            const baseMeta = {
+              ...layers[0],
+              keyframes: [],
+              puppetPose: undefined,
+              handPoses: undefined,
+              expressionId: undefined,
+              visemeId: undefined,
+            };
+            return {
+              ...item,
+              animationLayers: [baseMeta, ...upper],
+            };
+          }),
+        }),
+        true
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleMergeAnimLayerDown = useCallback(
+    (itemId: string, layerId: string) => {
+      let targetAfterMerge = BASE_LAYER_ID;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const merged = mergeLayerDown(item, layerId, prev.duration, () => `kf_${uid()}`);
+            targetAfterMerge = merged.activeLayerId ?? BASE_LAYER_ID;
+            return merged;
+          }),
+        }),
+        true
+      );
+      setModifyContext({ kind: 'animLayer', itemId, layerId: targetAfterMerge });
+    },
+    [updateStoryScene]
+  );
+
+  const handleFlattenAllAnimLayers = useCallback(
+    (itemId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === itemId
+              ? bakeAllLayersToBase(item, prev.duration, () => `kf_${uid()}`)
+              : item
+          ),
+        }),
+        true
+      );
+      setModifyContext({ kind: 'animLayer', itemId, layerId: BASE_LAYER_ID });
     },
     [updateStoryScene]
   );
@@ -1347,11 +1764,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         (prev) => ({
           ...prev,
           smoothPathStrength: strength,
-          items: prev.items.map((item) =>
-            item.id === itemId
-              ? { ...item, keyframes: smoothKeyframesPath(item.keyframes, strength) }
-              : item
-          ),
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const activeLayer = getActiveTargetLayer(item);
+            return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+              ...layer,
+              keyframes: smoothKeyframesPath(layer.keyframes, strength),
+            }));
+          }),
         }),
         true
       );
@@ -1579,7 +1999,82 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     startLipCycle(Math.max(1200, text.length * 65));
   }, [activeCharacter, isSpeakingPreview, sceneState.customVisemeOverrides, stopSpeechPreview]);
 
-  // Puppet Joint Edits (respects Auto-Key & Live Record!)
+  // Sync live puppet pose with active target layer & its pose keyframes when auto-key is off
+  const syncPuppetPoseInLayer = useCallback(
+    (
+      item: StorySceneItem,
+      nextPose: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>> | undefined,
+      autoKeyEnabled: boolean,
+      tNow: number
+    ): StorySceneItem => {
+      const activeLayer = getActiveTargetLayer(item);
+      return commitLayerPatchToItem(item, activeLayer.id, (layer) => {
+        const updatedLayer: StoryAnimationLayer = { ...layer, puppetPose: nextPose };
+        const defaultPos: [number, number, number] =
+          layer.isBase || layer.blendMode === 'override' ? item.position : [0, 0, 0];
+        const defaultRot: [number, number, number] =
+          layer.isBase || layer.blendMode === 'override' ? item.rotationDeg : [0, 0, 0];
+        const defaultScale: [number, number, number] =
+          layer.isBase || layer.blendMode === 'override' ? item.scale : [1, 1, 1];
+
+        if (autoKeyEnabled || isRecording) {
+          if (nextPose) {
+            updatedLayer.keyframes = upsertKeyframeIntoList(
+              layer.keyframes,
+              {
+                position: defaultPos,
+                rotationDeg: defaultRot,
+                scale: defaultScale,
+                puppetPose: nextPose,
+                handPoses: layer.handPoses,
+                expressionId: layer.expressionId,
+                visemeId: layer.visemeId,
+              },
+              'pose',
+              tNow,
+              isRecording ? 0.018 : 0.025
+            );
+          }
+          return updatedLayer;
+        }
+        const poseKfs = layer.keyframes.filter((k) => Boolean(k.puppetPose));
+        if (poseKfs.length === 1) {
+          const targetId = poseKfs[0].id;
+          updatedLayer.keyframes = layer.keyframes.map((k) =>
+            k.id === targetId
+              ? { ...k, puppetPose: nextPose ? { ...nextPose } : undefined }
+              : k
+          );
+        } else if (poseKfs.length > 1) {
+          if (nextPose) {
+            updatedLayer.keyframes = upsertKeyframeIntoList(
+              layer.keyframes,
+              {
+                position: defaultPos,
+                rotationDeg: defaultRot,
+                scale: defaultScale,
+                puppetPose: nextPose,
+                handPoses: layer.handPoses,
+                expressionId: layer.expressionId,
+                visemeId: layer.visemeId,
+              },
+              'pose',
+              tNow,
+              0.03
+            );
+          } else {
+            updatedLayer.keyframes = layer.keyframes.map((k) =>
+              k.puppetPose ? { ...k, puppetPose: undefined } : k
+            );
+          }
+        }
+        return updatedLayer;
+      });
+    },
+    [isRecording, upsertKeyframeIntoList]
+  );
+
+  // Puppet Joint Edits (respects Auto-Key, Live Record, and Active Target Layer!)
   const handleUpdatePuppetJoint = useCallback(
     (
       itemId: string,
@@ -1592,7 +2087,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ...prev,
         items: prev.items.map((item) => {
           if (item.id !== itemId) return item;
-          const prevPose = item.puppetPose ?? {};
+          const activeLayer = getActiveTargetLayer(item);
+          const prevPose = activeLayer.puppetPose ?? {};
           const curJoint = prevPose[part] ?? { ...EMPTY_PUPPET_JOINT_POSE };
           const nextJoint = { ...curJoint, ...patch };
           const nextPose = { ...prevPose, [part]: nextJoint };
@@ -1608,35 +2104,139 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               offsetZ: nextJoint.offsetZ,
             };
           }
-          const updated: StorySceneItem = { ...item, puppetPose: nextPose };
-          if (prev.autoKey || isRecording) {
-            updated.keyframes = upsertKeyframeAtCurrentTime(
-              updated,
-              'pose',
-              tNow,
-              isRecording ? 0.018 : 0.025
-            );
-          }
-          return updated;
+          return syncPuppetPoseInLayer(item, nextPose, Boolean(prev.autoKey), tNow);
         }),
       }));
     },
-    [isRecording, updateStoryScene, upsertKeyframeAtCurrentTime]
+    [syncPuppetPoseInLayer, updateStoryScene]
   );
 
-  const handleResetPuppetJoint = useCallback(
-    (itemId: string, part: StoryPuppetPartId) => {
+  const handleBatchUpdatePuppetJoints = useCallback(
+    (
+      itemId: string,
+      updates: Partial<Record<StoryPuppetPartId, Partial<StoryPuppetJointPose>>>,
+      mirrorToOpposite = false
+    ) => {
+      const tNow = playheadRef.current;
       updateStoryScene((prev) => ({
         ...prev,
         items: prev.items.map((item) => {
           if (item.id !== itemId) return item;
-          const nextPose = { ...(item.puppetPose ?? {}) };
-          delete nextPose[part];
-          return { ...item, puppetPose: nextPose };
+          const activeLayer = getActiveTargetLayer(item);
+          const nextPose: Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>> = {
+            ...(activeLayer.puppetPose ?? {}),
+          };
+          for (const [rawPart, patch] of Object.entries(updates) as [
+            StoryPuppetPartId,
+            Partial<StoryPuppetJointPose> | undefined,
+          ][]) {
+            if (!patch) continue;
+            const curJoint = nextPose[rawPart] ?? { ...EMPTY_PUPPET_JOINT_POSE };
+            const nextJoint = { ...curJoint, ...patch };
+            nextPose[rawPart] = nextJoint;
+            const partDef = STORY_PUPPET_PARTS.find((p) => p.id === rawPart);
+            if ((mirrorToOpposite || item.puppetSymmetry) && partDef?.oppositeId) {
+              nextPose[partDef.oppositeId] = {
+                rxDeg: nextJoint.rxDeg,
+                ryDeg: -nextJoint.ryDeg,
+                rzDeg: -nextJoint.rzDeg,
+                offsetX: -nextJoint.offsetX,
+                offsetY: nextJoint.offsetY,
+                offsetZ: nextJoint.offsetZ,
+              };
+            }
+          }
+          return syncPuppetPoseInLayer(item, nextPose, Boolean(prev.autoKey), tNow);
         }),
       }));
     },
-    [updateStoryScene]
+    [syncPuppetPoseInLayer, updateStoryScene]
+  );
+
+  const selectedPuppetPart: StoryPuppetPartId | null =
+    modifyContext?.kind === 'puppetPart' ? modifyContext.part : null;
+
+  const handleSelectPuppetPart = useCallback(
+    (part: StoryPuppetPartId | null, explicitItemId?: string) => {
+      const targetId = explicitItemId ?? activeCharacter?.id ?? selectedIds[0];
+      if (!targetId) return;
+      setSelectedIds([targetId]);
+      if (part) {
+        setModifyContext({ kind: 'puppetPart', itemId: targetId, part });
+      } else {
+        setModifyContext({ kind: 'sceneItem', itemId: targetId });
+      }
+    },
+    [activeCharacter?.id, selectedIds]
+  );
+
+  const handleResetPuppetJoint = useCallback(
+    (itemId: string, part: StoryPuppetPartId) => {
+      const tNow = playheadRef.current;
+      updateStoryScene((prev) => ({
+        ...prev,
+        items: prev.items.map((item) => {
+          if (item.id !== itemId) return item;
+          const activeLayer = getActiveTargetLayer(item);
+          const nextPose = { ...(activeLayer.puppetPose ?? {}) };
+          delete nextPose[part];
+          const normalized = Object.keys(nextPose).length > 0 ? nextPose : undefined;
+          return syncPuppetPoseInLayer(item, normalized, Boolean(prev.autoKey), tNow);
+        }),
+      }));
+    },
+    [syncPuppetPoseInLayer, updateStoryScene]
+  );
+
+  const handleUpdateHandPose = useCallback(
+    (
+      itemId: string,
+      side: 'left' | 'right',
+      posePatch: Partial<StoryHandPose>,
+      mirrorToOpposite = false
+    ) => {
+      const tNow = playheadRef.current;
+      updateStoryScene((prev) => ({
+        ...prev,
+        items: prev.items.map((item) => {
+          if (item.id !== itemId) return item;
+          const activeLayer = getActiveTargetLayer(item);
+          const prevHands = activeLayer.handPoses ?? {};
+          const curSidePose = prevHands[side] ?? { ...DEFAULT_HAND_POSE };
+          const nextSidePose: StoryHandPose = { ...curSidePose, ...posePatch };
+          const nextHands: { left?: StoryHandPose; right?: StoryHandPose } = {
+            ...prevHands,
+            [side]: nextSidePose,
+          };
+          if (mirrorToOpposite || item.puppetSymmetry) {
+            const oppSide = side === 'left' ? 'right' : 'left';
+            nextHands[oppSide] = { ...nextSidePose };
+          }
+          return commitLayerPatchToItem(item, activeLayer.id, (layer) => {
+            const nextLayer: StoryAnimationLayer = { ...layer, handPoses: nextHands };
+            if (prev.autoKey || isRecording) {
+              nextLayer.keyframes = upsertKeyframeIntoList(
+                layer.keyframes,
+                {
+                  position: layer.isBase ? item.position : [0, 0, 0],
+                  rotationDeg: layer.isBase ? item.rotationDeg : [0, 0, 0],
+                  scale: layer.isBase ? item.scale : [1, 1, 1],
+                  puppetPose: layer.puppetPose,
+                  handPoses: nextHands,
+                  expressionId: layer.expressionId,
+                  visemeId: layer.visemeId,
+                },
+                'pose',
+                tNow,
+                isRecording ? 0.018 : 0.025
+              );
+            }
+            return nextLayer;
+          });
+        }),
+      }));
+    },
+    [isRecording, updateStoryScene, upsertKeyframeIntoList]
   );
 
   const handleUpdateLook = useCallback(
@@ -1800,16 +2400,28 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     ...prev,
                     items: prev.items.map((it) => {
                       if (it.id !== activeCharacter.id) return it;
-                      const next = { ...it, expressionId };
-                      if (prev.autoKey || isRecording) {
-                        next.keyframes = upsertKeyframeAtCurrentTime(
-                          next,
-                          'face',
-                          playheadRef.current,
-                          0.02
-                        );
-                      }
-                      return next;
+                      const activeLayer = getActiveTargetLayer(it);
+                      return commitLayerPatchToItem(it, activeLayer.id, (layer) => {
+                        const nextLayer = { ...layer, expressionId };
+                        if (prev.autoKey || isRecording) {
+                          nextLayer.keyframes = upsertKeyframeIntoList(
+                            layer.keyframes,
+                            {
+                              position: layer.isBase ? it.position : [0, 0, 0],
+                              rotationDeg: layer.isBase ? it.rotationDeg : [0, 0, 0],
+                              scale: layer.isBase ? it.scale : [1, 1, 1],
+                              puppetPose: layer.puppetPose,
+                              handPoses: layer.handPoses,
+                              expressionId,
+                              visemeId: layer.visemeId,
+                            },
+                            'face',
+                            playheadRef.current,
+                            0.02
+                          );
+                        }
+                        return nextLayer;
+                      });
                     }),
                   }));
                 }
@@ -1826,16 +2438,28 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     ...prev,
                     items: prev.items.map((it) => {
                       if (it.id !== activeCharacter.id) return it;
-                      const next = { ...it, visemeId };
-                      if (prev.autoKey || isRecording) {
-                        next.keyframes = upsertKeyframeAtCurrentTime(
-                          next,
-                          'face',
-                          playheadRef.current,
-                          0.02
-                        );
-                      }
-                      return next;
+                      const activeLayer = getActiveTargetLayer(it);
+                      return commitLayerPatchToItem(it, activeLayer.id, (layer) => {
+                        const nextLayer = { ...layer, visemeId };
+                        if (prev.autoKey || isRecording) {
+                          nextLayer.keyframes = upsertKeyframeIntoList(
+                            layer.keyframes,
+                            {
+                              position: layer.isBase ? it.position : [0, 0, 0],
+                              rotationDeg: layer.isBase ? it.rotationDeg : [0, 0, 0],
+                              scale: layer.isBase ? it.scale : [1, 1, 1],
+                              puppetPose: layer.puppetPose,
+                              handPoses: layer.handPoses,
+                              expressionId: layer.expressionId,
+                              visemeId,
+                            },
+                            'face',
+                            playheadRef.current,
+                            0.02
+                          );
+                        }
+                        return nextLayer;
+                      });
                     }),
                   }));
                 }
@@ -1861,12 +2485,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 void handlePreviewSpeech();
               }}
               isSpeakingPreview={isSpeakingPreview}
-              onSelectPuppetPart={(part) => {
-                const targetId = activeCharacter?.id ?? selectedIds[0];
-                if (!targetId || !part) return;
-                setSelectedIds([targetId]);
-                setModifyContext({ kind: 'puppetPart', itemId: targetId, part });
-              }}
+              onSelectPuppetPart={(part) => handleSelectPuppetPart(part)}
               onTogglePuppetMode={() => {
                 if (!activeCharacter) return;
                 handleUpdateSceneItem(activeCharacter.id, {
@@ -1893,8 +2512,24 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               }}
               onResetPuppetPose={() => {
                 if (!activeCharacter) return;
-                handleUpdateSceneItem(activeCharacter.id, { puppetPose: undefined });
+                updateStoryScene((prev) => ({
+                  ...prev,
+                  items: prev.items.map((item) => {
+                    if (item.id !== activeCharacter.id) return item;
+                    const activeLayer = getActiveTargetLayer(item);
+                    return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+                      ...layer,
+                      puppetPose: undefined,
+                      keyframes: layer.keyframes.map((k) =>
+                        k.puppetPose ? { ...k, puppetPose: undefined } : k
+                      ),
+                    }));
+                  }),
+                }));
               }}
+              onUpdatePuppetJoint={handleUpdatePuppetJoint}
+              onResetPuppetJoint={handleResetPuppetJoint}
+              onUpdateHandPose={handleUpdateHandPose}
               onApplyLookPreset={handleApplyLookPreset}
               onUpdateLook={handleUpdateLook}
               onApplyCameraFraming={handleApplyCameraFraming}
@@ -1903,6 +2538,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onAddBeatAtPlayhead={handleAddBeatAtPlayhead}
               onJumpToBeat={handleJumpToBeat}
               onSelectBeat={(beatId) => setModifyContext({ kind: 'beat', beatId })}
+              onSelectAnimLayer={handleSelectAnimLayer}
+              onAddAnimLayer={handleAddAnimLayer}
+              onDuplicateAnimLayer={handleDuplicateAnimLayer}
+              onMergeAnimLayerDown={handleMergeAnimLayerDown}
+              onFlattenAllAnimLayers={handleFlattenAllAnimLayers}
+              onDeleteAnimLayer={handleDeleteAnimLayer}
+              onUpdateAnimLayer={handleUpdateAnimLayer}
+              onReorderAnimLayers={handleReorderAnimLayers}
             />
           )}
 
@@ -1916,6 +2559,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             panMode={panMode}
             isPlaying={isPlaying || isPlayingChain}
             isPreviewMode={isPreviewMode}
+            isAnimateMode={leftTab === 'animate'}
             playhead={playhead}
             speakingTargetId={speakingTargetId}
             speakingMouth={speakingMouth}
@@ -1925,6 +2569,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onUpdateSceneItem={handleUpdateSceneItem}
             onUpdateLight={handleUpdateLight}
             onUpdateCamera={handleUpdateCamera}
+            selectedPuppetPart={selectedPuppetPart}
+            onSelectPuppetPart={handleSelectPuppetPart}
+            onUpdatePuppetJoint={handleUpdatePuppetJoint}
+            onBatchUpdatePuppetJoints={handleBatchUpdatePuppetJoints}
             onDropAssetAt={(asset, pos) => handleAddAssetToScene(asset, pos)}
             onCollisionTriggered={handleCollisionTriggered}
           />
@@ -1948,13 +2596,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onMatchCameraToCurrentView={handleMatchCameraToCurrentView}
               onApplyMotionToCharacter={handleApplyMotionToCharacter}
               onAddMotionToChain={handleAddMotionToChain}
-              onSelectPuppetPart={(part) => {
-                const targetId = activeCharacter?.id ?? selectedIds[0];
-                if (!targetId) return;
-                setModifyContext({ kind: 'puppetPart', itemId: targetId, part });
-              }}
+              onSelectPuppetPart={(part) => handleSelectPuppetPart(part)}
               onUpdatePuppetJoint={handleUpdatePuppetJoint}
               onResetPuppetJoint={handleResetPuppetJoint}
+              onUpdateHandPose={handleUpdateHandPose}
               onUpdateVisemeOverride={(visemeId, patch) => {
                 updateStoryScene((prev) => ({
                   ...prev,
@@ -1998,11 +2643,13 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onUpdateBeat={handleUpdateBeat}
               onJumpToBeat={handleJumpToBeat}
               onDeleteBeat={handleDeleteBeat}
+              onUpdateAnimLayer={handleUpdateAnimLayer}
+              onSelectAnimLayer={handleSelectAnimLayer}
             />
           )}
         </div>
 
-        {/* Full-Width Drag-Resizable Bottom 3-Track Timeline */}
+        {/* Full-Width Drag-Resizable Bottom 3-Track Timeline & Curve Editor */}
         {!isPreviewMode && (
           <StoryTimeline
             sceneState={sceneState}
@@ -2076,6 +2723,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 handleSmoothItemPath(target.id, sceneState.smoothPathStrength ?? 0.35);
               }
             }}
+            onUpdateLayerKeyframes={handleUpdateLayerKeyframes}
           />
         )}
 

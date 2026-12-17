@@ -8,6 +8,7 @@ import {
   FlipHorizontal2,
   Hand,
   KeyRound,
+  Layers,
   Lightbulb,
   Link2,
   Lock,
@@ -35,11 +36,13 @@ import {
 } from '../../three/animation/voiceDirector';
 import type {
   CustomClipSlot,
+  StoryAnimationLayer,
   StoryAttachJoint,
   StoryBeatMarker,
   StoryCameraItem,
   StoryCameraLookCue,
   StoryCollisionTriggerRule,
+  StoryCurveInterpolation,
   StoryLightItem,
   StoryMaterialFinish,
   StoryMotionChainStep,
@@ -78,6 +81,11 @@ import {
   type StoryModifyContext,
   type StoryMotionPresetDef,
 } from './storyHelpers';
+import {
+  getActiveTargetLayer,
+  getNormalizedItemLayers,
+  LAYER_MASK_OPTIONS,
+} from './storyLayerCurveHelpers';
 
 interface StoryRightPanelProps {
   store: MakerStore;
@@ -136,6 +144,12 @@ interface StoryRightPanelProps {
   onUpdateBeat: (beatId: string, patch: Partial<StoryBeatMarker>) => void;
   onJumpToBeat: (beat: StoryBeatMarker) => void;
   onDeleteBeat: (beatId: string) => void;
+  onUpdateAnimLayer: (
+    itemId: string,
+    layerId: string,
+    patch: Partial<StoryAnimationLayer>
+  ) => void;
+  onSelectAnimLayer: (itemId: string, layerId: string) => void;
 }
 
 const MOTION_SLOTS: { slot: CustomClipSlot; label: string }[] = [
@@ -298,6 +312,8 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onUpdateBeat,
   onJumpToBeat,
   onDeleteBeat,
+  onUpdateAnimLayer,
+  onSelectAnimLayer,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [presetSpeed, setPresetSpeed] = useState(1.0);
@@ -436,6 +452,13 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
       case 'beat': {
         const beat = (sceneState.beats ?? []).find((b) => b.id === resolvedContext.beatId);
         return { name: beat?.name ?? 'Story Beat', type: 'Story Beat' };
+      }
+      case 'animLayer': {
+        const item = sceneState.items.find((i) => i.id === resolvedContext.itemId);
+        const layer = item
+          ? getNormalizedItemLayers(item).find((l) => l.id === resolvedContext.layerId)
+          : undefined;
+        return { name: layer?.name ?? 'Layer', type: 'Anim Layer' };
       }
     }
   }, [resolvedContext, sceneItem, sceneLight, sceneCamera, sceneState.items, sceneState.cameraLookCues, sceneState.beats]);
@@ -1488,8 +1511,9 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           const partDef =
             STORY_PUPPET_PARTS.find((p) => p.id === resolvedContext.part) ??
             STORY_PUPPET_PARTS[0];
+          const activeLayer = targetChar ? getActiveTargetLayer(targetChar) : null;
           const jointPose: StoryPuppetJointPose =
-            targetChar?.puppetPose?.[partDef.id] ?? EMPTY_PUPPET_JOINT_POSE;
+            activeLayer?.puppetPose?.[partDef.id] ?? EMPTY_PUPPET_JOINT_POSE;
           const clamped = targetChar?.puppetClamp ?? true;
           const rxBounds = clamped ? partDef.limitsDeg.rx : ([-180, 180] as [number, number]);
           const ryBounds = clamped ? partDef.limitsDeg.ry : ([-180, 180] as [number, number]);
@@ -1723,8 +1747,9 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
               {/* Hand & Finger Controls (Triggered when Left Hand or Right Hand is selected) */}
               {(partDef.id === 'leftHand' || partDef.id === 'rightHand') && (() => {
                 const side = partDef.id === 'leftHand' ? 'left' : 'right';
+                const handSource = activeLayer?.handPoses ?? targetChar.handPoses;
                 const handPose: StoryHandPose =
-                  (side === 'left' ? targetChar.handPoses?.left : targetChar.handPoses?.right) ??
+                  (side === 'left' ? handSource?.left : handSource?.right) ??
                   DEFAULT_HAND_POSE;
 
                 return (
@@ -2306,10 +2331,16 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         {/* 9. TIMELINE KEYFRAME */}
         {resolvedContext?.kind === 'keyframe' && (() => {
           const item = sceneState.items.find((i) => i.id === resolvedContext.itemId);
-          const kf = item?.keyframes.find((k) => k.id === resolvedContext.keyframeId);
+          const activeLayer = item ? getActiveTargetLayer(item) : null;
+          const kf =
+            activeLayer?.keyframes.find((k) => k.id === resolvedContext.keyframeId) ??
+            item?.keyframes.find((k) => k.id === resolvedContext.keyframeId);
           if (!item || !kf) return null;
           const dur = Math.max(1, sceneState.duration);
           const fps = sceneState.fps ?? 30;
+          const curPreset: StoryCurveInterpolation = kf.holdPose
+            ? 'stepped'
+            : kf.curvePreset ?? 'linear';
           return (
             <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -2334,6 +2365,37 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                   })
                 }
               />
+              <div className="space-y-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
+                  Curve Interpolation
+                </span>
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { id: 'linear', label: 'Linear' },
+                      { id: 'smooth', label: 'Smooth' },
+                      { id: 'snappy', label: 'Snappy' },
+                      { id: 'stepped', label: 'Step' },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateKeyframe(item.id, kf.id, {
+                          curvePreset: p.id,
+                          holdPose: p.id === 'stepped',
+                        })
+                      }
+                      className={`py-1 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                        curPreset === p.id ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => onUpdateKeyframe(item.id, kf.id, { holdPose: !kf.holdPose })}
@@ -2522,6 +2584,172 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                 >
                   <Trash2 size={11} />
                   <span>Delete</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+        {/* 12. ANIMATION LAYER */}
+        {resolvedContext?.kind === 'animLayer' && (() => {
+          const item = sceneState.items.find((i) => i.id === resolvedContext.itemId);
+          if (!item) return null;
+          const layers = getNormalizedItemLayers(item);
+          const layer = layers.find((l) => l.id === resolvedContext.layerId) ?? layers[0];
+          if (!layer) return null;
+          const activeTarget = getActiveTargetLayer(item);
+          const isTarget = activeTarget.id === layer.id;
+          return (
+            <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <Layers size={13} className="text-[#F3C454] shrink-0" />
+                  {layer.isBase ? (
+                    <span className="text-xs font-extrabold truncate">{layer.name}</span>
+                  ) : (
+                    <input
+                      type="text"
+                      value={layer.name}
+                      onChange={(e) =>
+                        onUpdateAnimLayer(item.id, layer.id, { name: e.target.value })
+                      }
+                      className="min-w-0 flex-1 bg-transparent text-xs font-extrabold border-b border-[#365B43]/60 focus:border-[#F3C454] focus:outline-none"
+                    />
+                  )}
+                </div>
+                {!isTarget && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectAnimLayer(item.id, layer.id)}
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-black shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
+                  >
+                    Set Target
+                  </button>
+                )}
+              </div>
+
+              <SliderNumericPair
+                label="Layer Weight / Strength"
+                value={Math.round(layer.weight * 100)}
+                min={0}
+                max={100}
+                step={1}
+                unit="%"
+                onChange={(pct) =>
+                  onUpdateAnimLayer(item.id, layer.id, {
+                    weight: clampNum(pct / 100, 0, 1),
+                  })
+                }
+              />
+
+              {/* Blend Mode */}
+              <div className="space-y-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
+                  Blend Mode
+                </span>
+                {layer.isBase ? (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-[#E6F0E4]/60 dark:bg-[#15251B] border border-[#365B43]/70 text-[11px] font-bold text-slate-600 dark:text-[#9CB0A3]">
+                    Base Layer (Core Override)
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAnimLayer(item.id, layer.id, { blendMode: 'override' })
+                      }
+                      className={`py-1.5 rounded-lg text-[11px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                        layer.blendMode === 'override'
+                          ? EMBOSSED_TAB_YELLOW
+                          : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      Override
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAnimLayer(item.id, layer.id, { blendMode: 'additive' })
+                      }
+                      className={`py-1.5 rounded-lg text-[11px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                        layer.blendMode === 'additive'
+                          ? EMBOSSED_TAB_GREEN
+                          : EMBOSSED_TAB_DARK
+                      }`}
+                    >
+                      Additive
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Body-Part Mask */}
+              <label className="block space-y-1 text-[10px] font-bold">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
+                  Body-Part Mask
+                </span>
+                <select
+                  value={layer.mask}
+                  onChange={(e) =>
+                    onUpdateAnimLayer(item.id, layer.id, {
+                      mask: e.target.value as StoryAnimationLayer['mask'],
+                    })
+                  }
+                  className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold"
+                >
+                  {LAYER_MASK_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {/* Fade In / Fade Out */}
+              <div className="space-y-2 pt-1 border-t border-[#365B43]/60">
+                <SliderNumericPair
+                  label="Fade In"
+                  value={layer.fadeIn}
+                  min={0}
+                  max={Math.min(5, Math.max(1, sceneState.duration * 0.5))}
+                  step={0.05}
+                  unit="s"
+                  onChange={(fadeIn) => onUpdateAnimLayer(item.id, layer.id, { fadeIn })}
+                />
+                <SliderNumericPair
+                  label="Fade Out"
+                  value={layer.fadeOut}
+                  min={0}
+                  max={Math.min(5, Math.max(1, sceneState.duration * 0.5))}
+                  step={0.05}
+                  unit="s"
+                  onChange={(fadeOut) => onUpdateAnimLayer(item.id, layer.id, { fadeOut })}
+                />
+              </div>
+
+              {/* Visibility & Solo Sync */}
+              <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#365B43]/60">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAnimLayer(item.id, layer.id, { visible: !layer.visible })
+                  }
+                  className={`py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                    layer.visible ? EMBOSSED_TAB_DARK : EMBOSSED_TAB_YELLOW
+                  }`}
+                >
+                  {layer.visible ? <Eye size={11} /> : <EyeOff size={11} />}
+                  <span>{layer.visible ? 'Active' : 'Muted'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAnimLayer(item.id, layer.id, { solo: !layer.solo })
+                  }
+                  className={`py-1.5 rounded-lg text-[11px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                    layer.solo ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                  }`}
+                >
+                  Solo: {layer.solo ? 'On' : 'Off'}
                 </button>
               </div>
             </div>
