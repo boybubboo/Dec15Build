@@ -49,7 +49,8 @@ interface StoryLeftPanelProps {
   transformTool: StoryTransformTool;
   onSelectTransformTool: (tool: StoryTransformTool) => void;
   onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
-  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light') => void;
+  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onToggleShowCameraIcons?: () => void;
   onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
   onDeleteSceneEntity: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
   onAttachPropToParent: (
@@ -137,6 +138,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onSelectTransformTool: _onSelectTransformTool,
   onSelectAndFocus,
   onToggleVisibility,
+  onToggleShowCameraIcons,
   onToggleLock,
   onDeleteSceneEntity,
   onAttachPropToParent,
@@ -247,6 +249,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   return (
     <aside
       aria-label="Story Left Studio Dock"
+      data-ai-dock-anchor="left-panel"
       className={`w-full lg:w-[310px] xl:w-[336px] shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden ${EMBOSSED_PANEL_CLASS}`}
     >
       {/* 5 Top-Level Tabs: SCENE, ASSETS, ANIMATE, LAYERS, LOOK */}
@@ -279,6 +282,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onChangeAssetTab={setAssetTab}
             onSelectAndFocus={onSelectAndFocus}
             onToggleVisibility={onToggleVisibility}
+            onToggleShowCameraIcons={onToggleShowCameraIcons}
             onToggleLock={onToggleLock}
             onDeleteSceneEntity={onDeleteSceneEntity}
             onAttachPropToParent={onAttachPropToParent}

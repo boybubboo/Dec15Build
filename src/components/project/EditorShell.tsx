@@ -62,6 +62,7 @@ import {
   setContextualAiPanelOpen,
   toggleContextualAiPanel,
   useContextualAiPanelState,
+  useHasEmbeddedAiPanel,
 } from '../../ai/studioBridge';
 import { useHintsEnabled } from '../../utils/storage/editorPrefs';
 import {
@@ -128,6 +129,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [loadSaveHubCategory, setLoadSaveHubCategory] = useState<LoadSaveHubCategory | null>(null);
   const [hintsEnabled, setHintsEnabled] = useHintsEnabled();
   const aiPanelState = useContextualAiPanelState();
+  const hasEmbeddedAiPanel = useHasEmbeddedAiPanel();
 
   const computeMenuPos = (btn: HTMLButtonElement | null, menuWidth: number) => {
     if (!btn || typeof window === 'undefined') {
@@ -1007,13 +1009,18 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
         )}
 
         {aiPanelState.isOpen &&
-          (store.treeMakerOpen ||
+          (!hasEmbeddedAiPanel ||
+            store.treeMakerOpen ||
             store.objectMakerOpen ||
             store.plantMakerOpen ||
             store.characterMakerOpen ||
             store.monsterMakerOpen ||
             store.showingTextureStudio ||
-            store.vertexPaintTarget !== null) && (
+            store.vertexPaintTarget !== null ||
+            store.showingSkybox ||
+            store.showingTerrainEditor ||
+            store.showingPostFx ||
+            store.showingDirector) && (
             <ContextualAiModal
               store={store}
               initialContext={aiPanelState.preferredContext}

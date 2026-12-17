@@ -32,6 +32,7 @@ import type {
   GameLevel,
   GameProject,
   MotionActorTarget,
+  StoryWalkGaitSettings,
 } from '../../types/maker';
 import {
   EMBOSSED_TAB_BASE,
@@ -43,6 +44,7 @@ import {
   makeStoryPreviewLevelEntity,
   type StoryAssetPreviewTarget,
 } from './storyHelpers';
+import { isLocomotionSlot } from './storyWalkGait';
 
 interface StoryAssetSquareViewerProps {
   asset: StoryAssetPreviewTarget | null;
@@ -53,6 +55,7 @@ interface StoryAssetSquareViewerProps {
   forcedSlot?: CustomClipSlot;
   forcedSpeed?: number;
   forcedMirror?: boolean;
+  forcedWalkGait?: StoryWalkGaitSettings | null;
   hideInlineControls?: boolean;
   hideHeader?: boolean;
 }
@@ -77,6 +80,7 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
   forcedSlot,
   forcedSpeed,
   forcedMirror = false,
+  forcedWalkGait = null,
   hideInlineControls = false,
   hideHeader = false,
 }) => {
@@ -99,6 +103,7 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
     slot: CustomClipSlot;
     speed: number;
     mirror: boolean;
+    walkGait: StoryWalkGaitSettings | null;
     scrub: number;
     manualScrub: boolean;
     runtime: StudioActorRuntime | null;
@@ -109,6 +114,7 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
     slot: effectiveSlot,
     speed: effectiveSpeed,
     mirror: forcedMirror,
+    walkGait: forcedWalkGait,
     scrub: 0,
     manualScrub: false,
     runtime: null,
@@ -120,6 +126,7 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
   stageStateRef.current.slot = effectiveSlot;
   stageStateRef.current.speed = effectiveSpeed;
   stageStateRef.current.mirror = forcedMirror;
+  stageStateRef.current.walkGait = forcedWalkGait;
 
   // Stop any previewed audio clip on asset change / unmount
   useEffect(() => {
@@ -336,13 +343,16 @@ export const StoryAssetSquareViewer: React.FC<StoryAssetSquareViewerProps> = ({
         const cur = stageStateRef.current;
         if (cur.runtime) {
           cur.runtime.instance.group.scale.x = cur.mirror ? -1 : 1;
+          cur.runtime.instance.setWalkGaitOverride?.(
+            isLocomotionSlot(cur.slot) ? cur.walkGait : null
+          );
           if (cur.slot !== lastSlotApplied) {
             lastSlotApplied = cur.slot;
             cur.runtime.instance.setAction(cur.slot, 0.14);
           }
           if (cur.playing) {
             cur.runtime.instance.setTestOverride(null);
-            cur.runtime.instance.update(dt * cur.speed, cur.speed);
+            cur.runtime.instance.update(dt, cur.speed);
             if (now - lastScrubEmit > 60 && cur.runtime.instance.proceduralRig) {
               lastScrubEmit = now;
               setScrub(cur.runtime.instance.proceduralRig.getPreviewTimeNorm());

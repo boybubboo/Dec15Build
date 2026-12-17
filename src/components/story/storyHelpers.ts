@@ -12,6 +12,7 @@ import type {
   StoryHandPose,
   StoryLookSettings,
   StoryMotionChainStep,
+  StoryMotionStretchMode,
   StoryPropPhysicsSettings,
   StoryPuppetJointPose,
   StoryPuppetPartId,
@@ -1156,4 +1157,146 @@ export function evaluateDialoguePerformanceAtSec(
     browRaiseMod,
   };
 }
+
+export interface ComputeMotionStretchParams {
+  mode: StoryMotionStretchMode;
+  edge: 'left' | 'right';
+  dxNorm: number;
+  origStart: number;
+  origDuration: number;
+  origSpeed: number;
+  origLoop: boolean;
+  origSourceDurationSec?: number;
+  origTrimStartSec?: number;
+  sceneDurationSec: number;
+}
+
+/**
+ * Computes the updated motion clip properties when dragging a motion clip's left or right edge
+ * under the active timeline stretch mode:
+ * - `speed`: shortens/lengthens the clip and inversely scales playback speed
+ * - `loop`: extends/shortens the clip at constant speed and enables looping across the span
+ * - `size`: trims or reveals hidden portions of the clip at constant speed without looping
+ */
+export function computeStretchedMotionStepPatch(
+  params: ComputeMotionStretchParams
+): Partial<StoryMotionChainStep> {
+  const {
+    mode,
+    edge,
+    dxNorm,
+    origStart,
+    origDuration,
+    origSpeed,
+    origSourceDurationSec,
+    origTrimStartSec,
+    sceneDurationSec,
+  } = params;
+
+  const safeSceneDur = Math.max(0.5, sceneDurationSec);
+  const safeSpeed = clampNum(origSpeed, 0.25, 2.5);
+  const origVisibleSec = Math.max(0.04, origDuration) * safeSceneDur;
+  const origTrimStart = Math.max(0, origTrimStartSec ?? 0);
+  const fullSourceSec = Math.max(
+    origSourceDurationSec ?? 0,
+    origTrimStart + origVisibleSec * safeSpeed,
+    0.25
+  );
+  const origEnd = clampNum(origStart + origDuration, 0.04, 1);
+
+  if (mode === 'speed') {
+    if (edge === 'right') {
+      const nextDur = clampNum(origDuration + dxNorm, 0.04, Math.max(0.04, 1 - origStart));
+      const speedRatio = origDuration / Math.max(0.04, nextDur);
+      return {
+        durationNorm: nextDur,
+        speed: Number(clampNum(safeSpeed * speedRatio, 0.25, 2.5).toFixed(2)),
+        sourceDurationSec: fullSourceSec,
+      };
+    }
+    const nextStart = clampNum(origStart + dxNorm, 0, Math.max(0, origEnd - 0.04));
+    const nextDur = Math.max(0.04, origEnd - nextStart);
+    const speedRatio = origDuration / nextDur;
+    return {
+      startTime: nextStart,
+      durationNorm: nextDur,
+      speed: Number(clampNum(safeSpeed * speedRatio, 0.25, 2.5).toFixed(2)),
+      sourceDurationSec: fullSourceSec,
+    };
+  }
+
+  if (mode === 'loop') {
+    const cycleSourceSec = Math.max(0.25, origSourceDurationSec ?? origVisibleSec * safeSpeed);
+    if (edge === 'right') {
+      const nextDur = clampNum(origDuration + dxNorm, 0.04, Math.max(0.04, 1 - origStart));
+      return {
+        durationNorm: nextDur,
+        loop: true,
+        sourceDurationSec: cycleSourceSec,
+      };
+    }
+    const nextStart = clampNum(origStart + dxNorm, 0, Math.max(0, origEnd - 0.04));
+    const nextDur = Math.max(0.04, origEnd - nextStart);
+    return {
+      startTime: nextStart,
+      durationNorm: nextDur,
+      loop: true,
+      sourceDurationSec: cycleSourceSec,
+    };
+  }
+
+  // mode === 'size' (trim / reveal without changing speed or looping)
+  if (edge === 'right') {
+    const remainingSourceSec = Math.max(0.04 * safeSceneDur * safeSpeed, fullSourceSec - origTrimStart);
+    const maxRevealNorm = Math.min(
+      Math.max(0.04, 1 - origStart),
+      Math.max(0.04, remainingSourceSec / safeSpeed / safeSceneDur)
+    );
+    const nextDur = clampNum(origDuration + dxNorm, 0.04, Math.max(0.04, maxRevealNorm));
+    return {
+      durationNorm: nextDur,
+      loop: false,
+      sourceDurationSec: fullSourceSec,
+      trimStartSec: origTrimStart,
+    };
+  }
+
+  const maxLeftRevealNorm = origTrimStart / safeSpeed / safeSceneDur;
+  const minStart = Math.max(0, origStart - maxLeftRevealNorm);
+  const nextStart = clampNum(origStart + dxNorm, minStart, Math.max(minStart, origEnd - 0.04));
+  const deltaSourceSec = (nextStart - origStart) * safeSceneDur * safeSpeed;
+  const nextTrimStart = Math.max(0, Number((origTrimStart + deltaSourceSec).toFixed(3)));
+  const nextDur = Math.max(0.04, origEnd - nextStart);
+  return {
+    startTime: nextStart,
+    durationNorm: nextDur,
+    loop: false,
+    sourceDurationSec: fullSourceSec,
+    trimStartSec: nextTrimStart,
+  };
+}
+
+/**
+ * Returns fractional positions (0..1) inside a looping motion clip where each repeat cycle starts.
+ */
+export function computeMotionClipLoopMarkers(
+  step: Pick<StoryMotionChainStep, 'loop' | 'speed' | 'sourceDurationSec'>,
+  durationNorm: number,
+  sceneDurationSec: number
+): number[] {
+  if (!step.loop || !step.sourceDurationSec || step.sourceDurationSec <= 0.05) return [];
+  const safeSpeed = clampNum(step.speed, 0.25, 2.5);
+  const visibleSec = Math.max(0.01, durationNorm * Math.max(0.5, sceneDurationSec));
+  const oneCycleVisibleSec = step.sourceDurationSec / safeSpeed;
+  if (oneCycleVisibleSec <= 0.05 || visibleSec <= oneCycleVisibleSec * 1.05) return [];
+  const markers: number[] = [];
+  const maxMarkers = 24;
+  for (let i = 1; i <= maxMarkers; i++) {
+    const frac = (i * oneCycleVisibleSec) / visibleSec;
+    if (frac >= 0.98) break;
+    markers.push(frac);
+  }
+  return markers;
+}
+
 

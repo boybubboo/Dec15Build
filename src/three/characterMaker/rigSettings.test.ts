@@ -334,3 +334,141 @@ test('walk cycle prevents side-to-side foot sliding and feetSpreadDeg narrows/wi
   );
 });
 
+test('wave animation raises the hand above shoulder height and actively swings forearm/hand side-to-side', () => {
+  const doc = createCharacterPresetDoc('standardHumanoid');
+  const built = buildCharacterRigAndMesh(doc, 24, true);
+  const holder = new THREE.Group();
+  holder.add(built.root);
+
+  const info = inspectModelSkeleton(built.root);
+  const baseDefaults = createDefaultRigSettings(info, false);
+  const rigSettings = computeCharacterMakerRigSettings(doc, baseDefaults, undefined, true);
+  const rigCtrl = new ProceduralRigController(holder, built.root, rigSettings);
+
+  const rUpper = built.root.getObjectByName('RightUpperArm');
+  const rLower = built.root.getObjectByName('RightLowerArm');
+  const rHand = built.root.getObjectByName('RightHand');
+  assert.ok(rUpper && rLower && rHand, 'Expected right arm chain');
+
+  const pShoulder = new THREE.Vector3();
+  const pElbow = new THREE.Vector3();
+  const pHand = new THREE.Vector3();
+  let minHandX = Infinity;
+  let maxHandX = -Infinity;
+  let minHandY = Infinity;
+  let minForearmDeg = Infinity;
+  let maxForearmDeg = -Infinity;
+
+  // Sample across one full wave cycle (0..0.95s) using deterministic Story evaluation
+  for (let i = 0; i <= 24; i++) {
+    const tSec = (i / 24) * 0.95;
+    rigCtrl.evaluateSlotDeterministicAtTime('wave', tSec, 1, false, false, true, 1 / 30, null);
+    holder.updateMatrixWorld(true);
+    rUpper.getWorldPosition(pShoulder);
+    rLower.getWorldPosition(pElbow);
+    rHand.getWorldPosition(pHand);
+
+    minHandX = Math.min(minHandX, pHand.x);
+    maxHandX = Math.max(maxHandX, pHand.x);
+    minHandY = Math.min(minHandY, pHand.y);
+    const forearmDeg = THREE.MathUtils.radToDeg(Math.atan2(pHand.x - pElbow.x, pHand.y - pElbow.y));
+    minForearmDeg = Math.min(minForearmDeg, forearmDeg);
+    maxForearmDeg = Math.max(maxForearmDeg, forearmDeg);
+  }
+
+  const lateralSwingMeters = maxHandX - minHandX;
+  const forearmArcDeg = maxForearmDeg - minForearmDeg;
+
+  assert.ok(
+    minHandY > pShoulder.y + 0.08,
+    `Expected waving hand to stay raised above shoulder (${pShoulder.y.toFixed(3)}), got minHandY=${minHandY.toFixed(3)}`
+  );
+  assert.ok(
+    lateralSwingMeters >= 0.16,
+    `Expected visible side-to-side hand wave (>= 16cm), got ${(lateralSwingMeters * 100).toFixed(1)}cm`
+  );
+  assert.ok(
+    forearmArcDeg >= 35,
+    `Expected forearm wave arc >= 35 deg, got ${forearmArcDeg.toFixed(1)} deg`
+  );
+});
+
+test('rotated Blender/Mixamo parent armature keeps feet locked with zero lateral floor slide across wave, talk, and dance', () => {
+  const doc = createCharacterPresetDoc('standardHumanoid');
+  const built = buildCharacterRigAndMesh(doc, 24, true);
+
+  // Wrap Hips under a rotated Blender/Mixamo-style Armature (-90 deg X) + root (+90 deg Y)
+  // so Hips local +Y points sideways (world X) and local +Z points up (world Y), matching Mixamo GLBs.
+  const hips = built.root.getObjectByName('Hips')!;
+  assert.ok(hips && hips.parent, 'Expected Hips bone');
+  const origParent = hips.parent;
+  const origWorldPos = hips.getWorldPosition(new THREE.Vector3());
+  const origWorldQuat = hips.getWorldQuaternion(new THREE.Quaternion());
+
+  const node0 = new THREE.Group();
+  node0.rotation.y = Math.PI * 0.5;
+  const armature = new THREE.Group();
+  armature.rotation.x = -Math.PI * 0.5;
+  node0.add(armature);
+  origParent.add(node0);
+  origParent.updateMatrixWorld(true);
+
+  armature.attach(hips);
+  // Sanity check: world position & orientation unchanged, but local Y is now sideways!
+  const afterWorldPos = hips.getWorldPosition(new THREE.Vector3());
+  assert.ok(afterWorldPos.distanceTo(origWorldPos) < 1e-4);
+  assert.ok(hips.getWorldQuaternion(new THREE.Quaternion()).angleTo(origWorldQuat) < 1e-4);
+
+  const holder = new THREE.Group();
+  holder.add(built.root);
+  holder.updateMatrixWorld(true);
+
+  const info = inspectModelSkeleton(built.root);
+  const baseDefaults = createDefaultRigSettings(info, false);
+  const rigSettings = computeCharacterMakerRigSettings(doc, baseDefaults, undefined, true);
+  const rigCtrl = new ProceduralRigController(holder, built.root, rigSettings);
+
+  const lFoot = built.root.getObjectByName('LeftFoot')!;
+  const rFoot = built.root.getObjectByName('RightFoot')!;
+  assert.ok(lFoot && rFoot);
+
+  for (const slot of ['wave', 'talk', 'dance'] as const) {
+    let minHX = Infinity, maxHX = -Infinity;
+    let minLFX = Infinity, maxLFX = -Infinity;
+    let minRFX = Infinity, maxRFX = -Infinity;
+    let minLFY = Infinity, maxLFY = -Infinity;
+
+    for (let i = 0; i <= 20; i++) {
+      const t = (i / 20) * 1.24;
+      rigCtrl.evaluateSlotDeterministicAtTime(slot, t, 1, false, false, true, 1 / 30, null);
+      holder.updateMatrixWorld(true);
+      const hp = hips.getWorldPosition(new THREE.Vector3());
+      const lfp = lFoot.getWorldPosition(new THREE.Vector3());
+      const rfp = rFoot.getWorldPosition(new THREE.Vector3());
+      minHX = Math.min(minHX, hp.x);
+      maxHX = Math.max(maxHX, hp.x);
+      minLFX = Math.min(minLFX, lfp.x);
+      maxLFX = Math.max(maxLFX, lfp.x);
+      minRFX = Math.min(minRFX, rfp.x);
+      maxRFX = Math.max(maxRFX, rfp.x);
+      minLFY = Math.min(minLFY, lfp.y);
+      maxLFY = Math.max(maxLFY, lfp.y);
+    }
+
+    assert.ok(
+      maxHX - minHX < 0.005,
+      `${slot}: expected zero lateral hip slide on rotated armature, got ${((maxHX - minHX) * 100).toFixed(2)}cm`
+    );
+    assert.ok(
+      maxLFX - minLFX < 0.005 && maxRFX - minRFX < 0.005,
+      `${slot}: expected zero lateral foot slide, got L=${((maxLFX - minLFX) * 100).toFixed(2)}cm R=${((maxRFX - minRFX) * 100).toFixed(2)}cm`
+    );
+    assert.ok(
+      maxLFY - minLFY < 0.005,
+      `${slot}: expected feet pinned to ground Y, got ${((maxLFY - minLFY) * 100).toFixed(2)}cm`
+    );
+  }
+});
+
+
+

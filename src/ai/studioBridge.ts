@@ -194,8 +194,37 @@ export interface ContextualAiPanelState {
 let aiPanelState: ContextualAiPanelState = { isOpen: false };
 const aiPanelListeners = new Set<() => void>();
 
+let embeddedAiPanelCount = 0;
+const embeddedAiPanelListeners = new Set<() => void>();
+
 function notifyAiPanelListeners(): void {
   aiPanelListeners.forEach((cb) => cb());
+}
+
+function notifyEmbeddedAiPanelListeners(): void {
+  embeddedAiPanelListeners.forEach((cb) => cb());
+}
+
+export function registerEmbeddedAiPanel(): () => void {
+  embeddedAiPanelCount += 1;
+  notifyEmbeddedAiPanelListeners();
+  return () => {
+    embeddedAiPanelCount = Math.max(0, embeddedAiPanelCount - 1);
+    notifyEmbeddedAiPanelListeners();
+  };
+}
+
+export function useHasEmbeddedAiPanel(): boolean {
+  const [hasEmbedded, setHasEmbedded] = useState<boolean>(() => embeddedAiPanelCount > 0);
+  useEffect(() => {
+    const sync = () => setHasEmbedded(embeddedAiPanelCount > 0);
+    sync();
+    embeddedAiPanelListeners.add(sync);
+    return () => {
+      embeddedAiPanelListeners.delete(sync);
+    };
+  }, []);
+  return hasEmbedded;
 }
 
 export function getContextualAiPanelState(): ContextualAiPanelState {

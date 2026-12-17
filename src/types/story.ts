@@ -105,6 +105,40 @@ export interface StoryPuppetJointPose {
   offsetZ: number;
 }
 
+export type StoryMotionStretchMode = 'speed' | 'loop' | 'size';
+
+export type StoryWalkGaitPresetId =
+  | 'casual'
+  | 'optimistic'
+  | 'happy'
+  | 'sad'
+  | 'babySteps'
+  | 'slow'
+  | 'strut'
+  | 'sneaky';
+
+export interface StoryWalkGaitSettings {
+  styleId?: StoryWalkGaitPresetId;
+  /** Stride length multiplier (0.35..1.65; automatically synced with ground travel so feet don't float) */
+  stepLength: number;
+  /** Vertical hop/bob amplitude (0..2.0) */
+  bob: number;
+  /** Side-to-side hip & shoulder sway (0..2.0) */
+  sway: number;
+  /** Spine lean posture (-1 proud/upright chest out .. +1 slumped/hunched forward) */
+  posture: number;
+  /** Clavicle & chest roll (-1 slumped forward .. +1 shoulders pulled back optimistically) */
+  shouldersBack: number;
+  /** Arm swing multiplier (0..1.85) */
+  armSwing: number;
+  /** Knee bend & foot lift (0.4..1.7) */
+  kneeLift: number;
+  /** Foot track spread offset in degrees (-16 narrower .. +16 wider) */
+  feetSpreadDeg: number;
+  /** Head mood pitch (-1 chin down/sad .. +1 chin up/optimistic) */
+  headTilt: number;
+}
+
 export interface StoryMotionChainStep {
   id: string;
   presetId: string;
@@ -118,10 +152,18 @@ export interface StoryMotionChainStep {
   /** Normalized timeline start (0..1) and span (0.04..1) */
   startTime?: number;
   durationNorm?: number;
+  /** Full uncropped duration of one motion cycle in seconds at 1.0x speed */
+  sourceDurationSec?: number;
+  /** Start trim offset in seconds into the underlying clip (used by Size mode & Split) */
+  trimStartSec?: number;
   /** Freezes final frame pose across the clip span */
   holdPose?: boolean;
   /** Which body region this motion clip drives ('fullBody' default, or 'upperBody'/'armsOnly'/'headFace'/'legsOnly' to layer over another clip) */
   bodyMask?: StoryAnimLayerMask;
+  /** Automatically advance character forward in sync with stride length & pace on walk/run clips (default true for walk/run) */
+  autoTravel?: boolean;
+  /** Expressive walk/run gait customization (bob, sway, posture, shoulders back, step length, mood tilt) */
+  walkGait?: StoryWalkGaitSettings;
 }
 
 export interface StoryLivingLifeSettings {
@@ -158,11 +200,18 @@ export interface StoryCameraItem {
   target: [number, number, number];
   fov: number;
   locked?: boolean;
+  visible?: boolean;
   dofEnabled?: boolean;
   dofFocusDistance?: number;
   dofFocalLength?: number;
   dofBokehScale?: number;
   lookAtItemId?: string | null;
+  /** Optional subject follow-tracking: keeps camera locked at character-relative [right, up, forward] */
+  followItemId?: string | null;
+  followOffset?: [number, number, number];
+  /** Target anchor height mode when framing a character ('head' for close-ups, 'chest' for medium, 'body' for wide) */
+  lookAtBone?: 'head' | 'chest' | 'body';
+  lookAtOffsetY?: number;
 }
 
 export interface StoryLightItem {
@@ -329,17 +378,28 @@ export interface StorySceneState {
   items: StorySceneItem[];
   worldImported: boolean;
   showGrid: boolean;
+  showCameraIcons?: boolean;
   duration: number; // seconds
   fps?: StoryFps;
   loop: boolean;
   autoKey?: boolean;
   timelineZoom?: number;
   smoothPathStrength?: number;
+  timelineVisibleTracks?: StoryTimelineVisibleTracks;
   cameraLookCues?: StoryCameraLookCue[];
   beats?: StoryBeatMarker[];
   look: StoryLookSettings;
   visemeStrength?: number;
   customVisemeOverrides?: Record<string, Partial<MouthShape>>;
+}
+
+export type StoryTimelineTrackCategory = 'camLook' | 'audio' | 'character' | 'prop';
+
+export interface StoryTimelineVisibleTracks {
+  camLook?: boolean;
+  audio?: boolean;
+  character?: boolean;
+  prop?: boolean;
 }
 
 export interface StorySavedSetPreset {
@@ -477,12 +537,19 @@ export function createDefaultStoryScene(): StorySceneState {
     ],
     worldImported: false,
     showGrid: true,
+    showCameraIcons: true,
     duration: 8,
     fps: 30,
     loop: true,
     autoKey: false,
     timelineZoom: 1,
     smoothPathStrength: 0.35,
+    timelineVisibleTracks: {
+      camLook: true,
+      audio: true,
+      character: true,
+      prop: true,
+    },
     cameraLookCues: [],
     beats: [
       {

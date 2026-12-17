@@ -1980,11 +1980,33 @@ export function buildStandardMotionPresetTemplate(
 
     case 'wave':
     case 'interact':
-      duration = 1.05;
+      duration = 0.84;
       loop = true;
       keyframes = [
-        mkFrame(0, { spine: [-2, -4, 2], head: [-4, 6, 6], rightUpperArm: [0, 12, -74], rightLowerArm: [0, 0, -90], leftUpperArm: [4, 0, 8], leftLowerArm: [-12, 0, 0] }, 0),
-        mkFrame(0.5, { spine: [-2, 4, -2], head: [-4, -6, -6], rightUpperArm: [0, 12, -70], rightLowerArm: [0, 0, -86], leftUpperArm: [4, 0, 8], leftLowerArm: [-12, 0, 0] }, 0.012),
+        mkFrame(
+          0,
+          {
+            spine: [-2, -4, 3],
+            head: [-3, 6, 5],
+            rightUpperArm: [-10, 14, -84],
+            rightLowerArm: [4, 0, -58],
+            leftUpperArm: [4, 0, 8],
+            leftLowerArm: [-12, 0, 0],
+          },
+          0
+        ),
+        mkFrame(
+          0.5,
+          {
+            spine: [-2, 4, -3],
+            head: [-3, -6, -5],
+            rightUpperArm: [-10, 14, -66],
+            rightLowerArm: [-4, 0, -124],
+            leftUpperArm: [4, 0, 8],
+            leftLowerArm: [-12, 0, 0],
+          },
+          0
+        ),
       ];
       break;
 
@@ -1992,9 +2014,9 @@ export function buildStandardMotionPresetTemplate(
       duration = 1.5;
       loop = true;
       keyframes = [
-        mkFrame(0, { spine: [4, -10, 0], head: [-4, 12, 6], rightUpperArm: [-46, 12, 16], rightLowerArm: [-68, 0, 0], leftUpperArm: [-32, -8, -12], leftLowerArm: [-52, 0, 0] }, 0),
-        mkFrame(0.35, { spine: [2, 8, 0], head: [6, -8, -4], rightUpperArm: [-62, -6, 22], rightLowerArm: [-52, 0, 0], leftUpperArm: [-56, 12, -20], leftLowerArm: [-66, 0, 0] }, 0.01),
-        mkFrame(0.7, { spine: [5, -6, 0], head: [-6, 4, 8], rightUpperArm: [-54, 14, 12], rightLowerArm: [-78, 0, 0], leftUpperArm: [-38, 0, -14], leftLowerArm: [-44, 0, 0] }, 0),
+        mkFrame(0, { spine: [3, -8, 0], head: [-2, 10, 5], rightUpperArm: [-46, 12, 16], rightLowerArm: [-68, 0, 0], leftUpperArm: [-32, -8, -12], leftLowerArm: [-52, 0, 0] }, 0),
+        mkFrame(0.35, { spine: [2, 8, 0], head: [2, -8, -4], rightUpperArm: [-62, -6, 22], rightLowerArm: [-52, 0, 0], leftUpperArm: [-56, 12, -20], leftLowerArm: [-66, 0, 0] }, 0),
+        mkFrame(0.7, { spine: [3, -6, 0], head: [-3, 4, 6], rightUpperArm: [-54, 14, 12], rightLowerArm: [-78, 0, 0], leftUpperArm: [-38, 0, -14], leftLowerArm: [-44, 0, 0] }, 0),
       ];
       break;
 
@@ -2003,20 +2025,96 @@ export function buildStandardMotionPresetTemplate(
       loop = true;
       keyframes = [
         mkFrame(0, { spine: [-8, 0, 0], head: [-14, 0, 6], leftUpperArm: [-38, 22, -10], rightUpperArm: [-38, -22, 10], leftLowerArm: [-84, 0, 0], rightLowerArm: [-84, 0, 0] }, 0),
-        mkFrame(0.25, { spine: [-14, 6, 0], head: [-20, 6, -6], leftUpperArm: [-44, 24, -14], rightUpperArm: [-44, -24, 14], leftLowerArm: [-92, 0, 0], rightLowerArm: [-92, 0, 0] }, 0.04),
-        mkFrame(0.5, { spine: [-6, 0, 0], head: [-10, 0, 6] }, -0.01),
-        mkFrame(0.75, { spine: [-14, -6, 0], head: [-20, -6, 6], leftUpperArm: [-44, 24, -14], rightUpperArm: [-44, -24, 14], leftLowerArm: [-92, 0, 0], rightLowerArm: [-92, 0, 0] }, 0.04),
+        mkFrame(0.25, { spine: [-14, 6, 0], head: [-20, 6, -6], leftUpperArm: [-44, 24, -14], rightUpperArm: [-44, -24, 14], leftLowerArm: [-92, 0, 0], rightLowerArm: [-92, 0, 0] }, 0),
+        mkFrame(0.5, { spine: [-6, 0, 0], head: [-10, 0, 6] }, 0),
+        mkFrame(0.75, { spine: [-14, -6, 0], head: [-20, -6, 6], leftUpperArm: [-44, 24, -14], rightUpperArm: [-44, -24, 14], leftLowerArm: [-92, 0, 0], rightLowerArm: [-92, 0, 0] }, 0),
       ];
       break;
 
     case 'dance':
-      duration = 1.3;
+      duration = 1.24;
       loop = true;
       keyframes = [
-        mkFrame(0, { hips: [4, -10, 6], spine: [4, 10, -4], head: [-4, 0, 8], leftUpperArm: [-68, 0, -28], rightUpperArm: [-24, 0, 22], leftLowerArm: [-68, 0, 0], rightLowerArm: [-42, 0, 0], leftUpperLeg: [-14, 0, 0], leftLowerLeg: [24, 0, 0] }, -0.03),
-        mkFrame(0.25, { hips: [0, 0, 0], spine: [-4, 0, 0], leftUpperArm: [-48, 0, -20], rightUpperArm: [-48, 0, 20] }, 0.03),
-        mkFrame(0.5, { hips: [4, 10, -6], spine: [4, -10, 4], head: [-4, 0, -8], leftUpperArm: [-24, 0, -22], rightUpperArm: [-68, 0, 28], leftLowerArm: [-42, 0, 0], rightLowerArm: [-68, 0, 0], rightUpperLeg: [-14, 0, 0], rightLowerLeg: [24, 0, 0] }, -0.03),
-        mkFrame(0.75, { hips: [0, 0, 0], spine: [-4, 0, 0], leftUpperArm: [-48, 0, -20], rightUpperArm: [-48, 0, 20] }, 0.03),
+        mkFrame(
+          0,
+          {
+            hips: [2, 0, 0],
+            spine: [4, 14, -7],
+            chest: [2, 8, -4],
+            head: [-4, -6, 8],
+            leftUpperArm: [-72, 0, -30],
+            rightUpperArm: [-24, 0, 22],
+            leftLowerArm: [-72, 0, 0],
+            rightLowerArm: [-42, 0, 0],
+            leftUpperLeg: [-16, 0, 0],
+            leftLowerLeg: [32, 0, 0],
+            leftFoot: [-16, 0, 0],
+            rightUpperLeg: [-16, 0, 0],
+            rightLowerLeg: [32, 0, 0],
+            rightFoot: [-16, 0, 0],
+          },
+          0
+        ),
+        mkFrame(
+          0.25,
+          {
+            hips: [0, 0, 0],
+            spine: [-3, 0, 0],
+            chest: [-2, 0, 0],
+            head: [-2, 0, 0],
+            leftUpperArm: [-50, 0, -22],
+            rightUpperArm: [-50, 0, 22],
+            leftLowerArm: [-54, 0, 0],
+            rightLowerArm: [-54, 0, 0],
+            leftUpperLeg: [-3, 0, 0],
+            leftLowerLeg: [6, 0, 0],
+            leftFoot: [-3, 0, 0],
+            rightUpperLeg: [-3, 0, 0],
+            rightLowerLeg: [6, 0, 0],
+            rightFoot: [-3, 0, 0],
+          },
+          0
+        ),
+        mkFrame(
+          0.5,
+          {
+            hips: [2, 0, 0],
+            spine: [4, -14, 7],
+            chest: [2, -8, 4],
+            head: [-4, 6, -8],
+            leftUpperArm: [-24, 0, -22],
+            rightUpperArm: [-72, 0, 30],
+            leftLowerArm: [-42, 0, 0],
+            rightLowerArm: [-72, 0, 0],
+            leftUpperLeg: [-16, 0, 0],
+            leftLowerLeg: [32, 0, 0],
+            leftFoot: [-16, 0, 0],
+            rightUpperLeg: [-16, 0, 0],
+            rightLowerLeg: [32, 0, 0],
+            rightFoot: [-16, 0, 0],
+          },
+          0
+        ),
+        mkFrame(
+          0.75,
+          {
+            hips: [0, 0, 0],
+            spine: [-3, 0, 0],
+            chest: [-2, 0, 0],
+            head: [-2, 0, 0],
+            leftUpperArm: [-50, 0, -22],
+            rightUpperArm: [-50, 0, 22],
+            leftLowerArm: [-54, 0, 0],
+            rightLowerArm: [-54, 0, 0],
+            leftUpperLeg: [-3, 0, 0],
+            leftLowerLeg: [6, 0, 0],
+            leftFoot: [-3, 0, 0],
+            rightUpperLeg: [-3, 0, 0],
+            rightLowerLeg: [6, 0, 0],
+            rightFoot: [-3, 0, 0],
+          },
+          0
+        ),
       ];
       break;
 

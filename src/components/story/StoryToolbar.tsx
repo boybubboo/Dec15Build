@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   Camera,
+  CameraOff,
   ChevronDown,
   Globe,
   Grid3X3,
@@ -46,6 +47,8 @@ interface StoryToolbarProps {
   onToggleWorldImport: () => void;
   showGrid: boolean;
   onToggleGrid: () => void;
+  showCameraIcons?: boolean;
+  onToggleCameraIcons?: () => void;
   panMode: boolean;
   onTogglePanMode: () => void;
   onZoomIn: () => void;
@@ -166,6 +169,8 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   onToggleWorldImport,
   showGrid,
   onToggleGrid,
+  showCameraIcons = true,
+  onToggleCameraIcons,
   panMode,
   onTogglePanMode,
   onZoomIn,
@@ -365,6 +370,24 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
         >
           <Grid3X3 size={14} strokeWidth={2.3} />
         </SymbolButton>
+
+        {onToggleCameraIcons && (
+          <SymbolButton
+            label={
+              showCameraIcons === false
+                ? 'Show Camera Icons in Viewport'
+                : 'Hide Camera Icons in Viewport'
+            }
+            active={showCameraIcons !== false}
+            onClick={onToggleCameraIcons}
+          >
+            {showCameraIcons === false ? (
+              <CameraOff size={14} strokeWidth={2.3} className="text-[#F3C454]" />
+            ) : (
+              <Camera size={14} strokeWidth={2.3} />
+            )}
+          </SymbolButton>
+        )}
 
         <ThickDivider />
 

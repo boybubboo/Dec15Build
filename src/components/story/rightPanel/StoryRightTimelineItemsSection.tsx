@@ -40,7 +40,9 @@ import {
   getNormalizedItemLayers,
   LAYER_MASK_OPTIONS,
 } from '../storyLayerCurveHelpers';
+import { isLocomotionSlot } from '../storyWalkGait';
 import { SliderNumericPair } from './StoryRightShared';
+import { StoryWalkGaitControls } from './StoryWalkGaitControls';
 
 interface StoryRightMotionClipSectionProps {
   sceneState: StorySceneState;
@@ -183,6 +185,21 @@ export const StoryRightMotionClipSection: React.FC<StoryRightMotionClipSectionPr
         <Pin size={11} />
         <span>Hold Pose Across Span: {step.holdPose ? 'On' : 'Off'}</span>
       </button>
+      {isLocomotionSlot(step.slot) && (
+        <StoryWalkGaitControls
+          autoTravel={step.autoTravel !== false}
+          gait={step.walkGait}
+          onChangeAutoTravel={(autoTravel) =>
+            onUpdateMotionStep(item.id, step.id, { autoTravel })
+          }
+          onChangeGait={(walkGait, recommendedSpeed) =>
+            onUpdateMotionStep(item.id, step.id, {
+              walkGait,
+              ...(recommendedSpeed !== undefined ? { speed: recommendedSpeed } : {}),
+            })
+          }
+        />
+      )}
       <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#365B43]/60">
         <button
           type="button"

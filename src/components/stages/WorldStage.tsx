@@ -4494,8 +4494,8 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           </div>
         )}
 
-      {/* SINGLE COLLAPSIBLE SKEUOMORPHIC RIGHT CONTEXTUAL PANEL (HIDDEN ON CLEAN STEP 1 OCEAN) */}
-      {isRightSheetVisible && !hideRightPanelForCleanOcean && (
+      {/* SINGLE COLLAPSIBLE SKEUOMORPHIC RIGHT CONTEXTUAL PANEL (HIDDEN ON CLEAN STEP 1 OCEAN UNLESS AI IS OPEN) */}
+      {((isRightSheetVisible && !hideRightPanelForCleanOcean) || aiPanelState.isOpen) && (
         <aside
           className={`pointer-events-auto absolute right-3 top-3 bottom-[76px] w-[336px] sm:w-[364px] max-w-[calc(100vw-124px)] z-20 rounded-3xl overflow-hidden flex flex-col ${SKEUO_LIGHT_PANEL}`}
         >

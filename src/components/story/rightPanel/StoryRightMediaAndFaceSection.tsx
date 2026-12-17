@@ -11,6 +11,7 @@ import type {
   StoryMotionChainStep,
   StorySceneItem,
   StorySceneState,
+  StoryWalkGaitSettings,
 } from '../../../types/maker';
 import { uid } from '../../../utils/terrain';
 import {
@@ -26,7 +27,9 @@ import {
   type StoryMotionPresetDef,
 } from '../storyHelpers';
 import { LAYER_MASK_OPTIONS } from '../storyLayerCurveHelpers';
+import { DEFAULT_STORY_WALK_GAIT, isLocomotionSlot } from '../storyWalkGait';
 import { SliderNumericPair } from './StoryRightShared';
+import { StoryWalkGaitControls } from './StoryWalkGaitControls';
 
 interface StoryRightMotionPresetSectionProps {
   store: MakerStore;
@@ -46,19 +49,26 @@ export const StoryRightMotionPresetSection: React.FC<StoryRightMotionPresetSecti
   onAddMotionToChain,
 }) => {
   const [presetSpeed, setPresetSpeed] = useState(preset.defaultSpeed);
-  const [presetBlendIn, setPresetBlendIn] = useState(0.2);
-  const [presetBlendOut, setPresetBlendOut] = useState(0.2);
+  const [presetBlendIn, setPresetBlendIn] = useState(0.28);
+  const [presetBlendOut, setPresetBlendOut] = useState(0.25);
   const [presetMirror, setPresetMirror] = useState(false);
   const [presetLoop, setPresetLoop] = useState(true);
   const [presetMask, setPresetMask] = useState<StoryAnimLayerMask>('fullBody');
+  const [presetAutoTravel, setPresetAutoTravel] = useState(true);
+  const [presetWalkGait, setPresetWalkGait] = useState<StoryWalkGaitSettings>({
+    ...DEFAULT_STORY_WALK_GAIT,
+  });
+  const isLocoPreset = isLocomotionSlot(preset.slot);
 
   useEffect(() => {
     setPresetSpeed(preset.defaultSpeed);
-    setPresetBlendIn(0.2);
-    setPresetBlendOut(0.2);
+    setPresetBlendIn(0.28);
+    setPresetBlendOut(0.25);
     setPresetMirror(false);
     setPresetLoop(true);
     setPresetMask('fullBody');
+    setPresetAutoTravel(true);
+    setPresetWalkGait({ ...DEFAULT_STORY_WALK_GAIT });
   }, [preset.id, preset.defaultSpeed]);
 
   return (
@@ -72,6 +82,7 @@ export const StoryRightMotionPresetSection: React.FC<StoryRightMotionPresetSecti
         forcedSlot={preset.slot}
         forcedSpeed={presetSpeed}
         forcedMirror={presetMirror}
+        forcedWalkGait={isLocoPreset ? presetWalkGait : null}
         hideInlineControls
         hideHeader
       />
@@ -153,6 +164,18 @@ export const StoryRightMotionPresetSection: React.FC<StoryRightMotionPresetSecti
           </button>
         </div>
 
+        {isLocoPreset && (
+          <StoryWalkGaitControls
+            autoTravel={presetAutoTravel}
+            gait={presetWalkGait}
+            onChangeAutoTravel={setPresetAutoTravel}
+            onChangeGait={(nextGait, recSpeed) => {
+              setPresetWalkGait(nextGait);
+              if (recSpeed !== undefined) setPresetSpeed(recSpeed);
+            }}
+          />
+        )}
+
         <div className="space-y-1.5 pt-1">
           <button
             type="button"
@@ -168,6 +191,8 @@ export const StoryRightMotionPresetSection: React.FC<StoryRightMotionPresetSecti
                 mirror: presetMirror,
                 loop: presetLoop,
                 bodyMask: presetMask,
+                autoTravel: isLocoPreset ? presetAutoTravel : undefined,
+                walkGait: isLocoPreset ? { ...presetWalkGait } : undefined,
               })
             }
             className={`w-full py-2 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}

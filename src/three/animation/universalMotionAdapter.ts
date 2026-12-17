@@ -575,6 +575,46 @@ function createVirtualInstanceWrapper(opts: {
       controller.setSpeechOwnerKey(ownerKey);
     },
     isDrinkPropVisible: () => controller.isDrinkPropVisible(),
+    evaluateMaskedOverlay: (slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride) => {
+      controller.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride);
+    },
+    crossfadeScrubFrom: (fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop) => {
+      controller.crossfadeScrubPoseFrom(
+        fromSlot,
+        fromTimeSec,
+        fromSpeed,
+        fromHoldPose,
+        fromMirror,
+        blendAlpha,
+        fromWalkGait,
+        fromLoop
+      );
+    },
+    evaluateDeterministicAtTime: (slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride) => {
+      controller.evaluateSlotDeterministicAtTime(
+        slot,
+        scaledTimeSec,
+        speed,
+        holdPose,
+        mirror,
+        loop,
+        realDt,
+        walkGaitOverride
+      );
+    },
+    applyStoryPostPoseFaceAndLook: (realDt) => {
+      controller.applyStoryPostPoseFaceAndLook(realDt);
+    },
+    setWalkGaitOverride: (gait) => {
+      controller.setWalkGaitOverride(gait);
+    },
+    getMeasuredLegLengthMeters: () => controller.getMeasuredLegLengthMeters(),
+    applyBreathing: (timeSec, intensity = 1) => {
+      controller.applySubtleBreathing(timeSec, intensity);
+    },
+    enforceFootPlanting: () => {
+      controller.enforceFootPlanting();
+    },
   };
   return instance;
 }

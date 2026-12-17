@@ -109,7 +109,8 @@ export interface CustomModelInstance {
     mask: StoryAnimLayerMask,
     weight: number,
     mirror?: boolean,
-    holdPose?: boolean
+    holdPose?: boolean,
+    walkGaitOverride?: import('../../types/maker').StoryWalkGaitSettings | null
   ) => void;
   crossfadeScrubFrom?: (
     fromSlot: CustomClipSlot,
@@ -117,8 +118,23 @@ export interface CustomModelInstance {
     fromSpeed: number,
     fromHoldPose: boolean,
     fromMirror: boolean,
-    blendAlpha: number
+    blendAlpha: number,
+    fromWalkGait?: import('../../types/maker').StoryWalkGaitSettings | null,
+    fromLoop?: boolean
   ) => void;
+  evaluateDeterministicAtTime?: (
+    slot: CustomClipSlot,
+    scaledTimeSec: number,
+    speed: number,
+    holdPose: boolean,
+    mirror: boolean,
+    loop: boolean,
+    realDt: number,
+    walkGaitOverride?: import('../../types/maker').StoryWalkGaitSettings | null
+  ) => void;
+  applyStoryPostPoseFaceAndLook?: (realDt: number) => void;
+  setWalkGaitOverride?: (gait: import('../../types/maker').StoryWalkGaitSettings | null) => void;
+  getMeasuredLegLengthMeters?: () => number;
   applyBreathing?: (timeSec: number, intensity?: number) => void;
   enforceFootPlanting?: () => void;
 }
@@ -1735,18 +1751,41 @@ function instantiateFromCached(
     isDrinkPropVisible() {
       return proceduralRig?.isDrinkPropVisible() ?? false;
     },
-    evaluateMaskedOverlay(slot, timeSec, speed, mask, weight, mirror = false, holdPose = false) {
-      proceduralRig?.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose);
+    evaluateMaskedOverlay(slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride) {
+      proceduralRig?.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride);
     },
-    crossfadeScrubFrom(fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha) {
+    crossfadeScrubFrom(fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop) {
       proceduralRig?.crossfadeScrubPoseFrom(
         fromSlot,
         fromTimeSec,
         fromSpeed,
         fromHoldPose,
         fromMirror,
-        blendAlpha
+        blendAlpha,
+        fromWalkGait,
+        fromLoop
       );
+    },
+    evaluateDeterministicAtTime(slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride) {
+      proceduralRig?.evaluateSlotDeterministicAtTime(
+        slot,
+        scaledTimeSec,
+        speed,
+        holdPose,
+        mirror,
+        loop,
+        realDt,
+        walkGaitOverride
+      );
+    },
+    applyStoryPostPoseFaceAndLook(realDt) {
+      proceduralRig?.applyStoryPostPoseFaceAndLook(realDt);
+    },
+    setWalkGaitOverride(gait) {
+      proceduralRig?.setWalkGaitOverride(gait);
+    },
+    getMeasuredLegLengthMeters() {
+      return proceduralRig?.getMeasuredLegLengthMeters() ?? 0.78;
     },
     applyBreathing(timeSec, intensity = 1) {
       proceduralRig?.applySubtleBreathing(timeSec, intensity);

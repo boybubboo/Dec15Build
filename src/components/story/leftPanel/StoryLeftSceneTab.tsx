@@ -3,6 +3,7 @@ import {
   BookmarkPlus,
   Box,
   Camera,
+  CameraOff,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -50,7 +51,8 @@ export interface StoryLeftSceneTabProps {
   onChangeTab: (tab: StoryLeftTab) => void;
   onChangeAssetTab: (tab: AssetCategoryTab) => void;
   onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
-  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light') => void;
+  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onToggleShowCameraIcons?: () => void;
   onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
   onDeleteSceneEntity: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
   onAttachPropToParent: (
@@ -79,6 +81,7 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
   onChangeAssetTab,
   onSelectAndFocus,
   onToggleVisibility,
+  onToggleShowCameraIcons,
   onToggleLock,
   onDeleteSceneEntity,
   onAttachPropToParent,
@@ -233,20 +236,26 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
               {opts.camIsLive ? 'Live' : 'View'}
             </button>
           )}
-          {kind !== 'camera' && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleVisibility(id, kind);
-              }}
-              title={visible ? 'Hide' : 'Show'}
-              aria-label={visible ? `Hide ${label}` : `Show ${label}`}
-              className="p-1 rounded-md text-slate-500 dark:text-[#9CB0A3] hover:text-[#F3C454]"
-            >
-              {visible ? <Eye size={13} /> : <EyeOff size={13} className="opacity-45" />}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleVisibility(id, kind);
+            }}
+            title={
+              kind === 'camera'
+                ? visible
+                  ? 'Hide camera icon in viewport'
+                  : 'Show camera icon in viewport'
+                : visible
+                ? 'Hide'
+                : 'Show'
+            }
+            aria-label={visible ? `Hide ${label}` : `Show ${label}`}
+            className="p-1 rounded-md text-slate-500 dark:text-[#9CB0A3] hover:text-[#F3C454]"
+          >
+            {visible ? <Eye size={13} /> : <EyeOff size={13} className="opacity-45" />}
+          </button>
           <button
             type="button"
             onClick={(e) => {
@@ -503,13 +512,48 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
             <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
               Cameras ({cameras.length + 1})
             </span>
-            <button
-              type="button"
-              onClick={onAddCamera}
-              className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
-            >
-              + Add Camera
-            </button>
+            <div className="flex items-center gap-1.5">
+              {onToggleShowCameraIcons && (
+                <button
+                  type="button"
+                  onClick={onToggleShowCameraIcons}
+                  title={
+                    sceneState.showCameraIcons === false
+                      ? 'Show camera icons in viewport'
+                      : 'Hide camera icons in viewport'
+                  }
+                  aria-label={
+                    sceneState.showCameraIcons === false
+                      ? 'Show camera icons in viewport'
+                      : 'Hide camera icons in viewport'
+                  }
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 border transition-colors ${
+                    sceneState.showCameraIcons === false
+                      ? 'bg-[#15251B] text-[#F3C454] border-[#F3C454]'
+                      : 'bg-[#D1E2CE] dark:bg-[#15251B] text-slate-700 dark:text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+                  }`}
+                >
+                  {sceneState.showCameraIcons === false ? (
+                    <>
+                      <EyeOff size={11} className="text-[#F3C454]" />
+                      <span>Cameras Hidden</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye size={11} />
+                      <span>Hide Cameras</span>
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onAddCamera}
+                className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+              >
+                + Add Camera
+              </button>
+            </div>
           </div>
 
           <button
@@ -538,7 +582,7 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                 cam.name,
                 `FOV ${cam.fov}°${cam.dofEnabled ? ' · DOF' : ''}`,
                 <Camera size={14} />,
-                true,
+                cam.visible !== false && sceneState.showCameraIcons !== false,
                 Boolean(cam.locked),
                 {
                   canDelete: cameras.length > 1,

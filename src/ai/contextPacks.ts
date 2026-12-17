@@ -1790,13 +1790,33 @@ TARGET SCHEMA (Level Score, Zones, Gameplay SFX Slots & Trigger Rules):
 
     case 'story':
       return `STORY STUDIO AI DIRECTOR INSTRUCTIONS:
-You are directing a 3D animated storybook/cinematic scene in Story Studio! Study snapshot.characters (names, IDs, current positions) and snapshot.objects carefully and return a complete, playable Story timeline script.
+You are directing a 3D animated storybook/cinematic scene in Story Studio! Study snapshot.characters (names, IDs, current positions, rotationDeg) and snapshot.objects carefully and return a complete, playable Story timeline script.
 - ALWAYS reference existing character names/IDs from snapshot.characters.
-- LAYERED BODY MASKS: You can combine a full-body stance (e.g. "mot_sit" or "mot_idle" with bodyMask: "fullBody") WITH overlapping upper-body gesture overlays ("mot_talk", "mot_wave" with bodyMask: "upperBody" or "armsOnly") at the SAME time! Use blendIn/blendOut ~0.25..0.4s so clips crossfade seamlessly without snaps.
+- 3D COORDINATE SYSTEM (CRITICAL — DO NOT INVERT):
+  * +Y is UP, ground plane is Y = 0.
+  * A character with rotationDeg [0, 0, 0] faces **+Z** (toward the default front camera at [0, 2.2, 6.5]).
+  * General FORWARD unit vector for yawDeg = rotationDeg[1]: forward = [sin(yawRad), 0, cos(yawRad)].
+    - yaw = 0°   -> forward is +Z ([0, 0, +1])
+    - yaw = 90°  -> forward is +X ([+1, 0, 0])
+    - yaw = -90° -> forward is -X ([-1, 0, 0])
+    - yaw = 180° -> forward is -Z ([0, 0, -1])
+  * NEVER move a character along -Z when rotationDeg[1] is 0 unless the user explicitly asks them to walk backward / retreat / moonwalk!
+- WALKING, STEP COUNT & AUTO-TRAVEL:
+  * A natural walk step is ~0.55m at ~1.55 steps/sec (~0.85 m/s). Example: "walk 10 steps forward" ≈ +5.5m along forward over ~6.4 seconds.
+  * Walk/run clips ("mot_walk", "mot_walk_brisk", "mot_run", "mot_sprint") automatically move forward foot-locked when autoTravel is true (the default) and no conflicting horizontal pathPoints are supplied. If you supply pathPoints, keep them strictly aligned with the character's forward facing direction and match distance to durationSec (~0.85m/s walk, ~2.2m/s run).
+  * You can style any walk/run with walkStyle: "casual" | "optimistic" | "happy" | "sad" | "babySteps" | "slow" | "strut" | "sneaky".
+- SMOOTH CONTIGUOUS TRANSITIONS:
+  * Make consecutive full-body motionSteps contiguous (next.startSec = prev.startSec + prev.durationSec) with ZERO empty gaps between clips (e.g., walk 0..6.4s, wave 6.4..9.4s) and blendIn/blendOut around 0.28..0.38s so poses crossfade smoothly without head or body snaps!
+- LAYERED BODY MASKS: You can combine a full-body stance (e.g. "mot_sit" or "mot_idle" with bodyMask: "fullBody") WITH overlapping upper-body gesture overlays ("mot_talk", "mot_wave" with bodyMask: "upperBody" or "armsOnly") at the SAME time!
 - AVAILABLE MOTION PRESETS (use exact presetId):
   "mot_idle" (slot idle), "mot_sit" (slot sit), "mot_walk" (slot walk), "mot_walk_brisk" (slot walk), "mot_run" (slot run), "mot_sprint" (slot run), "mot_jump" (slot jump), "mot_action" (slot attack), "mot_wave" (slot wave), "mot_talk" (slot talk), "mot_dance" (slot dance).
 - AVAILABLE EXPRESSIONS: "neutral" | "happy" | "surprised" | "angry" | "sad" | "confused" | "smirk" | "excited".
 - AVAILABLE LOOK MOODS: "forestGlade" (volumetric sun shafts & clearing backdrop) | "studioNeutral" | "daylight" | "goldenHour" | "overcast" | "dramatic".
+- CAMERA SHOTS & FOLLOW TRACKING:
+  * Start the opening shot at timeSec: 0 (e.g., wide follow shot from 0..3s, then closeup at 3s).
+  * Cameras are placed in FRONT of the character's face by default (side: "front" or "threeQuarter") so we see their face and gestures! Only use side: "behind" if the user explicitly asks to see the character from behind / over-the-shoulder.
+  * framing: "closeup" frames head and shoulders with generous headroom above the top of the head (never crops the head); use "medium" for waist-up and "wide" for full-body + surroundings.
+  * Set follow: true whenever the user asks the camera to follow/track a walking or moving character!
 - LOOK-AT TARGETS: Set lookAtTargetName to the other character's exact name (or "camera") so eyes & head track naturally!
 
 TARGET SCHEMA (Story Director Timeline Script):
@@ -1828,10 +1848,12 @@ TARGET SCHEMA (Story Director Timeline Script):
           "durationSec": number,
           "bodyMask": "fullBody" | "upperBody" | "armsOnly" | "headFace" | "legsOnly",
           "speed"?: number (0.5..1.8),
-          "blendIn"?: number (0.12..0.5),
-          "blendOut"?: number (0.12..0.5),
+          "blendIn"?: number (0.15..0.5),
+          "blendOut"?: number (0.15..0.5),
           "holdPose"?: boolean,
-          "mirror"?: boolean
+          "mirror"?: boolean,
+          "autoTravel"?: boolean,
+          "walkStyle"?: "casual" | "optimistic" | "happy" | "sad" | "babySteps" | "slow" | "strut" | "sneaky"
         }
       ],
       "pathPoints": [
@@ -1849,7 +1871,9 @@ TARGET SCHEMA (Story Director Timeline Script):
       "timeSec": number,
       "label": string,
       "targetCharacterName"?: string,
-      "framing": "wide" | "medium" | "closeup" | "lowAngle"
+      "framing": "wide" | "medium" | "closeup" | "lowAngle",
+      "side"?: "front" | "threeQuarter" | "profile" | "behind",
+      "follow"?: boolean
     }
   ],
   "beats": [

@@ -10,6 +10,7 @@ import type {
   StoryPuppetPartId,
   StorySceneItem,
   StorySceneKeyframe,
+  StoryWalkGaitSettings,
 } from '../../types/maker';
 import {
   clampNum,
@@ -706,6 +707,8 @@ export interface EvaluatedOutgoingBaseClip {
   speed: number;
   mirror: boolean;
   holdPose: boolean;
+  loop: boolean;
+  walkGait?: StoryWalkGaitSettings | null;
   localTimeSec: number;
   blendAlpha: number;
 }
@@ -729,15 +732,18 @@ export function evaluateLayeredCharacterMotionAndFace(
 
   // Pick the latest-starting active base span at timeNorm
   let activeBaseIdx = -1;
+  let lastEndedBaseIdx = -1;
   for (let i = 0; i < baseSpans.length; i++) {
     const s = baseSpans[i];
     if (timeNorm >= s.startTime && timeNorm <= s.startTime + s.durationNorm) {
       activeBaseIdx = i;
+    } else if (timeNorm > s.startTime + s.durationNorm) {
+      lastEndedBaseIdx = i;
     }
   }
   const activeSpan = activeBaseIdx >= 0 ? baseSpans[activeBaseIdx] : undefined;
 
-  // Compute smooth scrub crossfade info if we're within activeSpan's blendIn window
+  // Compute smooth base crossfade info (used during BOTH Play and Scrub)
   let outgoingBase: EvaluatedOutgoingBaseClip | null = null;
   if (activeSpan && activeSpan.step.blendIn > 0.02) {
     const inNorm = Math.min(
@@ -748,16 +754,20 @@ export function evaluateLayeredCharacterMotionAndFace(
     if (inNorm > 0.001 && intoSpan >= 0 && intoSpan < inNorm) {
       const blendAlpha = smoothstep01(intoSpan / inNorm);
       const prevSpan = activeBaseIdx > 0 ? baseSpans[activeBaseIdx - 1] : null;
-      if (prevSpan && activeSpan.startTime - (prevSpan.startTime + prevSpan.durationNorm) <= 0.12) {
-        const prevLocalSec = Math.max(
-          0,
-          (timeNorm - prevSpan.startTime) * safeDur * prevSpan.step.speed
-        );
+      if (prevSpan && activeSpan.startTime - (prevSpan.startTime + prevSpan.durationNorm) <= 0.15) {
+        const prevTrimStart = Math.max(0, prevSpan.step.trimStartSec ?? 0);
+        const prevEndNorm = prevSpan.startTime + prevSpan.durationNorm;
+        const sampledPrevNorm = Math.min(timeNorm, prevEndNorm);
+        const prevLocalSec =
+          prevTrimStart +
+          Math.max(0, (sampledPrevNorm - prevSpan.startTime) * safeDur * Math.max(0.1, prevSpan.step.speed));
         outgoingBase = {
           slot: prevSpan.step.slot,
           speed: prevSpan.step.speed,
           mirror: prevSpan.step.mirror,
           holdPose: Boolean(prevSpan.step.holdPose),
+          loop: Boolean(prevSpan.step.loop),
+          walkGait: prevSpan.step.walkGait ?? null,
           localTimeSec: prevLocalSec,
           blendAlpha,
         };
@@ -767,10 +777,34 @@ export function evaluateLayeredCharacterMotionAndFace(
           speed: item.animSpeed,
           mirror: Boolean(item.animMirror),
           holdPose: false,
-          localTimeSec: timeNorm * safeDur * item.animSpeed,
+          loop: true,
+          walkGait: null,
+          localTimeSec: timeNorm * safeDur * Math.max(0.1, item.animSpeed),
           blendAlpha,
         };
       }
+    }
+  } else if (!activeSpan && lastEndedBaseIdx >= 0) {
+    // Smoothly blend out from the just-ended base clip into idle/default stance instead of snapping
+    const prevSpan = baseSpans[lastEndedBaseIdx];
+    const outSec = Math.max(0.18, prevSpan.step.blendOut || 0.25);
+    const outNorm = Math.min(0.25, outSec / safeDur);
+    const pastEnd = timeNorm - (prevSpan.startTime + prevSpan.durationNorm);
+    if (outNorm > 0.001 && pastEnd >= 0 && pastEnd < outNorm) {
+      const prevTrimStart = Math.max(0, prevSpan.step.trimStartSec ?? 0);
+      const prevLocalSec =
+        prevTrimStart +
+        Math.max(0, prevSpan.durationNorm * safeDur * Math.max(0.1, prevSpan.step.speed));
+      outgoingBase = {
+        slot: prevSpan.step.slot,
+        speed: prevSpan.step.speed,
+        mirror: prevSpan.step.mirror,
+        holdPose: Boolean(prevSpan.step.holdPose),
+        loop: Boolean(prevSpan.step.loop),
+        walkGait: prevSpan.step.walkGait ?? null,
+        localTimeSec: prevLocalSec,
+        blendAlpha: smoothstep01(pastEnd / outNorm),
+      };
     }
   }
 
@@ -787,10 +821,10 @@ export function evaluateLayeredCharacterMotionAndFace(
       safeDur
     );
     if (w <= 0.005) continue;
-    const localTimeSec = Math.max(
-      0,
-      (timeNorm - ov.startTime) * safeDur * Math.max(0.1, ov.step.speed)
-    );
+    const ovTrimStart = Math.max(0, ov.step.trimStartSec ?? 0);
+    const localTimeSec =
+      ovTrimStart +
+      Math.max(0, (timeNorm - ov.startTime) * safeDur * Math.max(0.1, ov.step.speed));
     const localTimeNorm = clampNum(
       (timeNorm - ov.startTime) / Math.max(0.01, ov.durationNorm),
       0,
@@ -805,11 +839,13 @@ export function evaluateLayeredCharacterMotionAndFace(
     });
   }
 
+  const activeTrimStartSec = Math.max(0, activeSpan?.step.trimStartSec ?? 0);
   const activeLocalTimeNorm = activeSpan
     ? clampNum((timeNorm - activeSpan.startTime) / Math.max(0.01, activeSpan.durationNorm), 0, 1)
     : timeNorm;
   const activeLocalTimeSec = activeSpan
-    ? Math.max(0, (timeNorm - activeSpan.startTime) * safeDur * Math.max(0.1, activeSpan.step.speed))
+    ? activeTrimStartSec +
+      Math.max(0, (timeNorm - activeSpan.startTime) * safeDur * Math.max(0.1, activeSpan.step.speed))
     : timeNorm * safeDur * Math.max(0.1, item.animSpeed);
 
   const layered = evaluateLayeredCharacterPoseAndFace(item, timeNorm, safeDur);
@@ -817,7 +853,11 @@ export function evaluateLayeredCharacterMotionAndFace(
     slot: activeSpan ? activeSpan.step.slot : item.animSlot,
     speed: activeSpan ? activeSpan.step.speed : item.animSpeed,
     mirror: activeSpan ? activeSpan.step.mirror : Boolean(item.animMirror),
+    loop: activeSpan ? Boolean(activeSpan.step.loop) : true,
     holdPose: Boolean(activeSpan?.step.holdPose),
+    walkGait: activeSpan?.step.walkGait ?? null,
+    sourceDurationSec: activeSpan?.step.sourceDurationSec,
+    trimStartSec: activeTrimStartSec,
     activeStep: activeSpan?.step ?? null,
     activeLocalTimeNorm,
     activeLocalTimeSec,

@@ -18,7 +18,22 @@ import {
   STORY_LOOK_PRESETS,
   STORY_MOTION_PRESETS,
 } from '../../components/story/storyHelpers';
+import {
+  computeAutoTravelOffsetAtTime,
+  getWalkGaitPresetById,
+  isLocomotionSlot,
+  normalizeWalkGait,
+} from '../../components/story/storyWalkGait';
 import { uid } from '../../utils/terrain';
+
+const BACKWARD_INTENT_RE =
+  /\b(backward|backwards|reverse|retreat|retreating|moonwalk|back\s+up|backing\s+up|step\s+back|steps\s+back)\b/i;
+
+const BEHIND_CAMERA_INTENT_RE =
+  /\b(from\s+behind|behind\s+him|behind\s+her|behind\s+them|over\s+the\s+shoulder|over-the-shoulder|back\s+view|rear\s+view|chase\s+cam|his\s+back|her\s+back)\b/i;
+
+const FOLLOW_CAMERA_INTENT_RE =
+  /\b(follow|follows|following|track|tracks|tracking|dolly|stay\s+with|stays\s+with|walk\s+with|move\s+with)\b/i;
 
 const VALID_MASKS = new Set<StoryAnimLayerMask>([
   'fullBody',
@@ -84,13 +99,100 @@ function resolvePreset(rawPresetId: unknown, rawSlot: unknown) {
   return STORY_MOTION_PRESETS[0];
 }
 
+function hasHorizontalMotionInSpan(
+  keyframes: StorySceneKeyframe[],
+  startNorm: number,
+  endNorm: number
+): boolean {
+  for (let i = 0; i < keyframes.length - 1; i++) {
+    const k0 = keyframes[i];
+    const k1 = keyframes[i + 1];
+    if (k0.holdPose) continue;
+    const overlapStart = Math.max(startNorm, k0.time);
+    const overlapEnd = Math.min(endNorm, k1.time);
+    if (overlapEnd <= overlapStart + 0.005) continue;
+    if (Math.hypot(k1.position[0] - k0.position[0], k1.position[2] - k0.position[2]) > 0.08) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sampleItemPositionAtNorm(item: StorySceneItem, tNorm: number): [number, number, number] {
+  const kfs = [...(item.keyframes ?? [])]
+    .filter((k) => !k.kind || k.kind === 'transform')
+    .sort((a, b) => a.time - b.time);
+  if (kfs.length === 0) return item.position;
+  if (tNorm <= kfs[0].time) return kfs[0].position;
+  const last = kfs[kfs.length - 1];
+  if (tNorm >= last.time) return last.position;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    const a = kfs[i];
+    const b = kfs[i + 1];
+    if (tNorm >= a.time && tNorm <= b.time) {
+      if (a.holdPose || b.time - a.time < 1e-4) return a.position;
+      const u = (tNorm - a.time) / (b.time - a.time);
+      return [
+        a.position[0] + (b.position[0] - a.position[0]) * u,
+        a.position[1] + (b.position[1] - a.position[1]) * u,
+        a.position[2] + (b.position[2] - a.position[2]) * u,
+      ];
+    }
+  }
+  return item.position;
+}
+
+function sampleItemYawAtNorm(item: StorySceneItem, tNorm: number): number {
+  const kfs = [...(item.keyframes ?? [])]
+    .filter((k) => !k.kind || k.kind === 'transform')
+    .sort((a, b) => a.time - b.time);
+  if (kfs.length === 0) return item.rotationDeg[1] ?? 0;
+  if (tNorm <= kfs[0].time) return kfs[0].rotationDeg[1] ?? 0;
+  const last = kfs[kfs.length - 1];
+  if (tNorm >= last.time) return last.rotationDeg[1] ?? 0;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    const a = kfs[i];
+    const b = kfs[i + 1];
+    if (tNorm >= a.time && tNorm <= b.time) {
+      if (a.holdPose || b.time - a.time < 1e-4) return a.rotationDeg[1] ?? 0;
+      const u = (tNorm - a.time) / (b.time - a.time);
+      const aYaw = a.rotationDeg[1] ?? 0;
+      const bYaw = b.rotationDeg[1] ?? 0;
+      return aYaw + (bYaw - aYaw) * u;
+    }
+  }
+  return item.rotationDeg[1] ?? 0;
+}
+
+function sampleItemWorldPosWithAutoTravel(
+  item: StorySceneItem,
+  tNorm: number,
+  durationSec: number
+): [number, number, number] {
+  const base = sampleItemPositionAtNorm(item, tNorm);
+  if (item.kind !== 'character' || !(item.motionChain?.length)) return base;
+  const [tx, tz] = computeAutoTravelOffsetAtTime({
+    item,
+    timeNorm: tNorm,
+    durationSec,
+    legLengthMeters: 0.78,
+    evaluateYawDegAtTime: (tn) => sampleItemYawAtNorm(item, tn),
+  });
+  return [base[0] + tx, base[1], base[2] + tz];
+}
+
 export function sanitizeAndApplyStoryDirectorResult(
   scene: StorySceneState,
   raw: Record<string, unknown>,
-  options?: { modifyExisting?: boolean }
+  options?: { modifyExisting?: boolean; userPrompt?: string }
 ): { nextScene: StorySceneState; summary: string } {
   const modifyExisting = options?.modifyExisting ?? true;
   const durationSec = clampNum(num(raw.durationSec, scene.duration), 4, 60);
+  const intentText = [
+    options?.userPrompt ?? '',
+    typeof raw.summary === 'string' ? raw.summary : '',
+  ].join(' ');
+  const allowBackwardWalk = BACKWARD_INTENT_RE.test(intentText);
 
   let nextLook = { ...scene.look };
   let nextWorldImported = scene.worldImported;
@@ -180,40 +282,11 @@ export function sanitizeAndApplyStoryDirectorResult(
         ? c.expressionId
         : targetItem.expressionId ?? 'neutral';
 
-    // Build motion chain steps
-    const rawSteps = Array.isArray(c.motionSteps) ? c.motionSteps : [];
-    const newChain: StoryMotionChainStep[] = [];
-    for (const rawStep of rawSteps) {
-      if (!rawStep || typeof rawStep !== 'object') continue;
-      const st = rawStep as Record<string, unknown>;
-      const preset = resolvePreset(st.presetId, st.slot);
-      const bodyMaskRaw = typeof st.bodyMask === 'string' ? st.bodyMask : 'fullBody';
-      const bodyMask: StoryAnimLayerMask = VALID_MASKS.has(bodyMaskRaw as StoryAnimLayerMask)
-        ? (bodyMaskRaw as StoryAnimLayerMask)
-        : 'fullBody';
-      const startSec = clampNum(num(st.startSec, 0), 0, Math.max(0.2, durationSec - 0.3));
-      const stepDurSec = clampNum(num(st.durationSec, 2.5), 0.35, durationSec);
-      const startTime = clampNum(startSec / durationSec, 0, 0.96);
-      const durationNorm = clampNum(stepDurSec / durationSec, 0.04, 1 - startTime);
-      newChain.push({
-        id: `mstep_${uid()}`,
-        presetId: preset.id,
-        label: preset.label,
-        slot: (st.slot as CustomClipSlot) || preset.slot,
-        bodyMask,
-        speed: clampNum(num(st.speed, preset.defaultSpeed), 0.3, 2.2),
-        blendIn: clampNum(num(st.blendIn, 0.28), 0.05, 0.65),
-        blendOut: clampNum(num(st.blendOut, 0.25), 0.05, 0.65),
-        holdPose: Boolean(st.holdPose),
-        mirror: Boolean(st.mirror),
-        loop: typeof st.loop === 'boolean' ? st.loop : true,
-        startTime,
-        durationNorm,
-      });
-    }
-    updatedMotionCount += newChain.length;
+    const charBackwardAllowed =
+      allowBackwardWalk ||
+      (typeof c.dialogueText === 'string' && BACKWARD_INTENT_RE.test(c.dialogueText));
 
-    // Build transform path keyframes
+    // Build transform path keyframes first so we can coordinate autoTravel & validate forward direction
     const rawPath = Array.isArray(c.pathPoints) ? c.pathPoints : [];
     const newKeyframes: StorySceneKeyframe[] = [];
     for (const rawPt of rawPath) {
@@ -232,6 +305,154 @@ export function sanitizeAndApplyStoryDirectorResult(
     }
     newKeyframes.sort((a, b) => a.time - b.time);
 
+    // Build motion chain steps
+    const rawSteps = Array.isArray(c.motionSteps) ? c.motionSteps : [];
+    const newChain: StoryMotionChainStep[] = [];
+    for (const rawStep of rawSteps) {
+      if (!rawStep || typeof rawStep !== 'object') continue;
+      const st = rawStep as Record<string, unknown>;
+      const preset = resolvePreset(st.presetId, st.slot);
+      const bodyMaskRaw = typeof st.bodyMask === 'string' ? st.bodyMask : 'fullBody';
+      const bodyMask: StoryAnimLayerMask = VALID_MASKS.has(bodyMaskRaw as StoryAnimLayerMask)
+        ? (bodyMaskRaw as StoryAnimLayerMask)
+        : 'fullBody';
+      const startSec = clampNum(num(st.startSec, 0), 0, Math.max(0.2, durationSec - 0.3));
+      const stepDurSec = clampNum(num(st.durationSec, 2.5), 0.35, durationSec);
+      const startTime = clampNum(startSec / durationSec, 0, 0.96);
+      const durationNorm = clampNum(stepDurSec / durationSec, 0.04, 1 - startTime);
+      const resolvedSlot = (st.slot as CustomClipSlot) || preset.slot;
+      const isLoco = isLocomotionSlot(resolvedSlot);
+
+      const gaitPreset =
+        typeof st.walkStyle === 'string' ? getWalkGaitPresetById(st.walkStyle) : undefined;
+      const rawWalkGait =
+        st.walkGait && typeof st.walkGait === 'object'
+          ? normalizeWalkGait({
+              ...(gaitPreset?.gait ?? {}),
+              ...(st.walkGait as Record<string, unknown>),
+            })
+          : gaitPreset
+          ? normalizeWalkGait(gaitPreset.gait)
+          : undefined;
+
+      const defaultSpeed =
+        typeof st.speed === 'number' && Number.isFinite(st.speed)
+          ? st.speed
+          : gaitPreset?.recommendedSpeed ?? preset.defaultSpeed;
+
+      const hasPathMove = hasHorizontalMotionInSpan(
+        newKeyframes,
+        startTime,
+        Math.min(1, startTime + durationNorm)
+      );
+      const autoTravel = isLoco
+        ? typeof st.autoTravel === 'boolean'
+          ? st.autoTravel && !hasPathMove
+          : !hasPathMove
+        : undefined;
+
+      const isCyclicAction =
+        resolvedSlot === 'idle' ||
+        resolvedSlot === 'sit' ||
+        resolvedSlot === 'walk' ||
+        resolvedSlot === 'run' ||
+        resolvedSlot === 'wave' ||
+        resolvedSlot === 'talk' ||
+        resolvedSlot === 'dance' ||
+        resolvedSlot === 'laugh' ||
+        resolvedSlot === 'cheer' ||
+        resolvedSlot === 'celebrate';
+      const allowFreezePose = /\b(freeze|frozen|statue|still frame|hold (the |that )?pose)\b/i.test(
+        options?.userPrompt ?? ''
+      );
+      const safeHoldPose = Boolean(st.holdPose) && (!isCyclicAction || allowFreezePose);
+      const safeLoop = isCyclicAction
+        ? true
+        : typeof st.loop === 'boolean'
+        ? st.loop
+        : true;
+
+      newChain.push({
+        id: `mstep_${uid()}`,
+        presetId: preset.id,
+        label: preset.label,
+        slot: resolvedSlot,
+        bodyMask,
+        speed: clampNum(defaultSpeed, 0.3, 2.2),
+        blendIn: clampNum(num(st.blendIn, 0.32), 0.12, 0.65),
+        blendOut: clampNum(num(st.blendOut, 0.28), 0.1, 0.65),
+        holdPose: safeHoldPose,
+        mirror: Boolean(st.mirror),
+        loop: safeLoop,
+        startTime,
+        durationNorm,
+        autoTravel,
+        walkGait: isLoco ? rawWalkGait : undefined,
+      });
+    }
+
+    // Close tiny unintended gaps (<= 3.5% of timeline) between consecutive full-body steps
+    // so the rig never flashes idle between e.g. walk and wave.
+    const fullBodySteps = newChain
+      .filter((s) => !s.bodyMask || s.bodyMask === 'fullBody')
+      .sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+    for (let i = 0; i < fullBodySteps.length - 1; i++) {
+      const cur = fullBodySteps[i];
+      const next = fullBodySteps[i + 1];
+      const curEnd = (cur.startTime ?? 0) + (cur.durationNorm ?? 0);
+      const nextStart = next.startTime ?? curEnd;
+      const gap = nextStart - curEnd;
+      if (gap > 0.001 && gap <= 0.04) {
+        cur.durationNorm = clampNum((cur.durationNorm ?? 0) + gap, 0.04, 1 - (cur.startTime ?? 0));
+      }
+    }
+
+    // Forward-direction safeguard: if an AI-generated walk/run path translates the character
+    // strongly backward relative to their facing yaw (e.g. -Z when facing +Z at yaw=0)
+    // and backward walking was NOT requested, flip that segment forward and keep later keyframes continuous.
+    if (!charBackwardAllowed && newKeyframes.length >= 2) {
+      const locoSteps = newChain.filter((s) => isLocomotionSlot(s.slot) && !s.holdPose);
+      for (let i = 0; i < newKeyframes.length - 1; i++) {
+        const k0 = newKeyframes[i];
+        const k1 = newKeyframes[i + 1];
+        if (k0.holdPose) continue;
+        const dx = k1.position[0] - k0.position[0];
+        const dz = k1.position[2] - k0.position[2];
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 0.15) continue;
+
+        const hasOverlappingLoco = locoSteps.some((s) => {
+          const sStart = s.startTime ?? 0;
+          const sEnd = sStart + (s.durationNorm ?? 0);
+          return Math.min(k1.time, sEnd) - Math.max(k0.time, sStart) > 0.01;
+        });
+        if (!hasOverlappingLoco) continue;
+
+        const yawRad = ((k0.rotationDeg?.[1] ?? 0) * Math.PI) / 180;
+        const fwdX = Math.sin(yawRad);
+        const fwdZ = Math.cos(yawRad);
+        const dotFwd = (dx / dist) * fwdX + (dz / dist) * fwdZ;
+        if (dotFwd < -0.55) {
+          const flippedDx = -dx;
+          const flippedDz = -dz;
+          const shiftX = flippedDx - dx;
+          const shiftZ = flippedDz - dz;
+          for (let j = i + 1; j < newKeyframes.length; j++) {
+            newKeyframes[j] = {
+              ...newKeyframes[j],
+              position: [
+                Number((newKeyframes[j].position[0] + shiftX).toFixed(3)),
+                newKeyframes[j].position[1],
+                Number((newKeyframes[j].position[2] + shiftZ).toFixed(3)),
+              ],
+            };
+          }
+        }
+      }
+    }
+
+    updatedMotionCount += newChain.length;
+
     const dialogueText =
       typeof c.dialogueText === 'string'
         ? c.dialogueText.trim()
@@ -248,7 +469,6 @@ export function sanitizeAndApplyStoryDirectorResult(
         ? clampNum(c.dialogueDurationSec / durationSec, 0.05, 1)
         : targetItem.dialogueDurationNorm;
 
-    const firstStep = newChain.find((s) => !s.bodyMask || s.bodyMask === 'fullBody') ?? newChain[0];
     const firstPos = newKeyframes[0]?.position ?? targetItem.position;
     const firstRot = newKeyframes[0]?.rotationDeg ?? targetItem.rotationDeg;
 
@@ -260,8 +480,8 @@ export function sanitizeAndApplyStoryDirectorResult(
       dialogueText,
       dialogueStartNorm,
       dialogueDurationNorm,
-      animSlot: firstStep?.slot ?? targetItem.animSlot,
-      animSpeed: firstStep?.speed ?? targetItem.animSpeed,
+      animSlot: newChain.length > 0 ? 'idle' : targetItem.animSlot,
+      animSpeed: newChain.length > 0 ? 1 : targetItem.animSpeed,
       motionChain:
         newChain.length > 0
           ? newChain
@@ -291,17 +511,41 @@ export function sanitizeAndApplyStoryDirectorResult(
     nextItems = nextItems.map((it) => (it.id === updatedItem.id ? updatedItem : it));
   });
 
-  // Camera Cuts -> create director cameras + cameraLookCues
+  // Camera Cuts -> create/update front-facing director cameras + cameraLookCues
   const rawCuts = Array.isArray(raw.cameraCuts) ? raw.cameraCuts : [];
-  let nextCameras: StoryCameraItem[] = modifyExisting
-    ? scene.cameras.map((c) => ({ ...c }))
-    : [scene.cameras[0] ?? { id: 'cam_main', name: 'Main Camera', position: [0, 2.2, 6.2], target: [0, 0.9, 0], fov: 45 }];
+  const defaultMainCam: StoryCameraItem = scene.cameras[0] ?? {
+    id: 'cam_main',
+    name: 'Main Camera',
+    position: [0, 2.2, 6.2],
+    target: [0, 0.9, 0],
+    fov: 45,
+  };
+  // When AI generates new camera cuts, replace previous AI-created cameras (`cam_ai_...`)
+  // so repeated prompts never accumulate stale angles or hit the camera cap.
+  let nextCameras: StoryCameraItem[] =
+    rawCuts.length > 0
+      ? [
+          { ...defaultMainCam },
+          ...scene.cameras
+            .slice(1)
+            .filter((c) => !c.id.startsWith('cam_ai_'))
+            .map((c) => ({ ...c })),
+        ]
+      : modifyExisting
+      ? scene.cameras.map((c) => ({ ...c }))
+      : [{ ...defaultMainCam }];
   const newCameraCues: StoryCameraLookCue[] = [];
+  const promptWantsBehind = BEHIND_CAMERA_INTENT_RE.test(intentText);
+  const promptWantsFollow = FOLLOW_CAMERA_INTENT_RE.test(intentText);
 
   rawCuts.forEach((rawCut, idx) => {
     if (!rawCut || typeof rawCut !== 'object') return;
     const cut = rawCut as Record<string, unknown>;
-    const tNorm = clampNum(num(cut.timeSec, idx * (durationSec / Math.max(1, rawCuts.length))) / durationSec, 0, 0.98);
+    const tNorm = clampNum(
+      num(cut.timeSec, idx * (durationSec / Math.max(1, rawCuts.length))) / durationSec,
+      0,
+      0.98
+    );
     const label =
       typeof cut.label === 'string' && cut.label.trim()
         ? cut.label.trim()
@@ -310,45 +554,117 @@ export function sanitizeAndApplyStoryDirectorResult(
       typeof cut.framing === 'string' && VALID_FRAMINGS.has(cut.framing)
         ? (cut.framing as 'wide' | 'medium' | 'closeup' | 'lowAngle')
         : 'medium';
+    const rawSide = typeof cut.side === 'string' ? cut.side.trim().toLowerCase() : '';
+    const allowBehindThisCut =
+      promptWantsBehind || BEHIND_CAMERA_INTENT_RE.test(label);
+    const effectiveSide =
+      rawSide === 'behind' && allowBehindThisCut
+        ? 'behind'
+        : rawSide === 'profile'
+        ? 'profile'
+        : rawSide === 'front'
+        ? 'front'
+        : 'threeQuarter';
 
-    const targetItem = findSceneItemByIdOrName(nextItems, undefined, cut.targetCharacterName, 'character')
-      ?? nextItems.find((i) => i.kind === 'character');
-    const anchor = targetItem?.position ?? [0, 0, 0];
+    const targetItem =
+      findSceneItemByIdOrName(nextItems, undefined, cut.targetCharacterName, 'character') ??
+      nextItems.find((i) => i.kind === 'character');
+    const anchor = targetItem
+      ? sampleItemWorldPosWithAutoTravel(targetItem, tNorm, durationSec)
+      : ([0, 0, 0] as [number, number, number]);
+    const charYawDeg = targetItem ? sampleItemYawAtNorm(targetItem, tNorm) : 0;
+    const yawRad = (charYawDeg * Math.PI) / 180;
+    // Character facing forward (+Z at yaw=0) and right (+X at yaw=0)
+    const fwdX = Math.sin(yawRad);
+    const fwdZ = Math.cos(yawRad);
+    const rightX = Math.cos(yawRad);
+    const rightZ = -Math.sin(yawRad);
 
-    let offset: [number, number, number] = [1.1, 1.5, 3.2];
-    let targetOffsetY = 1.05;
-    let fov = 45;
+    // Character-relative [right, up, forward] offset (forward > 0 is ALWAYS in front of character's face!)
+    let relOffset: [number, number, number] = [0.75, 1.48, 3.0];
+    let lookAtBone: 'head' | 'chest' | 'body' = 'chest';
+    let lookAtOffsetY = 1.15;
+    let fov = 44;
+
     if (framing === 'wide') {
-      offset = [2.8, 2.3, 6.2];
-      targetOffsetY = 0.9;
-      fov = 50;
+      relOffset = effectiveSide === 'front' ? [0.85, 2.0, 5.4] : [1.55, 2.05, 5.2];
+      lookAtBone = 'body';
+      lookAtOffsetY = 0.95;
+      fov = 48;
     } else if (framing === 'closeup') {
-      offset = [0.35, 1.55, 1.45];
-      targetOffsetY = 1.42;
-      fov = 34;
-    } else if (framing === 'lowAngle') {
-      offset = [1.3, 0.45, 2.9];
-      targetOffsetY = 1.15;
+      // Generous head-and-shoulders framing: full head + headroom + shoulders + waving hand
+      relOffset = effectiveSide === 'front' ? [0.12, 0.04, 2.05] : [0.28, 0.05, 2.15];
+      lookAtBone = 'head';
+      lookAtOffsetY = 1.48;
       fov = 40;
+    } else if (framing === 'lowAngle') {
+      relOffset = [0.85, 0.55, 2.75];
+      lookAtBone = 'chest';
+      lookAtOffsetY = 1.15;
+      fov = 40;
+    } else if (effectiveSide === 'front') {
+      relOffset = [0.32, 1.45, 2.95];
     }
 
-    let cam = nextCameras.find((c) => c.name.toLowerCase() === label.toLowerCase());
-    if (!cam) {
-      if (nextCameras.length < 6) {
-        cam = {
-          id: `cam_${uid()}`,
-          name: label,
-          position: [anchor[0] + offset[0], anchor[1] + offset[1], anchor[2] + offset[2]],
-          target: [anchor[0], anchor[1] + targetOffsetY, anchor[2]],
-          fov,
-          lookAtItemId: framing === 'wide' ? null : targetItem?.id ?? null,
-          dofEnabled:
-            typeof raw.dofEnabled === 'boolean' ? raw.dofEnabled : framing === 'closeup',
-        };
-        nextCameras.push(cam);
-      } else {
-        cam = nextCameras[idx % nextCameras.length];
-      }
+    if (effectiveSide === 'profile') {
+      relOffset =
+        framing === 'wide'
+          ? [5.0, 1.9, 0.7]
+          : framing === 'closeup'
+          ? [1.35, 0.04, 0.25]
+          : [3.2, 1.45, 0.45];
+    } else if (effectiveSide === 'behind') {
+      relOffset = [relOffset[0], relOffset[1], -Math.abs(relOffset[2])];
+    }
+
+    const wantsFollow =
+      cut.follow === true ||
+      FOLLOW_CAMERA_INTENT_RE.test(label) ||
+      (promptWantsFollow && framing !== 'closeup') ||
+      framing === 'closeup'; // Close-ups stay locked in front of the character's live head/position!
+
+    const staticCamY =
+      lookAtBone === 'head' ? anchor[1] + lookAtOffsetY + relOffset[1] : anchor[1] + relOffset[1];
+    const camPos: [number, number, number] = [
+      Number((anchor[0] + rightX * relOffset[0] + fwdX * relOffset[2]).toFixed(3)),
+      Number(staticCamY.toFixed(3)),
+      Number((anchor[2] + rightZ * relOffset[0] + fwdZ * relOffset[2]).toFixed(3)),
+    ];
+    const camTarget: [number, number, number] = [
+      Number(anchor[0].toFixed(3)),
+      Number((anchor[1] + lookAtOffsetY).toFixed(3)),
+      Number(anchor[2].toFixed(3)),
+    ];
+
+    const builtCam: StoryCameraItem = {
+      id: `cam_ai_${uid()}`,
+      name: label,
+      position: camPos,
+      target: camTarget,
+      fov,
+      lookAtItemId: targetItem?.id ?? null,
+      followItemId: wantsFollow && targetItem ? targetItem.id : null,
+      followOffset: wantsFollow && targetItem ? [...relOffset] : undefined,
+      lookAtBone: targetItem ? lookAtBone : undefined,
+      lookAtOffsetY,
+      dofEnabled:
+        typeof raw.dofEnabled === 'boolean' ? raw.dofEnabled : framing === 'closeup',
+    };
+
+    const existingIdx = nextCameras.findIndex(
+      (c, cI) => cI > 0 && c.name.toLowerCase() === label.toLowerCase()
+    );
+    let cam: StoryCameraItem;
+    if (existingIdx >= 0) {
+      cam = { ...builtCam, id: nextCameras[existingIdx].id };
+      nextCameras[existingIdx] = cam;
+    } else if (nextCameras.length < 8) {
+      cam = builtCam;
+      nextCameras.push(cam);
+    } else {
+      const replaceIdx = Math.max(1, (idx % (nextCameras.length - 1)) + 1);
+      cam = { ...builtCam, id: nextCameras[replaceIdx].id };
+      nextCameras[replaceIdx] = cam;
     }
 
     newCameraCues.push({
@@ -359,6 +675,7 @@ export function sanitizeAndApplyStoryDirectorResult(
       cameraId: cam.id,
     });
   });
+  newCameraCues.sort((a, b) => a.time - b.time);
 
   if (typeof raw.dofEnabled === 'boolean') {
     nextCameras = nextCameras.map((c) => ({
@@ -435,7 +752,7 @@ export function sanitizeAndApplyStoryDirectorResult(
 export function applyStoryDirectorToStore(
   store: MakerStore,
   raw: Record<string, unknown>,
-  options?: { modifyExisting?: boolean }
+  options?: { modifyExisting?: boolean; userPrompt?: string }
 ): string {
   const currentScene = store.currentProject?.storyScene;
   if (!currentScene) {

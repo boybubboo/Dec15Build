@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bone,
   Check,
@@ -46,6 +46,7 @@ import {
 } from '../../ai/contextPacks';
 import {
   getActiveStudioAiBridge,
+  registerEmbeddedAiPanel,
   resolveContextFromStage,
   useActiveStudioAiBridge,
   type AiReferenceImage,
@@ -336,6 +337,11 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
 }) => {
   const activeBridge = useActiveStudioAiBridge();
   const [prefs, updatePrefs] = useAiPreferences();
+
+  useLayoutEffect(() => {
+    if (!embedded) return;
+    return registerEmbeddedAiPanel();
+  }, [embedded]);
 
   const resolvedContext: AiStudioContextId =
     activeBridge?.context ??
@@ -916,7 +922,10 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
       return `${summary} (saved to Hero Motion Library)`;
     }
     if (targetContext === 'story') {
-      return applyStoryDirectorToStore(store, data, { modifyExisting });
+      return applyStoryDirectorToStore(store, data, {
+        modifyExisting,
+        userPrompt: prompt.trim(),
+      });
     }
 
     return 'Generated preview ready. Open its matching studio to apply.';
@@ -2848,14 +2857,96 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
   );
 };
 
+interface DockRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export const ContextualAiModal: React.FC<ContextualAiModalProps> = ({
   store,
   initialContext,
   onClose,
 }) => {
+  const [anchorRect, setAnchorRect] = useState<DockRect | null>(null);
+
+  useLayoutEffect(() => {
+    let observedAnchor: Element | null = null;
+    let ro: ResizeObserver | null = null;
+
+    const measure = () => {
+      const el = document.querySelector('[data-ai-dock-anchor="left-panel"]');
+      if (el !== observedAnchor) {
+        if (ro && observedAnchor) ro.unobserve(observedAnchor);
+        observedAnchor = el;
+        if (ro && observedAnchor) ro.observe(observedAnchor);
+      }
+      if (!el) {
+        setAnchorRect(null);
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      if (r.width >= 200 && r.height >= 160) {
+        setAnchorRect((prev) => {
+          const next = {
+            left: Math.round(r.left),
+            top: Math.round(r.top),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+          };
+          if (
+            prev &&
+            prev.left === next.left &&
+            prev.top === next.top &&
+            prev.width === next.width &&
+            prev.height === next.height
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      } else {
+        setAnchorRect(null);
+      }
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(document.body);
+    }
+    const mo =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(measure)
+        : null;
+    mo?.observe(document.body, { childList: true, subtree: true });
+
+    measure();
+    window.addEventListener('resize', measure);
+    return () => {
+      window.removeEventListener('resize', measure);
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, []);
+
   return (
     <div
-      className="fixed left-2 sm:left-3 top-14 bottom-3 z-[80] w-[335px] sm:w-[365px] max-w-[calc(100vw-1rem)] pointer-events-auto"
+      className={
+        anchorRect
+          ? 'fixed z-[80] pointer-events-auto'
+          : 'fixed left-2 sm:left-3 top-14 bottom-3 z-[80] w-[335px] sm:w-[365px] max-w-[calc(100vw-1rem)] pointer-events-auto'
+      }
+      style={
+        anchorRect
+          ? {
+              left: `${anchorRect.left}px`,
+              top: `${anchorRect.top}px`,
+              width: `${anchorRect.width}px`,
+              height: `${anchorRect.height}px`,
+            }
+          : undefined
+      }
       role="dialog"
       aria-label="Contextual AI Creator"
     >

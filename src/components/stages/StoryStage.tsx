@@ -5,6 +5,7 @@ import {
   useRegisterStudioAiBridge,
 } from '../../ai/studioBridge';
 import { sanitizeAndApplyStoryDirectorResult } from '../../ai/appliers/storyDirector';
+import { isLocomotionSlot } from '../story/storyWalkGait';
 import type { MakerStore } from '../../store/useMakerStore';
 import {
   computeEnvelope,
@@ -45,6 +46,15 @@ import {
   StoryTimeline,
   type TimelineSelectionTarget,
 } from '../story/StoryTimeline';
+import {
+  applyBatchDeleteTimelineTargets,
+  applyBatchMoveTimelineTargets,
+  applyPasteTimelineClipboard,
+  clipboardItemCount,
+  type StoryTimelineClipboard,
+  type TimelineBatchMoveOrigin,
+  type TimelineSelectableTarget,
+} from '../story/storyTimelineClipboard';
 import { StoryToolbar } from '../story/StoryToolbar';
 import {
   StoryViewport3D,
@@ -439,6 +449,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [updateStoryScene]
   );
 
+  const activeCameraIdRef = useRef(sceneState.activeCameraId);
+  activeCameraIdRef.current = sceneState.activeCameraId;
+
   // Timeline playback loop + multi-track audio triggers + Camera/Look Cues
   useEffect(() => {
     if (!isPlaying) {
@@ -534,15 +547,28 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
       }
 
-      // Evaluate Camera & Look Cues crossed on this frame
+      // Evaluate Camera & Look Cues (handle crossing, loop wrap, and t=0 start cleanly)
+      const camCues = (sceneState.cameraLookCues ?? [])
+        .filter((c) => c.kind === 'camera' && c.cameraId)
+        .sort((a, b) => a.time - b.time);
+      if (camCues.length > 0 && activeCameraIdRef.current !== 'studio') {
+        let desiredCamId: string | null = null;
+        for (const c of camCues) {
+          if (c.time <= nextNorm + 0.0005) desiredCamId = c.cameraId!;
+        }
+        if (desiredCamId && desiredCamId !== activeCameraIdRef.current) {
+          activeCameraIdRef.current = desiredCamId;
+          updateStoryScene((prev) =>
+            prev.activeCameraId === desiredCamId ? prev : { ...prev, activeCameraId: desiredCamId! }
+          );
+        }
+      }
       for (const cue of sceneState.cameraLookCues ?? []) {
         const crossed =
           (prevNorm < cue.time && nextNorm >= cue.time) ||
           (nextNorm < prevNorm && cue.time <= nextNorm);
         if (!crossed) continue;
-        if (cue.kind === 'camera' && cue.cameraId) {
-          updateStoryScene((prev) => ({ ...prev, activeCameraId: cue.cameraId! }));
-        } else if (cue.kind === 'look' && cue.lookPresetId) {
+        if (cue.kind === 'look' && cue.lookPresetId) {
           handleApplyLookPreset(cue.lookPresetId);
         }
       }
@@ -569,6 +595,24 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     updateStoryScene,
     handleApplyLookPreset,
   ]);
+
+  // Also sync director camera cuts when scrubbing the playhead (keeps Free Studio Cam untouched)
+  useEffect(() => {
+    if (isPlaying || sceneState.activeCameraId === 'studio') return;
+    const camCues = (sceneState.cameraLookCues ?? [])
+      .filter((c) => c.kind === 'camera' && c.cameraId)
+      .sort((a, b) => a.time - b.time);
+    if (camCues.length === 0) return;
+    let desiredCamId: string | null = null;
+    for (const c of camCues) {
+      if (c.time <= playhead + 0.0005) desiredCamId = c.cameraId!;
+    }
+    if (desiredCamId && desiredCamId !== sceneState.activeCameraId) {
+      updateStoryScene((prev) =>
+        prev.activeCameraId === desiredCamId ? prev : { ...prev, activeCameraId: desiredCamId! }
+      );
+    }
+  }, [playhead, isPlaying, sceneState.activeCameraId, sceneState.cameraLookCues, updateStoryScene]);
 
   const handleViewportSelectIds = useCallback(
     (ids: string[]) => {
@@ -807,7 +851,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   );
 
   const handleToggleVisibility = useCallback(
-    (id: string, kind: 'sceneItem' | 'light') => {
+    (id: string, kind: 'sceneItem' | 'light' | 'camera') => {
       if (kind === 'sceneItem') {
         updateStoryScene((prev) => ({
           ...prev,
@@ -815,17 +859,31 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             item.id === id ? { ...item, visible: !item.visible } : item
           ),
         }));
-      } else {
+      } else if (kind === 'light') {
         updateStoryScene((prev) => ({
           ...prev,
           lights: prev.lights.map((l) =>
             l.id === id ? { ...l, visible: !l.visible } : l
           ),
         }));
+      } else if (kind === 'camera') {
+        updateStoryScene((prev) => ({
+          ...prev,
+          cameras: prev.cameras.map((c) =>
+            c.id === id ? { ...c, visible: c.visible === false ? true : false } : c
+          ),
+        }));
       }
     },
     [updateStoryScene]
   );
+
+  const handleToggleCameraIcons = useCallback(() => {
+    updateStoryScene((prev) => ({
+      ...prev,
+      showCameraIcons: prev.showCameraIcons === false ? true : false,
+    }));
+  }, [updateStoryScene]);
 
   const handleToggleLock = useCallback(
     (id: string, kind: 'sceneItem' | 'light' | 'camera') => {
@@ -1594,15 +1652,37 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ? clampNum(playhead, 0, 0.92)
         : clampNum(lastEnd, 0, 0.92);
       const durationNorm = clampNum(step.durationNorm ?? 0.25, 0.05, 1 - startTime);
-      const withSpan: StoryMotionChainStep = { ...step, startTime, durationNorm };
+      const safeSceneDur = Math.max(1, sceneState.duration);
+      let detectedSourceSec = step.sourceDurationSec;
+      const actorTarget = activeCharacter.actorTarget;
+      if (detectedSourceSec === undefined && actorTarget?.kind === 'customAsset') {
+        const asset = store.customAssets.find((a) => a.id === actorTarget.assetId);
+        const matchingCustom = asset?.customAnimations?.find(
+          (p) => p.id === step.presetId || p.slot === step.slot
+        );
+        if (matchingCustom && matchingCustom.duration > 0.15) {
+          detectedSourceSec = matchingCustom.duration;
+        }
+      }
+      const fallbackSourceSec = Math.max(
+        0.25,
+        durationNorm * safeSceneDur * Math.max(0.25, step.speed)
+      );
+      const isLoco = isLocomotionSlot(step.slot);
+      const withSpan: StoryMotionChainStep = {
+        ...step,
+        startTime,
+        durationNorm,
+        sourceDurationSec: Math.max(fallbackSourceSec, detectedSourceSec ?? 0),
+        trimStartSec: step.trimStartSec ?? 0,
+        autoTravel: isLoco ? (step.autoTravel ?? true) : step.autoTravel,
+      };
       handleUpdateSceneItem(activeCharacter.id, {
         motionChain: [...existing, withSpan],
-        animSlot: !isOverlayMask && baseOnly.length === 0 ? step.slot : activeCharacter.animSlot,
-        animSpeed: !isOverlayMask && baseOnly.length === 0 ? step.speed : activeCharacter.animSpeed,
         puppetPose: undefined,
       });
     },
-    [activeCharacter, handleUpdateSceneItem, playhead]
+    [activeCharacter, handleUpdateSceneItem, playhead, sceneState.duration, store.customAssets]
   );
 
   const handleReorderMotionChain = useCallback(
@@ -1623,7 +1703,11 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     (stepId: string) => {
       if (!activeCharacter) return;
       const next = (activeCharacter.motionChain ?? []).filter((s) => s.id !== stepId);
-      handleUpdateSceneItem(activeCharacter.id, { motionChain: next });
+      const hasBaseLeft = next.some((s) => !s.bodyMask || s.bodyMask === 'fullBody' || s.bodyMask === 'legsOnly');
+      handleUpdateSceneItem(activeCharacter.id, {
+        motionChain: next,
+        ...(hasBaseLeft ? {} : { animSlot: 'idle', animSpeed: 1, animMirror: false }),
+      });
       if (next.length === 0) setIsPlayingChain(false);
     },
     [activeCharacter, handleUpdateSceneItem]
@@ -1676,10 +1760,21 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   : s + d * 0.5;
               const d1 = Math.max(0.03, cut - s);
               const d2 = Math.max(0.03, s + d - cut);
+              const safeDur = Math.max(0.5, prev.duration);
+              const spd = Math.max(0.25, sp.step.speed);
+              const origTrimStart = Math.max(0, sp.step.trimStartSec ?? 0);
+              const fullSourceSec = Math.max(
+                sp.step.sourceDurationSec ?? 0,
+                origTrimStart + d * safeDur * spd,
+                0.25
+              );
+              const secondTrimStart = Number((origTrimStart + d1 * safeDur * spd).toFixed(3));
               nextChain.push({
                 ...sp.step,
                 startTime: s,
                 durationNorm: d1,
+                sourceDurationSec: fullSourceSec,
+                trimStartSec: origTrimStart,
               });
               nextChain.push({
                 ...sp.step,
@@ -1687,6 +1782,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 label: `${sp.step.label} (2)`,
                 startTime: cut,
                 durationNorm: d2,
+                sourceDurationSec: fullSourceSec,
+                trimStartSec: secondTrimStart,
               });
             }
             return { ...item, motionChain: nextChain };
@@ -1734,14 +1831,18 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       updateStoryScene(
         (prev) => ({
           ...prev,
-          items: prev.items.map((item) =>
-            item.id === itemId
-              ? {
-                  ...item,
-                  motionChain: (item.motionChain ?? []).filter((st) => st.id !== stepId),
-                }
-              : item
-          ),
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const nextChain = (item.motionChain ?? []).filter((st) => st.id !== stepId);
+            const hasBaseLeft = nextChain.some(
+              (s) => !s.bodyMask || s.bodyMask === 'fullBody' || s.bodyMask === 'legsOnly'
+            );
+            return {
+              ...item,
+              motionChain: nextChain,
+              ...(hasBaseLeft ? {} : { animSlot: 'idle', animSpeed: 1, animMirror: false }),
+            };
+          }),
         }),
         true
       );
@@ -1749,6 +1850,110 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         prev?.kind === 'motionClip' && prev.stepId === stepId
           ? { kind: 'sceneItem', itemId }
           : prev
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleBatchDeleteTimelineTargets = useCallback(
+    (targets: TimelineSelectableTarget[], label = 'Delete Timeline Selection') => {
+      if (targets.length === 0) return;
+      updateStoryScene((prev) => applyBatchDeleteTimelineTargets(prev, targets), { label });
+      const deletedAudioIds = new Set(
+        targets.filter((t) => t.kind === 'audioClip').map((t) => t.itemId)
+      );
+      if (deletedAudioIds.size > 0) {
+        setSelectedIds((prev) => prev.filter((id) => !deletedAudioIds.has(id)));
+      }
+      setModifyContext((prev) => {
+        if (!prev) return prev;
+        if (
+          prev.kind === 'motionClip' &&
+          targets.some((t) => t.kind === 'motionClip' && t.stepId === prev.stepId)
+        ) {
+          return { kind: 'sceneItem', itemId: prev.itemId };
+        }
+        if (
+          prev.kind === 'keyframe' &&
+          targets.some((t) => t.kind === 'keyframe' && t.keyframeId === prev.keyframeId)
+        ) {
+          return { kind: 'sceneItem', itemId: prev.itemId };
+        }
+        if (
+          prev.kind === 'sceneItem' &&
+          deletedAudioIds.has(prev.itemId)
+        ) {
+          return null;
+        }
+        if (
+          prev.kind === 'cameraLookCue' &&
+          targets.some((t) => t.kind === 'cameraLookCue' && t.cueId === prev.cueId)
+        ) {
+          return null;
+        }
+        if (
+          prev.kind === 'beat' &&
+          targets.some((t) => t.kind === 'beat' && t.beatId === prev.beatId)
+        ) {
+          return null;
+        }
+        return prev;
+      });
+    },
+    [updateStoryScene]
+  );
+
+  const handlePasteTimelineClipboard = useCallback(
+    (
+      clipboard: StoryTimelineClipboard,
+      pastePlayheadNorm: number,
+      preferredMotionItemId: string | null
+    ): TimelineSelectableTarget[] => {
+      const count = clipboardItemCount(clipboard);
+      if (count === 0) return [];
+      const fixedIds = Array.from({ length: count + 4 }, () => uid());
+      const makeFixedId = () => {
+        let i = 0;
+        return () => fixedIds[i++] ?? uid();
+      };
+      const preview = applyPasteTimelineClipboard(
+        sceneState,
+        clipboard,
+        pastePlayheadNorm,
+        preferredMotionItemId,
+        makeFixedId()
+      );
+      updateStoryScene(
+        (prev) =>
+          applyPasteTimelineClipboard(
+            prev,
+            clipboard,
+            pastePlayheadNorm,
+            preferredMotionItemId,
+            makeFixedId()
+          ).nextScene,
+        { label: count === 1 ? 'Paste Clip' : `Paste ${count} Clips` }
+      );
+      const first = preview.pastedTargets[0];
+      if (first) {
+        if (first.kind === 'audioClip') {
+          setSelectedIds([first.itemId]);
+          setModifyContext({ kind: 'sceneItem', itemId: first.itemId });
+        } else {
+          setModifyContext(first);
+        }
+      }
+      return preview.pastedTargets;
+    },
+    [sceneState, updateStoryScene]
+  );
+
+  const handleBatchMoveTimelineTargets = useCallback(
+    (origins: TimelineBatchMoveOrigin[], dxNorm: number) => {
+      if (origins.length === 0) return;
+      updateStoryScene(
+        (prev) => applyBatchMoveTimelineTargets(prev, origins, dxNorm),
+        { label: 'Move Selected Clips', coalesceKey: 'story:batchMoveTimeline' }
       );
     },
     [updateStoryScene]
@@ -3107,6 +3312,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           onToggleGrid={() =>
             updateStoryScene((prev) => ({ ...prev, showGrid: !prev.showGrid }))
           }
+          showCameraIcons={sceneState.showCameraIcons !== false}
+          onToggleCameraIcons={handleToggleCameraIcons}
           panMode={panMode}
           onTogglePanMode={() => setPanMode((p) => !p)}
           onZoomIn={() => viewportActionsRef.current?.zoomBy(0.8)}
@@ -3156,6 +3363,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onSelectTransformTool={setTransformTool}
               onSelectAndFocus={handleSelectAndFocus}
               onToggleVisibility={handleToggleVisibility}
+              onToggleShowCameraIcons={handleToggleCameraIcons}
               onToggleLock={handleToggleLock}
               onDeleteSceneEntity={handleDeleteSceneEntity}
               onAttachPropToParent={handleAttachPropToParent}
@@ -3512,6 +3720,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onChangeZoom={(timelineZoom) =>
               updateStoryScene((prev) => ({ ...prev, timelineZoom }), false)
             }
+            onUpdateVisibleTracks={(timelineVisibleTracks) =>
+              updateStoryScene((prev) => ({ ...prev, timelineVisibleTracks }), false)
+            }
             onSelectTimelineTarget={handleSelectTimelineTarget}
             onAddKeyframeForSelected={handleAddKeyframeForSelected}
             onMoveKeyframe={handleMoveKeyframe}
@@ -3522,6 +3733,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onSplitMotionStep={handleSplitMotionStep}
             onDuplicateMotionStep={handleDuplicateMotionStep}
             onDeleteMotionStep={handleDeleteMotionStep}
+            onBatchDeleteTimelineTargets={handleBatchDeleteTimelineTargets}
+            onPasteTimelineClipboard={handlePasteTimelineClipboard}
+            onBatchMoveTimelineTargets={handleBatchMoveTimelineTargets}
             onUpdateSceneItem={handleUpdateSceneItem}
             onDeleteSceneItem={(id) => handleDeleteSceneEntity(id, 'sceneItem')}
             onDuplicateAudioClip={handleDuplicateAudioClip}

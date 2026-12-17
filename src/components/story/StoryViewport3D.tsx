@@ -83,6 +83,7 @@ import {
   evaluateLayeredItemTransform,
   getActiveTargetLayer,
 } from './storyLayerCurveHelpers';
+import { computeAutoTravelOffsetAtTime } from './storyWalkGait';
 
 export interface StoryViewportActions {
   snapViewAngle: (angle: StoryViewAngle) => void;
@@ -171,6 +172,8 @@ const _box = new THREE.Box3();
 const _boxCenter = new THREE.Vector3();
 const _boxSize = new THREE.Vector3();
 const _camTargetVec = new THREE.Vector3();
+const _liveCamPosVec = new THREE.Vector3();
+const _camHeadWorldPos = new THREE.Vector3();
 
 const TEXTURE_MATERIAL_KEYS = [
   'map',
@@ -896,6 +899,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     rendererReady: boolean;
     syncModKeys: (ctrlHeld: boolean) => void;
     activeCameraIdApplied: string;
+    controlsDragging: boolean;
   } | null>(null);
 
   const focusObjectOrId = (targetId?: string) => {
@@ -1306,6 +1310,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       rendererReady: false,
       syncModKeys: (_ctrlHeld: boolean) => {},
       activeCameraIdApplied: 'studio',
+      controlsDragging: false,
     };
     stageRef.current = refs;
 
@@ -2043,9 +2048,48 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     };
 
     const onControlsEnd = () => {
+      refs.controlsDragging = false;
       const cur = stateRef.current;
       const activeCamId = cur.sceneState.activeCameraId;
       if (activeCamId !== 'studio') {
+        const activeCamDef = cur.sceneState.cameras.find((c) => c.id === activeCamId);
+        let updatedFollowOffset: [number, number, number] | undefined;
+        if (activeCamDef?.followItemId && activeCamDef.followOffset) {
+          const fEntry = refs.itemGroups.get(activeCamDef.followItemId);
+          if (fEntry) {
+            const yaw = fEntry.group.rotation.y;
+            const fwdX = Math.sin(yaw);
+            const fwdZ = Math.cos(yaw);
+            const rightX = Math.cos(yaw);
+            const rightZ = -Math.sin(yaw);
+            let baseX = fEntry.group.position.x;
+            let baseY = fEntry.group.position.y;
+            let baseZ = fEntry.group.position.z;
+            if (fEntry.kind === 'character' && activeCamDef.lookAtBone === 'head') {
+              const scaleY = Math.max(0.2, Math.abs(fEntry.group.scale.y || 1));
+              const rt = fEntry.runtime;
+              const charH = rt ? Math.max(0.55, rt.boundsSize.y * scaleY) : 1.75 * scaleY;
+              const crownLocalY = rt
+                ? (rt.boundsCenter.y + rt.boundsSize.y * 0.5) * scaleY
+                : 1.75 * scaleY;
+              baseY = fEntry.group.position.y + crownLocalY - charH * 0.17;
+              const headNode = resolveCharacterBoneNode(fEntry, 'head');
+              if (headNode && activeCamDef.followItemId === activeCamDef.lookAtItemId) {
+                headNode.getWorldPosition(_camHeadWorldPos);
+                baseX = _camHeadWorldPos.x;
+                baseZ = _camHeadWorldPos.z;
+              }
+            }
+            const dx = camera.position.x - baseX;
+            const dy = camera.position.y - baseY;
+            const dz = camera.position.z - baseZ;
+            updatedFollowOffset = [
+              round2(dx * rightX + dz * rightZ),
+              round2(dy),
+              round2(dx * fwdX + dz * fwdZ),
+            ];
+          }
+        }
         cur.onUpdateCamera(activeCamId, {
           position: [round2(camera.position.x), round2(camera.position.y), round2(camera.position.z)],
           target: [
@@ -2053,6 +2097,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             round2(refs.controls.target.y),
             round2(refs.controls.target.z),
           ],
+          ...(updatedFollowOffset ? { followOffset: updatedFollowOffset } : {}),
         });
       }
     };
@@ -2074,6 +2119,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       controls.maxDistance = 120;
       controls.screenSpacePanning = true;
       const handleControlsStart = () => {
+        refs.controlsDragging = true;
         cancelCamGoal();
         if (!stateRef.current.viewLocked) {
           stateRef.current.onUserOrbitStart?.();
@@ -2368,11 +2414,40 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 cur.playhead,
                 cur.sceneState.duration
               );
+              let travelX = 0;
+              let travelZ = 0;
+              if (item.kind === 'character' && (item.motionChain?.length ?? 0) > 0) {
+                const inst = entry.runtime?.instance;
+                const rigSettings = inst?.proceduralRig?.getRigSettings?.();
+                const measuredLegLen = inst?.getMeasuredLegLengthMeters?.() ?? 0.78;
+                const [tx, tz] = computeAutoTravelOffsetAtTime({
+                  item,
+                  timeNorm: cur.playhead,
+                  durationSec: cur.sceneState.duration,
+                  legLengthMeters: measuredLegLen,
+                  evaluateYawDegAtTime: (tNorm) =>
+                    evaluateLayeredItemTransform(item, tNorm, cur.sceneState.duration)
+                      .rotationDeg[1],
+                  motionStrength: rigSettings?.motionStrength ?? 1.0,
+                  slotTuningBySlot: rigSettings?.slotTuning
+                    ? {
+                        walk: rigSettings.slotTuning.walk,
+                        run: rigSettings.slotTuning.run,
+                      }
+                    : undefined,
+                });
+                travelX = tx;
+                travelZ = tz;
+              }
               const plantedY =
                 item.kind === 'character' && item.keepFeetPlanted !== false
                   ? Math.max(0, evalTr.position[1])
                   : evalTr.position[1];
-              entry.group.position.set(evalTr.position[0], plantedY, evalTr.position[2]);
+              entry.group.position.set(
+                evalTr.position[0] + travelX,
+                plantedY,
+                evalTr.position[2] + travelZ
+              );
               entry.group.rotation.set(
                 THREE.MathUtils.degToRad(evalTr.rotationDeg[0]),
                 THREE.MathUtils.degToRad(evalTr.rotationDeg[1]),
@@ -2523,21 +2598,28 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     _lookCharInvQuat.copy(_charWorldQuat).invert();
                     _lookDir.applyQuaternion(_lookCharInvQuat);
                     const dotFwd = _lookDir.z / Math.sqrt(distSq);
-                    const angleWeight = THREE.MathUtils.smoothstep(dotFwd, -0.35, 0.2);
+                    // Fade look-at smoothly to 0 BEFORE target passes beside/behind character
+                    // so head never snaps sideways or dips downward when walking near camera.
+                    const angleWeight = THREE.MathUtils.smoothstep(dotFwd, 0.05, 0.45);
+                    const safeZ = Math.max(0.45, _lookDir.z);
                     const rawYaw = THREE.MathUtils.clamp(
-                      Math.atan2(_lookDir.x, Math.max(0.15, _lookDir.z)),
-                      -0.88,
-                      0.88
+                      Math.atan2(_lookDir.x, safeZ),
+                      -0.78,
+                      0.78
                     );
-                    const horizDist = Math.hypot(_lookDir.x, _lookDir.z);
+                    const horizDist = Math.max(0.45, Math.hypot(_lookDir.x, _lookDir.z));
+                    const effectiveLookY =
+                      life.lookAtTargetId === 'camera' && horizDist < 3.0
+                        ? Math.max(_lookDir.y, -0.04)
+                        : _lookDir.y;
                     const rawPitch = THREE.MathUtils.clamp(
-                      -Math.atan2(_lookDir.y, Math.max(0.15, horizDist)),
-                      -0.44,
-                      0.44
+                      -Math.atan2(effectiveLookY, horizDist),
+                      -0.38,
+                      0.32
                     );
-                    lookEyeYaw = THREE.MathUtils.clamp(rawYaw * angleWeight * 0.65, -0.8, 0.8);
-                    lookEyePitch = THREE.MathUtils.clamp(rawPitch * angleWeight * 0.65, -0.5, 0.5);
-                    rig.setHeadLookTarget(rawYaw * 0.72, rawPitch * 0.65, 0.82 * angleWeight);
+                    lookEyeYaw = THREE.MathUtils.clamp(rawYaw * angleWeight * 0.65, -0.75, 0.75);
+                    lookEyePitch = THREE.MathUtils.clamp(rawPitch * angleWeight * 0.65, -0.45, 0.45);
+                    rig.setHeadLookTarget(rawYaw * 0.68, rawPitch * 0.6, 0.8 * angleWeight);
                   } else {
                     rig.setHeadLookTarget(0, 0, 0);
                   }
@@ -2590,79 +2672,99 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             }
 
             inst.proceduralRig?.setHandTestOverride(evalMotion.handPoses ?? item.handPoses ?? null);
-            const activeBlendIn = evalMotion.activeStep?.blendIn ?? 0.22;
-            if (inst.currentSlot !== evalMotion.slot) {
-              inst.setAction(evalMotion.slot, activeBlendIn);
-            }
-            if (evalMotion.holdPose) {
-              const preset = inst.proceduralRig?.getDefaultPresetForSlot(evalMotion.slot);
-              if (preset) {
-                inst.setTestOverride({
-                  kind: 'presetPreview',
-                  preset,
-                  timeNorm: 1,
-                  playing: false,
-                });
-              } else {
-                inst.setTestOverride(null);
-              }
-              inst.update(0, evalMotion.speed);
-            } else if (cur.isPlaying) {
+            const activeBlendIn = evalMotion.activeStep?.blendIn ?? 0.28;
+            const realStepDt = cur.isPlaying ? dt : 0.016;
+            const hasMotionChain = (item.motionChain?.length ?? 0) > 0;
+
+            if (hasMotionChain && inst.evaluateDeterministicAtTime) {
+              // Deterministic evaluation for Motion Chain clips during BOTH Play and Scrub:
+              // keeps walk gait, Speed/Loop/Size edits, crossfades, and foot-locked travel in 100% sync
+              // while preserving smooth blinks, eye-line look-at, and speech head motion afterwards.
               inst.setTestOverride(null);
-              const withinClip =
-                cur.playhead >= item.clipStart &&
-                cur.playhead <= item.clipStart + item.clipDuration;
-              inst.update(withinClip ? dt * evalMotion.speed : 0, evalMotion.speed);
-            } else {
-              const preset = inst.proceduralRig?.getDefaultPresetForSlot(evalMotion.slot);
-              if (preset) {
-                const scrubNorm = evalMotion.activeStep
-                  ? (preset.loop
-                      ? ((evalMotion.activeLocalTimeSec * evalMotion.speed) / Math.max(0.15, preset.duration)) % 1
-                      : evalMotion.activeLocalTimeNorm)
-                  : cur.playhead;
-                inst.setTestOverride({
-                  kind: 'presetPreview',
-                  preset,
-                  timeNorm: scrubNorm,
-                  playing: false,
-                });
-              } else {
-                inst.setTestOverride(null);
-              }
-              inst.update(0, evalMotion.speed);
-            }
-
-            // Smooth scrubbed base crossfade across adjacent motion steps
-            if (
-              !cur.isPlaying &&
-              !evalMotion.holdPose &&
-              evalMotion.outgoingBase
-            ) {
-              const out = evalMotion.outgoingBase;
-              inst.crossfadeScrubFrom?.(
-                out.slot,
-                out.localTimeSec,
-                out.speed,
-                out.holdPose,
-                Boolean(out.mirror),
-                out.blendAlpha
+              inst.evaluateDeterministicAtTime(
+                evalMotion.slot,
+                evalMotion.activeLocalTimeSec,
+                evalMotion.speed,
+                evalMotion.holdPose,
+                evalMotion.mirror,
+                evalMotion.loop,
+                realStepDt,
+                evalMotion.walkGait
               );
-            }
 
-            // Layer overlapping masked clips (upperBody / armsOnly / headFace / legsOnly)
-            if (evalMotion.overlayClips.length > 0) {
-              for (let oi = 0; oi < evalMotion.overlayClips.length; oi++) {
-                const ov = evalMotion.overlayClips[oi];
-                inst.evaluateMaskedOverlay?.(
-                  ov.step.slot,
-                  ov.localTimeSec,
-                  ov.step.speed,
-                  ov.mask,
-                  ov.weight,
-                  Boolean(ov.step.mirror),
-                  ov.step.holdPose
+              // Smooth base crossfade across adjacent motion steps during BOTH Play and Scrub
+              // (including transitions into Hold Pose clips so stopping never jerks the head/body)
+              if (evalMotion.outgoingBase) {
+                const out = evalMotion.outgoingBase;
+                inst.crossfadeScrubFrom?.(
+                  out.slot,
+                  out.localTimeSec,
+                  out.speed,
+                  out.holdPose,
+                  Boolean(out.mirror),
+                  out.blendAlpha,
+                  out.walkGait,
+                  out.loop
                 );
+              }
+
+              // Layer overlapping masked clips (upperBody / armsOnly / headFace / legsOnly)
+              if (evalMotion.overlayClips.length > 0) {
+                for (let oi = 0; oi < evalMotion.overlayClips.length; oi++) {
+                  const ov = evalMotion.overlayClips[oi];
+                  inst.evaluateMaskedOverlay?.(
+                    ov.step.slot,
+                    ov.localTimeSec,
+                    ov.step.speed,
+                    ov.mask,
+                    ov.weight,
+                    Boolean(ov.step.mirror),
+                    ov.step.holdPose,
+                    ov.step.walkGait ?? null
+                  );
+                }
+              }
+
+              // Apply blinks, facial expressions, speech head motion & damped head look-at
+              // AFTER base + crossfade + overlays so head transitions never snap or glitch.
+              inst.applyStoryPostPoseFaceAndLook?.(realStepDt);
+            } else {
+              inst.setWalkGaitOverride?.(null);
+              if (inst.currentSlot !== evalMotion.slot) {
+                inst.setAction(evalMotion.slot, activeBlendIn);
+              }
+              if (evalMotion.holdPose) {
+                const preset = inst.proceduralRig?.getDefaultPresetForSlot(evalMotion.slot);
+                if (preset) {
+                  inst.setTestOverride({
+                    kind: 'presetPreview',
+                    preset,
+                    timeNorm: 1,
+                    playing: false,
+                  });
+                } else {
+                  inst.setTestOverride(null);
+                }
+                inst.update(0, evalMotion.speed);
+              } else if (cur.isPlaying) {
+                inst.setTestOverride(null);
+                const withinClip =
+                  cur.playhead >= item.clipStart &&
+                  cur.playhead <= item.clipStart + item.clipDuration;
+                inst.update(withinClip ? dt : 0, evalMotion.speed);
+              } else {
+                const preset = inst.proceduralRig?.getDefaultPresetForSlot(evalMotion.slot);
+                if (preset) {
+                  inst.setTestOverride({
+                    kind: 'presetPreview',
+                    preset,
+                    timeNorm: cur.playhead,
+                    playing: false,
+                  });
+                } else {
+                  inst.setTestOverride(null);
+                }
+                inst.update(0, evalMotion.speed);
               }
             }
 
@@ -2936,30 +3038,137 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           }
         }
 
-        // Update camera rig gizmos & active camera Look-At tracking
+        // Update camera rig gizmos, live character-relative follow tracking, and Look-At framing
         for (const camItem of cur.sceneState.cameras) {
           const camGrp = refs.cameraGroups.get(camItem.id);
-          let targetPosVec = _camTargetVec.set(
+          const targetPosVec = _camTargetVec.set(
             camItem.target[0],
             camItem.target[1],
             camItem.target[2]
           );
+          let resolvedHeadY: number | null = null;
+          let resolvedCharH = 1.75;
           if (camItem.lookAtItemId) {
             const lookEntry = refs.itemGroups.get(camItem.lookAtItemId);
             if (lookEntry) {
-              targetPosVec.copy(lookEntry.group.position);
-              if (lookEntry.kind === 'character') targetPosVec.y += 1.0;
+              lookEntry.group.updateMatrixWorld(true);
+              if (lookEntry.kind === 'character' && camItem.lookAtBone === 'head') {
+                const scaleY = Math.max(0.2, Math.abs(lookEntry.group.scale.y || 1));
+                const rt = lookEntry.runtime;
+                resolvedCharH = rt ? Math.max(0.55, rt.boundsSize.y * scaleY) : 1.75 * scaleY;
+                const crownLocalY = rt
+                  ? (rt.boundsCenter.y + rt.boundsSize.y * 0.5) * scaleY
+                  : 1.75 * scaleY;
+                const crownWorldY = lookEntry.group.position.y + crownLocalY;
+                // Aim at upper-chest/chin zone (~17% below true crown) so entire head + generous headroom + shoulders + waving hand fit comfortably
+                const headAndShouldersTargetY = crownWorldY - resolvedCharH * 0.17;
+                resolvedHeadY = headAndShouldersTargetY;
+                const headNode = resolveCharacterBoneNode(lookEntry, 'head');
+                if (headNode) {
+                  headNode.getWorldPosition(_camHeadWorldPos);
+                  targetPosVec.set(_camHeadWorldPos.x, headAndShouldersTargetY, _camHeadWorldPos.z);
+                } else {
+                  targetPosVec.set(
+                    lookEntry.group.position.x,
+                    headAndShouldersTargetY,
+                    lookEntry.group.position.z
+                  );
+                }
+              } else if (lookEntry.kind === 'character' && camItem.lookAtBone === 'chest') {
+                const chestNode =
+                  resolveCharacterBoneNode(lookEntry, 'chest') ??
+                  resolveCharacterBoneNode(lookEntry, 'spine');
+                if (chestNode) {
+                  chestNode.getWorldPosition(_camHeadWorldPos);
+                  targetPosVec.copy(_camHeadWorldPos);
+                } else {
+                  targetPosVec.set(
+                    lookEntry.group.position.x,
+                    lookEntry.group.position.y + (camItem.lookAtOffsetY ?? 1.15),
+                    lookEntry.group.position.z
+                  );
+                }
+              } else {
+                targetPosVec.copy(lookEntry.group.position);
+                if (lookEntry.kind === 'character') {
+                  targetPosVec.y += camItem.lookAtOffsetY ?? 1.0;
+                }
+              }
             }
           }
+
+          const liveCamPosVec = _liveCamPosVec.set(
+            camItem.position[0],
+            camItem.position[1],
+            camItem.position[2]
+          );
+          let hasLiveFollow = false;
+          if (camItem.followItemId && camItem.followOffset) {
+            const followEntry = refs.itemGroups.get(camItem.followItemId);
+            if (followEntry) {
+              const yaw = followEntry.group.rotation.y;
+              const fwdX = Math.sin(yaw);
+              const fwdZ = Math.cos(yaw);
+              const rightX = Math.cos(yaw);
+              const rightZ = -Math.sin(yaw);
+              let [ox, oy, oz] = camItem.followOffset;
+              let baseX = followEntry.group.position.x;
+              let baseY = followEntry.group.position.y;
+              let baseZ = followEntry.group.position.z;
+              if (followEntry.kind === 'character' && camItem.lookAtBone === 'head') {
+                const scaleY = Math.max(0.2, Math.abs(followEntry.group.scale.y || 1));
+                const rt = followEntry.runtime;
+                const charH = rt ? Math.max(0.55, rt.boundsSize.y * scaleY) : resolvedCharH;
+                if (resolvedHeadY !== null && camItem.followItemId === camItem.lookAtItemId) {
+                  baseX = targetPosVec.x;
+                  baseY = resolvedHeadY;
+                  baseZ = targetPosVec.z;
+                } else {
+                  const crownLocalY = rt
+                    ? (rt.boundsCenter.y + rt.boundsSize.y * 0.5) * scaleY
+                    : 1.75 * scaleY;
+                  baseY = followEntry.group.position.y + crownLocalY - charH * 0.17;
+                }
+                // Guarantee AI head-and-shoulders close-ups pull back enough for full head + headroom + shoulders + waving arm
+                if (camItem.id.startsWith('cam_ai_')) {
+                  const fovRad = THREE.MathUtils.degToRad(camItem.fov || 40);
+                  const minHeadroomDist = (charH * 0.78) / Math.max(0.2, 2 * Math.tan(fovRad * 0.5));
+                  const horizLen = Math.hypot(ox, oz);
+                  if (horizLen > 0.05 && horizLen < minHeadroomDist) {
+                    const pullScale = minHeadroomDist / horizLen;
+                    ox *= pullScale;
+                    oz *= pullScale;
+                  }
+                }
+              }
+              liveCamPosVec.set(
+                baseX + rightX * ox + fwdX * oz,
+                Math.max(0.15, baseY + oy),
+                baseZ + rightZ * ox + fwdZ * oz
+              );
+              hasLiveFollow = true;
+            }
+          }
+
           if (camGrp) {
-            camGrp.visible = !cur.isPreviewMode && cur.sceneState.activeCameraId !== camItem.id;
+            camGrp.visible =
+              !cur.isPreviewMode &&
+              cur.sceneState.activeCameraId !== camItem.id &&
+              cur.sceneState.showCameraIcons !== false &&
+              camItem.visible !== false;
             if (!refs.gizmoDragging || cur.selectedIds[0] !== camItem.id) {
-              camGrp.position.set(camItem.position[0], camItem.position[1], camItem.position[2]);
+              camGrp.position.copy(liveCamPosVec);
             }
             camGrp.lookAt(targetPosVec);
           }
-          if (cur.sceneState.activeCameraId === camItem.id && camItem.lookAtItemId) {
-            refs.controls.target.copy(targetPosVec);
+
+          if (cur.sceneState.activeCameraId === camItem.id && !refs.controlsDragging) {
+            if (hasLiveFollow) {
+              camera.position.copy(liveCamPosVec);
+              refs.controls.target.copy(targetPosVec);
+            } else if (camItem.lookAtItemId) {
+              refs.controls.target.copy(targetPosVec);
+            }
           }
         }
 
@@ -3456,7 +3665,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         refs.controls.target.y - targetCam.target[1],
         refs.controls.target.z - targetCam.target[2]
       );
-      if (switchedCam || (!refs.camGoalPos && (posDiff > 0.03 || tgtDiff > 0.03))) {
+      if (switchedCam || (!targetCam.followItemId && !refs.camGoalPos && (posDiff > 0.03 || tgtDiff > 0.03))) {
         refs.camera.position.set(targetCam.position[0], targetCam.position[1], targetCam.position[2]);
         if (!targetCam.lookAtItemId) {
           refs.controls.target.set(targetCam.target[0], targetCam.target[1], targetCam.target[2]);
