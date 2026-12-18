@@ -28,6 +28,8 @@ import {
   type StoryCollisionTriggerRule,
   type StoryLivingLifeSettings,
   type StoryMaterialFinish,
+  type StoryPbrChannelPreview,
+  type StoryPbrMaterialSlot,
   type StoryPropPhysicsSettings,
   type StoryPuppetPartId,
   type StorySceneItem,
@@ -53,6 +55,7 @@ import {
   TEXTURE_FINISHES,
   Vec3Inputs,
 } from './StoryRightShared';
+import { StoryRightTexturePanel } from './StoryRightTexturePanel';
 
 interface StoryRightSceneItemSectionProps {
   sceneState: StorySceneState;
@@ -71,6 +74,8 @@ interface StoryRightSceneItemSectionProps {
   onQuickSitOnProp?: (charId: string, propId: string, faceTargetId?: string | null) => void;
   onQuickConverseOverlay?: (charId: string, listenerId: string) => void;
   onOpenPinPathPlanner?: (charId: string, targetPropId?: string | null) => void;
+  inspectItemPbrChannels?: (itemId: string) => StoryPbrChannelPreview[];
+  inspectItemPbrMaterials?: (itemId: string) => StoryPbrMaterialSlot[];
 }
 
 export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProps> = ({
@@ -90,7 +95,10 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
   onQuickSitOnProp,
   onQuickConverseOverlay,
   onOpenPinPathPlanner,
+  inspectItemPbrChannels,
+  inspectItemPbrMaterials,
 }) => {
+  const [inspectorTab, setInspectorTab] = useState<'properties' | 'texture'>('properties');
   const [newRuleTargetId, setNewRuleTargetId] = useState('');
   const [newRuleActionKind, setNewRuleActionKind] = useState<'motion' | 'expression' | 'sound'>('expression');
   const [newRuleMotionSlot, setNewRuleMotionSlot] = useState<CustomClipSlot>('jump');
@@ -101,6 +109,44 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
 
   return (
     <div className="space-y-3">
+      {/* Top Tab Bar: Properties vs Texture */}
+      {sceneItem.kind !== 'audio' && (
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0B1710] border border-[#365B43]">
+          <button
+            type="button"
+            onClick={() => setInspectorTab('properties')}
+            className={`py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-colors ${
+              inspectorTab === 'properties'
+                ? 'bg-[#2BB673] text-[#07140C]'
+                : 'text-[#9CB0A3] hover:text-white'
+            }`}
+          >
+            Properties
+          </button>
+          <button
+            type="button"
+            onClick={() => setInspectorTab('texture')}
+            className={`py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider inline-flex items-center justify-center gap-1 transition-colors ${
+              inspectorTab === 'texture'
+                ? 'bg-[#F3C454] text-[#07140C]'
+                : 'text-[#9CB0A3] hover:text-white'
+            }`}
+          >
+            <Palette size={12} />
+            <span>Texture</span>
+          </button>
+        </div>
+      )}
+
+      {sceneItem.kind !== 'audio' && inspectorTab === 'texture' ? (
+        <StoryRightTexturePanel
+          sceneItem={sceneItem}
+          inspectItemPbrChannels={inspectItemPbrChannels}
+          inspectItemPbrMaterials={inspectItemPbrMaterials}
+          onUpdateSceneItem={onUpdateSceneItem}
+        />
+      ) : (
+        <>
       {/* Name + Eye + Lock */}
       <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
         <div className="flex items-center gap-1.5">
@@ -138,6 +184,9 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
               label="Position"
               value={sceneItem.position}
               step={0.1}
+              onPlaceAtCenter={() =>
+                onUpdateSceneItem(sceneItem.id, { position: [0, 0, 0] })
+              }
               onSnapToGround={() =>
                 onDropItemToSurface
                   ? onDropItemToSurface(sceneItem.id)
@@ -1045,6 +1094,8 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
             <span>Loop Audio: {sceneItem.loop ? 'On' : 'Off'}</span>
           </button>
         </div>
+      )}
+        </>
       )}
     </div>
   );

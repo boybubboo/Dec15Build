@@ -1,11 +1,71 @@
 import type { CustomClipSlot, EntityKind, MotionActorTarget } from './maker';
-import type { MouthShape } from '../three/animation/voiceDirector';
+import type { ProceduralTeethStyle } from './motion';
+import type { FaceParams, MouthShape } from '../three/animation/voiceDirector';
+
+export type StoryPbrChannelId =
+  | 'map'
+  | 'normalMap'
+  | 'bumpMap'
+  | 'roughnessMap'
+  | 'metalnessMap'
+  | 'alphaMap'
+  | 'aoMap'
+  | 'emissiveMap';
+
+export interface StoryPbrChannelGrade {
+  brightness?: number; // -1..1
+  contrast?: number; // -1..1
+  hueDeg?: number; // -180..180
+  saturation?: number; // -1..1
+}
+
+export interface StoryPbrChannelPreview {
+  id: StoryPbrChannelId;
+  label: string;
+  hasTexture: boolean;
+  thumbnailUrl?: string;
+  solidHex?: string;
+  valueLabel?: string;
+}
+
+export interface StoryPbrMaterialSlot {
+  key: string;
+  label: string;
+  channels: StoryPbrChannelPreview[];
+}
+
+export interface StoryFaceHeadPose {
+  tiltLRDeg?: number;
+  tiltFBDeg?: number;
+  turnLRDeg?: number;
+  shiftFB?: number;
+  shiftLR?: number;
+}
+
+export interface StoryFaceTeethConfig {
+  upperTeethStyle?: ProceduralTeethStyle;
+  lowerTeethStyle?: ProceduralTeethStyle;
+  upperTeethGap?: number;
+  lowerTeethGap?: number;
+  buckTeethSize?: number;
+  buckTeethTopWidth?: number;
+  buckTeethBottomWidth?: number;
+  buckTeethFlatness?: number;
+  fangSharpness?: number;
+  fangSize?: number;
+  lowerBuckTeethSize?: number;
+  lowerBuckTeethTopWidth?: number;
+  lowerBuckTeethBottomWidth?: number;
+  lowerBuckTeethFlatness?: number;
+  lowerFangSharpness?: number;
+  lowerFangSize?: number;
+}
 
 export type StoryTransformTool = 'select' | 'move' | 'rotate' | 'scale';
 
-export type StoryViewAngle = 'F' | 'B' | 'T' | 'L' | 'R';
+export type StoryViewAngle = 'F' | 'B' | 'T' | 'L' | 'R' | 'H';
 
-export type StoryLeftTab = 'scene' | 'assets' | 'animate' | 'layers' | 'look';
+export type StoryLeftTab = 'scene' | 'assets' | 'animate' | 'layers' | 'look' | 'storyboard';
 
 export type StoryFps = 24 | 30 | 60;
 
@@ -51,6 +111,8 @@ export interface StoryAnimationLayer {
   handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
   expressionId?: string;
   visemeId?: string;
+  faceParams?: Partial<FaceParams>;
+  faceHeadPose?: StoryFaceHeadPose;
 }
 
 export type StoryAttachJoint =
@@ -262,6 +324,8 @@ export interface StorySceneKeyframe {
   handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
   expressionId?: string;
   visemeId?: string;
+  faceParams?: Partial<FaceParams>;
+  faceHeadPose?: StoryFaceHeadPose;
 }
 
 export interface StoryCameraLookCue {
@@ -322,6 +386,8 @@ export interface StorySceneItem {
   /** Surface material overrides */
   roughness?: number;
   textureStyle?: StoryMaterialFinish;
+  pbrChannelGrades?: Partial<Record<StoryPbrChannelId, StoryPbrChannelGrade>>;
+  pbrMaterialGrades?: Record<string, Partial<Record<StoryPbrChannelId, StoryPbrChannelGrade>>>;
   /** Parenting / Attach To */
   parentItemId?: string | null;
   attachJoint?: StoryAttachJoint;
@@ -343,6 +409,9 @@ export interface StorySceneItem {
   /** Facial expression, speech & viseme state */
   expressionId?: string;
   visemeId?: string;
+  faceParams?: Partial<FaceParams>;
+  faceHeadPose?: StoryFaceHeadPose;
+  faceTeethConfig?: StoryFaceTeethConfig;
   dialogueText?: string;
   speechAudioClipId?: string;
   dialogueStartNorm?: number;
@@ -388,6 +457,37 @@ export type StoryPinLocomotionStyle =
 
 export type StoryPinEndAction = 'sit' | 'stand';
 
+export interface StoryStoryboardShot {
+  id: string;
+  title: string;
+  beatSummary: string;
+  durationSec: number;
+  characterId: string | null;
+  characterName: string;
+  targetPropId?: string | null;
+  targetPropName?: string | null;
+  propSide?: 'onTop' | 'front' | 'behind' | 'left' | 'right';
+  propOffset?: [number, number, number];
+  motionPresetId: string;
+  walkStyle?: string;
+  motionSpeed: number;
+  expressionId: string;
+  headTiltLRDeg?: number;
+  headTiltFBDeg?: number;
+  headTurnLRDeg?: number;
+  dialogueText?: string;
+  cameraFraming: 'wide' | 'medium' | 'closeup' | 'lowAngle';
+  cameraSide: 'front' | 'threeQuarter' | 'side' | 'behind';
+  cameraFollow: boolean;
+  lookAtTargetName?: string | null;
+  thumbnailUrl?: string;
+}
+
+export interface StoryStoryboardDraft {
+  scriptText: string;
+  shots: StoryStoryboardShot[];
+}
+
 export interface StoryPinPathPlan {
   id: string;
   charId: string;
@@ -410,6 +510,8 @@ export interface StoryPinPathPlan {
   endAction: StoryPinEndAction;
   /** Intermediate adjustable ground waypoints [x, z] along the walk path */
   waypoints: [number, number][];
+  /** Optional scene obstacle prop IDs that the path should climb/step OVER */
+  stepOverItemIds?: string[];
   /** Normalized start time (0..0.9) on the scene timeline */
   startTimeNorm: number;
   /** Distance in front of the Red Marker's F direction where the character stops to turn & back onto the seat */
@@ -442,15 +544,18 @@ export interface StorySceneState {
   look: StoryLookSettings;
   visemeStrength?: number;
   customVisemeOverrides?: Record<string, Partial<MouthShape>>;
+  customExpressionOverrides?: Record<string, Partial<FaceParams>>;
   pinPathPlans?: Record<string, StoryPinPathPlan>;
+  storyboardDraft?: StoryStoryboardDraft;
 }
 
-export type StoryTimelineTrackCategory = 'camLook' | 'audio' | 'character' | 'prop';
+export type StoryTimelineTrackCategory = 'camLook' | 'audio' | 'character' | 'emotions' | 'prop';
 
 export interface StoryTimelineVisibleTracks {
   camLook?: boolean;
   audio?: boolean;
   character?: boolean;
+  emotions?: boolean;
   prop?: boolean;
 }
 
@@ -468,6 +573,7 @@ export interface StorySavedSetPreset {
   duration: number;
   visemeStrength?: number;
   customVisemeOverrides?: Record<string, Partial<MouthShape>>;
+  customExpressionOverrides?: Record<string, Partial<FaceParams>>;
 }
 
 export function createDefaultStoryLights(): StoryLightItem[] {
@@ -615,5 +721,6 @@ export function createDefaultStoryScene(): StorySceneState {
     look: createDefaultStoryLook(),
     visemeStrength: 1.0,
     customVisemeOverrides: {},
+    customExpressionOverrides: {},
   };
 }

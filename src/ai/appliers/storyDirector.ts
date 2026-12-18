@@ -284,6 +284,7 @@ export function sanitizeAndApplyStoryDirectorResult(
 
     const charBackwardAllowed =
       allowBackwardWalk ||
+      Boolean(c.allowBackwardMotion) ||
       (typeof c.dialogueText === 'string' && BACKWARD_INTENT_RE.test(c.dialogueText));
 
     // Build transform path keyframes first so we can coordinate autoTravel & validate forward direction
@@ -308,6 +309,7 @@ export function sanitizeAndApplyStoryDirectorResult(
     // Build motion chain steps
     const rawSteps = Array.isArray(c.motionSteps) ? c.motionSteps : [];
     const newChain: StoryMotionChainStep[] = [];
+    const stepFaceKeyframes: StorySceneKeyframe[] = [];
     for (const rawStep of rawSteps) {
       if (!rawStep || typeof rawStep !== 'object') continue;
       const st = rawStep as Record<string, unknown>;
@@ -320,6 +322,24 @@ export function sanitizeAndApplyStoryDirectorResult(
       const stepDurSec = clampNum(num(st.durationSec, 2.5), 0.35, durationSec);
       const startTime = clampNum(startSec / durationSec, 0, 0.96);
       const durationNorm = clampNum(stepDurSec / durationSec, 0.04, 1 - startTime);
+      if (
+        typeof st.expressionId === 'string' &&
+        STORY_EXPRESSION_PRESETS.some((e) => e.id === st.expressionId)
+      ) {
+        stepFaceKeyframes.push({
+          id: `kf_${uid()}`,
+          time: startTime,
+          kind: 'face',
+          position: [0, 0, 0],
+          rotationDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          expressionId: st.expressionId,
+          faceParams:
+            typeof c.dialogueText === 'string' && c.dialogueText.trim().length > 0
+              ? { attachMouth: false }
+              : undefined,
+        });
+      }
       const resolvedSlot = (st.slot as CustomClipSlot) || preset.slot;
       const isLoco = isLocomotionSlot(resolvedSlot);
 
@@ -469,6 +489,145 @@ export function sanitizeAndApplyStoryDirectorResult(
         ? clampNum(c.dialogueDurationSec / durationSec, 0.05, 1)
         : targetItem.dialogueDurationNorm;
 
+    // Build timed facial performance keyframes (faceCues + step expressions)
+    const rawFaceCues = Array.isArray(c.faceCues) ? c.faceCues : [];
+    const rawHeadCues = Array.isArray(c.headCues) ? c.headCues : [];
+    const aiFaceKeyframes: StorySceneKeyframe[] = [...stepFaceKeyframes];
+    const aiHeadLayerKeyframes: StorySceneKeyframe[] = [];
+
+    for (const rawFc of rawFaceCues) {
+      if (!rawFc || typeof rawFc !== 'object') continue;
+      const fc = rawFc as Record<string, unknown>;
+      const tNorm = clampNum(num(fc.timeSec, 0) / durationSec, 0, 1);
+      const fcExp =
+        typeof fc.expressionId === 'string' &&
+        STORY_EXPRESSION_PRESETS.some((e) => e.id === fc.expressionId)
+          ? fc.expressionId
+          : expressionId;
+      const fp: Record<string, number | boolean> = {};
+      if (typeof fc.browRaise === 'number' && Number.isFinite(fc.browRaise)) {
+        const br = clampNum(fc.browRaise, -1, 1.2);
+        fp.browRaise = br;
+        fp.browInner = br;
+        fp.browMid = br;
+        fp.browOuter = br;
+      }
+      if (typeof fc.smile === 'number' && Number.isFinite(fc.smile)) {
+        fp.smile = clampNum(fc.smile, -1, 1.5);
+        fp.mouthCornerY = clampNum(fc.smile, -1, 1.2);
+      }
+      if (typeof fc.eyeSquint === 'number' && Number.isFinite(fc.eyeSquint)) {
+        fp.eyeSquint = clampNum(fc.eyeSquint, 0, 1);
+      }
+      if (typeof fc.cheekPuff === 'number' && Number.isFinite(fc.cheekPuff)) {
+        fp.cheekPuff = clampNum(fc.cheekPuff, -0.5, 1);
+      }
+      if (typeof fc.nostrilFlare === 'number' && Number.isFinite(fc.nostrilFlare)) {
+        fp.nostrilFlare = clampNum(fc.nostrilFlare, 0, 1.5);
+      }
+      if (typeof fc.attachMouth === 'boolean') {
+        fp.attachMouth = fc.attachMouth;
+      } else if (dialogueText.length > 0) {
+        fp.attachMouth = false;
+      }
+
+      aiFaceKeyframes.push({
+        id: `kf_${uid()}`,
+        time: tNorm,
+        kind: 'face',
+        position: [0, 0, 0],
+        rotationDeg: [0, 0, 0],
+        scale: [1, 1, 1],
+        expressionId: fcExp,
+        faceParams: Object.keys(fp).length > 0 ? (fp as StorySceneKeyframe['faceParams']) : undefined,
+      });
+
+      const hasInlineHead =
+        typeof fc.headTiltLR === 'number' ||
+        typeof fc.headTiltFB === 'number' ||
+        typeof fc.headTurnLR === 'number';
+      if (hasInlineHead) {
+        aiHeadLayerKeyframes.push({
+          id: `kf_${uid()}`,
+          time: tNorm,
+          kind: 'face',
+          position: [0, 0, 0],
+          rotationDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          faceHeadPose: {
+            tiltLRDeg: typeof fc.headTiltLR === 'number' ? clampNum(fc.headTiltLR, -45, 45) : 0,
+            tiltFBDeg: typeof fc.headTiltFB === 'number' ? clampNum(fc.headTiltFB, -45, 45) : 0,
+            turnLRDeg: typeof fc.headTurnLR === 'number' ? clampNum(fc.headTurnLR, -75, 75) : 0,
+          },
+        });
+      }
+    }
+
+    for (const rawHc of rawHeadCues) {
+      if (!rawHc || typeof rawHc !== 'object') continue;
+      const hc = rawHc as Record<string, unknown>;
+      const tNorm = clampNum(num(hc.timeSec, 0) / durationSec, 0, 1);
+      aiHeadLayerKeyframes.push({
+        id: `kf_${uid()}`,
+        time: tNorm,
+        kind: 'face',
+        position: [0, 0, 0],
+        rotationDeg: [0, 0, 0],
+        scale: [1, 1, 1],
+        faceHeadPose: {
+          tiltLRDeg: typeof hc.tiltLRDeg === 'number' ? clampNum(hc.tiltLRDeg, -45, 45) : 0,
+          tiltFBDeg: typeof hc.tiltFBDeg === 'number' ? clampNum(hc.tiltFBDeg, -45, 45) : 0,
+          turnLRDeg: typeof hc.turnLRDeg === 'number' ? clampNum(hc.turnLRDeg, -75, 75) : 0,
+          shiftFB: typeof hc.shiftFB === 'number' ? clampNum(hc.shiftFB, -0.18, 0.18) : 0,
+          shiftLR: typeof hc.shiftLR === 'number' ? clampNum(hc.shiftLR, -0.18, 0.18) : 0,
+        },
+      });
+    }
+
+    const baseKeyframes =
+      newKeyframes.length > 0
+        ? newKeyframes
+        : targetItem.keyframes;
+    const mergedKeyframes =
+      aiFaceKeyframes.length > 0
+        ? [
+            ...baseKeyframes.filter((k) => k.kind !== 'face'),
+            ...aiFaceKeyframes,
+          ].sort((a, b) => a.time - b.time)
+        : baseKeyframes;
+
+    const aiHeadLayers =
+      aiHeadLayerKeyframes.length > 0
+        ? [
+            {
+              id: 'layer_base',
+              name: 'Base',
+              isBase: true,
+              visible: true,
+              solo: false,
+              weight: 1,
+              blendMode: 'override' as const,
+              mask: 'fullBody' as const,
+              fadeIn: 0,
+              fadeOut: 0,
+              keyframes: [],
+            },
+            {
+              id: 'layer_head_puppet',
+              name: 'Head Puppet',
+              isBase: false,
+              visible: true,
+              solo: false,
+              weight: 1,
+              blendMode: 'override' as const,
+              mask: 'headFace' as const,
+              fadeIn: 0.1,
+              fadeOut: 0.1,
+              keyframes: aiHeadLayerKeyframes.sort((a, b) => a.time - b.time),
+            },
+          ]
+        : undefined;
+
     const firstPos = newKeyframes[0]?.position ?? targetItem.position;
     const firstRot = newKeyframes[0]?.rotationDeg ?? targetItem.rotationDeg;
 
@@ -488,11 +647,8 @@ export function sanitizeAndApplyStoryDirectorResult(
           : modifyExisting
           ? targetItem.motionChain
           : [],
-      keyframes:
-        newKeyframes.length > 0
-          ? newKeyframes
-          : targetItem.keyframes,
-      animationLayers: undefined,
+      keyframes: mergedKeyframes,
+      animationLayers: aiHeadLayers,
       activeLayerId: undefined,
       livingLife: {
         ...existingLife,
@@ -566,13 +722,19 @@ export function sanitizeAndApplyStoryDirectorResult(
         ? 'front'
         : 'threeQuarter';
 
+    const focusTNorm = clampNum(
+      num(cut.focusTimeSec, num(cut.timeSec, idx * (durationSec / Math.max(1, rawCuts.length)))) /
+        durationSec,
+      0,
+      0.99
+    );
     const targetItem =
       findSceneItemByIdOrName(nextItems, undefined, cut.targetCharacterName, 'character') ??
       nextItems.find((i) => i.kind === 'character');
     const anchor = targetItem
-      ? sampleItemWorldPosWithAutoTravel(targetItem, tNorm, durationSec)
+      ? sampleItemWorldPosWithAutoTravel(targetItem, focusTNorm, durationSec)
       : ([0, 0, 0] as [number, number, number]);
-    const charYawDeg = targetItem ? sampleItemYawAtNorm(targetItem, tNorm) : 0;
+    const charYawDeg = targetItem ? sampleItemYawAtNorm(targetItem, focusTNorm) : 0;
     const yawRad = (charYawDeg * Math.PI) / 180;
     // Character facing forward (+Z at yaw=0) and right (+X at yaw=0)
     const fwdX = Math.sin(yawRad);
@@ -620,8 +782,7 @@ export function sanitizeAndApplyStoryDirectorResult(
     const wantsFollow =
       cut.follow === true ||
       FOLLOW_CAMERA_INTENT_RE.test(label) ||
-      (promptWantsFollow && framing !== 'closeup') ||
-      framing === 'closeup'; // Close-ups stay locked in front of the character's live head/position!
+      (promptWantsFollow && framing !== 'closeup');
 
     const staticCamY =
       lookAtBone === 'head' ? anchor[1] + lookAtOffsetY + relOffset[1] : anchor[1] + relOffset[1];
@@ -644,7 +805,14 @@ export function sanitizeAndApplyStoryDirectorResult(
       fov,
       lookAtItemId: targetItem?.id ?? null,
       followItemId: wantsFollow && targetItem ? targetItem.id : null,
-      followOffset: wantsFollow && targetItem ? [...relOffset] : undefined,
+      followOffset:
+        wantsFollow && targetItem
+          ? [
+              Number((camPos[0] - anchor[0]).toFixed(3)),
+              relOffset[1],
+              Number((camPos[2] - anchor[2]).toFixed(3)),
+            ]
+          : undefined,
       lookAtBone: targetItem ? lookAtBone : undefined,
       lookAtOffsetY,
       dofEnabled:

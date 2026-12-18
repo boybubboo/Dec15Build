@@ -51,14 +51,20 @@ import {
   type GameProject,
   type RigBoneRole,
   type StoryCameraItem,
+  type StoryFaceHeadPose,
   type StoryLightItem,
   type StoryMaterialFinish,
+  type StoryPbrChannelGrade,
+  type StoryPbrChannelId,
+  type StoryPbrChannelPreview,
+  type StoryPbrMaterialSlot,
   type StoryPinPathPlan,
   type StoryPuppetJointPose,
   type StoryPuppetPartId,
   type StoryRenderStyle,
   type StorySceneItem,
   type StorySceneState,
+  type StoryStoryboardShot,
   type StoryTransformTool,
   type StoryViewAngle,
   type StoryViewportStats,
@@ -73,6 +79,7 @@ import {
   STORY_ATTACH_JOINTS,
   STORY_BACKDROPS,
   STORY_EXPRESSION_PRESETS,
+  STORY_MOTION_PRESETS,
   STORY_PUPPET_PARTS,
   STORY_VISEME_CHART,
   type StoryAssetPreviewTarget,
@@ -85,9 +92,11 @@ import {
   getActiveTargetLayer,
 } from './storyLayerCurveHelpers';
 import { computeAutoTravelOffsetAtTime } from './storyWalkGait';
+import type { HeadPuppetSettings } from './rightPanel/StoryRightFaceStudio';
 import {
   computePinPathPlanPreview,
   DEFAULT_CHARACTER_PIN_METRICS,
+  normalizeSignedDeg,
   resolvePinAnchorLocals,
   type CharacterPinMetrics,
   type TargetPropBounds,
@@ -111,6 +120,8 @@ export interface StoryViewportActions {
     center: [number, number, number];
     size: [number, number, number];
   } | null;
+  inspectItemPbrChannels: (itemId: string) => StoryPbrChannelPreview[];
+  inspectItemPbrMaterials: (itemId: string) => StoryPbrMaterialSlot[];
   getSurfaceHeightBelow: (
     x: number,
     z: number,
@@ -168,8 +179,19 @@ interface StoryViewport3DProps {
   onCollisionTriggered?: (sourceItemId: string, ruleId: string) => void;
   activePinCharId?: string | null;
   pinClickMode?: 'none' | 'placeRed' | 'addWaypoint';
+  selectedPinTarget?: 'none' | 'green' | 'red';
+  onSelectPinTarget?: (target: 'none' | 'green' | 'red') => void;
   onUpdatePinPathPlan?: (charId: string, patch: Partial<StoryPinPathPlan>) => void;
   onFinishPinClickMode?: () => void;
+  headPuppet?: HeadPuppetSettings;
+  headPuppetCharId?: string | null;
+  onHeadPuppetViewportClick?: (action: 'start' | 'stop') => void;
+  previewStoryboardShot?: StoryStoryboardShot | null;
+  isPreviewingStoryboardShot?: boolean;
+  onCommitHeadPuppetFrames?: (
+    charId: string,
+    frames: { time: number; faceHeadPose: StoryFaceHeadPose }[]
+  ) => void;
 }
 
 const _raycaster = new THREE.Raycaster();
@@ -630,6 +652,183 @@ function buildLightFixtureMesh(lightDef: StoryLightItem): {
   return { group, light, bulbMat, ringMat, fixtureVisuals };
 }
 
+const PBR_CHANNEL_DEFS: { id: StoryPbrChannelId; label: string; isColor: boolean }[] = [
+  { id: 'map', label: 'Albedo / Color', isColor: true },
+  { id: 'normalMap', label: 'Normal Map', isColor: false },
+  { id: 'bumpMap', label: 'Bump Map', isColor: false },
+  { id: 'roughnessMap', label: 'Matte / Roughness', isColor: false },
+  { id: 'metalnessMap', label: 'Metalness', isColor: false },
+  { id: 'alphaMap', label: 'Alpha Map', isColor: false },
+  { id: 'aoMap', label: 'AO Map', isColor: false },
+  { id: 'emissiveMap', label: 'Emissive Map', isColor: true },
+];
+
+const gradedTextureCache = new Map<string, THREE.CanvasTexture>();
+
+function drawTextureSourceToCanvas(
+  tex: THREE.Texture,
+  maxSize = 512,
+  filterStr?: string
+): HTMLCanvasElement | null {
+  const img = tex.image as
+    | HTMLImageElement
+    | HTMLCanvasElement
+    | ImageBitmap
+    | { data?: Uint8Array | Uint8ClampedArray; width?: number; height?: number }
+    | undefined;
+  if (!img) return null;
+  const rawW = (img as { width?: number }).width ?? 0;
+  const rawH = (img as { height?: number }).height ?? 0;
+  if (rawW <= 0 || rawH <= 0) return null;
+
+  const scale = Math.min(1, maxSize / Math.max(rawW, rawH));
+  const w = Math.max(1, Math.round(rawW * scale));
+  const h = Math.max(1, Math.round(rawH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  if (filterStr) ctx.filter = filterStr;
+
+  const dataImg = img as { data?: Uint8Array | Uint8ClampedArray; width?: number; height?: number };
+  if (dataImg.data && dataImg.width && dataImg.height) {
+    const tmp = document.createElement('canvas');
+    tmp.width = dataImg.width;
+    tmp.height = dataImg.height;
+    const tctx = tmp.getContext('2d');
+    if (!tctx) return null;
+    const clamped = new Uint8ClampedArray(dataImg.data);
+    tctx.putImageData(new ImageData(clamped, dataImg.width, dataImg.height), 0, 0);
+    ctx.drawImage(tmp, 0, 0, w, h);
+  } else {
+    ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+  }
+  return canvas;
+}
+
+function buildFilterString(g: StoryPbrChannelGrade): string {
+  const b = Math.max(0.05, 1 + (g.brightness ?? 0));
+  const c = Math.max(0.05, 1 + (g.contrast ?? 0));
+  const h = g.hueDeg ?? 0;
+  const s = Math.max(0, 1 + (g.saturation ?? 0));
+  return `brightness(${b.toFixed(3)}) contrast(${c.toFixed(3)}) hue-rotate(${h.toFixed(1)}deg) saturate(${s.toFixed(3)})`;
+}
+
+function hasNonZeroGrade(g: StoryPbrChannelGrade | undefined): boolean {
+  if (!g) return false;
+  return (
+    Math.abs(g.brightness ?? 0) > 0.005 ||
+    Math.abs(g.contrast ?? 0) > 0.005 ||
+    Math.abs(g.hueDeg ?? 0) > 0.5 ||
+    Math.abs(g.saturation ?? 0) > 0.005
+  );
+}
+
+function getOrCreateGradedTexture(
+  origTex: THREE.Texture,
+  grade: StoryPbrChannelGrade,
+  isColor: boolean
+): THREE.Texture {
+  const sig = `${origTex.uuid}|${(grade.brightness ?? 0).toFixed(2)}|${(
+    grade.contrast ?? 0
+  ).toFixed(2)}|${(grade.hueDeg ?? 0).toFixed(1)}|${(grade.saturation ?? 0).toFixed(2)}`;
+  const cached = gradedTextureCache.get(sig);
+  if (cached) return cached;
+
+  const canvas = drawTextureSourceToCanvas(origTex, 512, buildFilterString(grade));
+  if (!canvas) return origTex;
+  const nextTex = new THREE.CanvasTexture(canvas);
+  nextTex.flipY = origTex.flipY;
+  nextTex.wrapS = origTex.wrapS;
+  nextTex.wrapT = origTex.wrapT;
+  nextTex.repeat.copy(origTex.repeat);
+  nextTex.offset.copy(origTex.offset);
+  nextTex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  nextTex.needsUpdate = true;
+  gradedTextureCache.set(sig, nextTex);
+  return nextTex;
+}
+
+function resolveMaterialSlotKeyAndLabel(
+  mat: THREE.MeshStandardMaterial,
+  mesh: THREE.Mesh,
+  fallbackIdx: number
+): { key: string; label: string } {
+  const rawName = (mat.name || mesh.name || `Part_${fallbackIdx}`).trim();
+  const cleanLabel = rawName
+    .replace(/^Procedural_/i, '')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim();
+  const key = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || `part_${fallbackIdx}`;
+  return { key, label: cleanLabel || `Part ${fallbackIdx}` };
+}
+
+function buildChannelPreviewsForMaterials(
+  mats: THREE.MeshStandardMaterial[]
+): StoryPbrChannelPreview[] {
+  const firstByChannel: Partial<
+    Record<StoryPbrChannelId, { tex: THREE.Texture | null; mat: THREE.MeshStandardMaterial }>
+  > = {};
+  const fallbackMat = mats[0] ?? null;
+  for (const mat of mats) {
+    const origMaps = (
+      mat.userData.__storyOrig as { maps?: Record<StoryPbrChannelId, THREE.Texture | null> } | undefined
+    )?.maps;
+    for (const ch of PBR_CHANNEL_DEFS) {
+      if (firstByChannel[ch.id]?.tex) continue;
+      const tex =
+        origMaps?.[ch.id] ??
+        ((mat as unknown as Record<string, THREE.Texture | null>)[ch.id] ?? null);
+      if (tex) {
+        firstByChannel[ch.id] = { tex, mat };
+      }
+    }
+  }
+  return PBR_CHANNEL_DEFS.map((ch) => {
+    const found = firstByChannel[ch.id];
+    const tex = found?.tex ?? null;
+    const mat = found?.mat ?? fallbackMat;
+    let thumbnailUrl: string | undefined;
+    if (tex) {
+      const c = drawTextureSourceToCanvas(tex, 96);
+      if (c) {
+        try {
+          thumbnailUrl = c.toDataURL('image/png');
+        } catch {
+          // ignore cross-origin
+        }
+      }
+    }
+    let solidHex: string | undefined;
+    let valueLabel: string | undefined;
+    if (mat) {
+      const origColor = (mat.userData.__storyOrig as { color?: THREE.Color | null } | undefined)?.color;
+      const col = origColor ?? mat.color;
+      if (ch.id === 'map' && col) solidHex = `#${col.getHexString()}`;
+      if (ch.id === 'emissiveMap' && mat.emissive) solidHex = `#${mat.emissive.getHexString()}`;
+      if (ch.id === 'roughnessMap' && typeof mat.roughness === 'number') {
+        valueLabel = `Rough ${mat.roughness.toFixed(2)}`;
+      }
+      if (ch.id === 'metalnessMap' && typeof mat.metalness === 'number') {
+        valueLabel = `Metal ${mat.metalness.toFixed(2)}`;
+      }
+      if (ch.id === 'alphaMap' && typeof mat.opacity === 'number') {
+        valueLabel = `Alpha ${mat.opacity.toFixed(2)}`;
+      }
+    }
+    return {
+      id: ch.id,
+      label: ch.label,
+      hasTexture: Boolean(tex),
+      thumbnailUrl,
+      solidHex,
+      valueLabel,
+    };
+  });
+}
+
 function applyMaterialLookOverrides(
   root: THREE.Object3D,
   item: StorySceneItem,
@@ -640,6 +839,7 @@ function applyMaterialLookOverrides(
   const explicitColor = hasExplicitTint ? new THREE.Color(item.styleTint!) : null;
   const woodColor = new THREE.Color('#B7793F');
 
+  let matAutoIdx = 0;
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.material) return;
@@ -647,12 +847,31 @@ function applyMaterialLookOverrides(
     mats.forEach((rawMat) => {
       const mat = rawMat as THREE.MeshStandardMaterial;
       if (!mat || typeof mat !== 'object') return;
+      matAutoIdx += 1;
+      if (!mat.userData.__storyMatKey) {
+        mat.userData.__storyMatKey = resolveMaterialSlotKeyAndLabel(mat, mesh, matAutoIdx).key;
+      }
+      const slotKey = mat.userData.__storyMatKey as string;
       if (!mat.userData.__storyOrig) {
         mat.userData.__storyOrig = {
           color: mat.color ? mat.color.clone() : null,
           roughness: typeof mat.roughness === 'number' ? mat.roughness : 0.65,
           metalness: typeof mat.metalness === 'number' ? mat.metalness : 0.08,
           envMapIntensity: typeof mat.envMapIntensity === 'number' ? mat.envMapIntensity : 1,
+          opacity: typeof mat.opacity === 'number' ? mat.opacity : 1,
+          transparent: Boolean(mat.transparent),
+          normalScale: mat.normalScale ? mat.normalScale.clone() : null,
+          bumpScale: typeof mat.bumpScale === 'number' ? mat.bumpScale : 1,
+          maps: {
+            map: mat.map ?? null,
+            normalMap: mat.normalMap ?? null,
+            bumpMap: mat.bumpMap ?? null,
+            roughnessMap: mat.roughnessMap ?? null,
+            metalnessMap: mat.metalnessMap ?? null,
+            alphaMap: mat.alphaMap ?? null,
+            aoMap: mat.aoMap ?? null,
+            emissiveMap: mat.emissiveMap ?? null,
+          } as Record<StoryPbrChannelId, THREE.Texture | null>,
         };
       }
       const orig = mat.userData.__storyOrig as {
@@ -660,7 +879,30 @@ function applyMaterialLookOverrides(
         roughness: number;
         metalness: number;
         envMapIntensity: number;
+        opacity: number;
+        transparent: boolean;
+        normalScale: THREE.Vector2 | null;
+        bumpScale: number;
+        maps: Record<StoryPbrChannelId, THREE.Texture | null>;
       };
+
+      const globalGrades = item.pbrChannelGrades ?? {};
+      const partGrades = item.pbrMaterialGrades?.[slotKey] ?? {};
+      const grades: Partial<Record<StoryPbrChannelId, StoryPbrChannelGrade>> = { ...globalGrades };
+      for (const ch of PBR_CHANNEL_DEFS) {
+        if (partGrades[ch.id] && hasNonZeroGrade(partGrades[ch.id])) {
+          grades[ch.id] = partGrades[ch.id];
+        }
+      }
+      for (const ch of PBR_CHANNEL_DEFS) {
+        const origTex = orig.maps[ch.id];
+        const chGrade = grades[ch.id];
+        if (origTex) {
+          (mat as unknown as Record<string, THREE.Texture | null>)[ch.id] = hasNonZeroGrade(chGrade)
+            ? getOrCreateGradedTexture(origTex, chGrade!, ch.isColor)
+            : origTex;
+        }
+      }
 
       if (mat.color && orig.color) {
         if (explicitColor) {
@@ -670,10 +912,28 @@ function applyMaterialLookOverrides(
         } else {
           mat.color.copy(orig.color);
         }
+        const mapGrade = grades.map;
+        if (!orig.maps.map && hasNonZeroGrade(mapGrade)) {
+          const hsl = { h: 0, s: 0, l: 0 };
+          mat.color.getHSL(hsl);
+          hsl.h = ((hsl.h + (mapGrade?.hueDeg ?? 0) / 360) % 1 + 1) % 1;
+          hsl.s = THREE.MathUtils.clamp(hsl.s * (1 + (mapGrade?.saturation ?? 0)), 0, 1);
+          const cFac = 1 + (mapGrade?.contrast ?? 0);
+          const bOff = (mapGrade?.brightness ?? 0) * 0.45;
+          hsl.l = THREE.MathUtils.clamp((hsl.l - 0.5) * cFac + 0.5 + bOff, 0, 1);
+          mat.color.setHSL(hsl.h, hsl.s, hsl.l);
+        }
       }
 
       if (typeof mat.roughness === 'number') {
         let targetRough = item.roughness ?? orig.roughness;
+        if (!orig.maps.roughnessMap && grades.roughnessMap?.brightness) {
+          targetRough = THREE.MathUtils.clamp(
+            targetRough + grades.roughnessMap.brightness * 0.5,
+            0.04,
+            1
+          );
+        }
         let targetMetal = orig.metalness;
         if (finish === 'matteClay') {
           targetRough = Math.max(targetRough, 0.88);
@@ -708,6 +968,22 @@ function applyMaterialLookOverrides(
             : renderStyle === 'matte'
             ? 0.45
             : orig.envMapIntensity;
+      }
+
+      if (mat.normalScale && orig.normalScale) {
+        const nBoost = 1 + (grades.normalMap?.contrast ?? 0) * 0.8 + (grades.normalMap?.brightness ?? 0) * 0.5;
+        mat.normalScale.copy(orig.normalScale).multiplyScalar(Math.max(0, nBoost));
+      }
+      if (typeof mat.bumpScale === 'number') {
+        const bBoost = 1 + (grades.bumpMap?.contrast ?? 0) * 0.8 + (grades.bumpMap?.brightness ?? 0) * 0.5;
+        mat.bumpScale = orig.bumpScale * Math.max(0, bBoost);
+      }
+      if (!orig.maps.alphaMap && grades.alphaMap && hasNonZeroGrade(grades.alphaMap)) {
+        mat.opacity = THREE.MathUtils.clamp(orig.opacity + (grades.alphaMap.brightness ?? 0) * 0.85, 0.05, 1);
+        mat.transparent = mat.opacity < 0.99 || orig.transparent;
+      } else {
+        mat.opacity = orig.opacity;
+        mat.transparent = orig.transparent;
       }
       mat.needsUpdate = true;
     });
@@ -1039,8 +1315,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onCollisionTriggered,
   activePinCharId = null,
   pinClickMode = 'none',
+  selectedPinTarget = 'none',
+  onSelectPinTarget,
   onUpdatePinPathPlan,
   onFinishPinClickMode,
+  headPuppet,
+  headPuppetCharId = null,
+  onHeadPuppetViewportClick,
+  previewStoryboardShot = null,
+  isPreviewingStoryboardShot = false,
+  onCommitHeadPuppetFrames,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
 
@@ -1073,8 +1357,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onCollisionTriggered,
     activePinCharId,
     pinClickMode,
+    selectedPinTarget,
+    onSelectPinTarget,
     onUpdatePinPathPlan,
     onFinishPinClickMode,
+    headPuppet,
+    headPuppetCharId,
+    onHeadPuppetViewportClick,
+    previewStoryboardShot,
+    isPreviewingStoryboardShot,
+    onCommitHeadPuppetFrames,
   });
 
   stateRef.current = {
@@ -1106,9 +1398,39 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onCollisionTriggered,
     activePinCharId,
     pinClickMode,
+    selectedPinTarget,
+    onSelectPinTarget,
     onUpdatePinPathPlan,
     onFinishPinClickMode,
+    headPuppet,
+    headPuppetCharId,
+    onHeadPuppetViewportClick,
+    previewStoryboardShot,
+    isPreviewingStoryboardShot,
+    onCommitHeadPuppetFrames,
   };
+
+  const headPuppetRuntimeRef = useRef<{
+    cursorNx: number;
+    cursorNy: number;
+    curTiltFB: number;
+    curTurnLR: number;
+    curTiltLR: number;
+    lastMode: string;
+    lastRecTime: number;
+    recordedCharId: string | null;
+    recordedFrames: { time: number; faceHeadPose: StoryFaceHeadPose }[];
+  }>({
+    cursorNx: 0,
+    cursorNy: 0,
+    curTiltFB: 0,
+    curTurnLR: 0,
+    curTiltLR: 0,
+    lastMode: 'off',
+    lastRecTime: -1,
+    recordedCharId: null,
+    recordedFrames: [],
+  });
 
   const stageRef = useRef<{
     renderer: WebGPURenderer;
@@ -1231,6 +1553,60 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         refs.controls.update();
         refs.controls.enableDamping = prevDamp;
 
+        if (angle === 'H') {
+          const cur = stateRef.current;
+          const selectedCharId = cur.selectedIds.find((id) => {
+            const it = cur.sceneState.items.find((x) => x.id === id);
+            return it?.kind === 'character' && refs.itemGroups.has(id);
+          });
+          const fallbackChar = cur.sceneState.items.find(
+            (i) => i.kind === 'character' && refs.itemGroups.has(i.id)
+          );
+          const charId = selectedCharId ?? fallbackChar?.id;
+          const charEntry = charId ? refs.itemGroups.get(charId) : undefined;
+          const charItem = charId
+            ? cur.sceneState.items.find((i) => i.id === charId)
+            : undefined;
+          if (charEntry) {
+            const scaleY = Math.max(0.35, charItem?.scale[1] ?? 1);
+            charEntry.group.updateMatrixWorld(true);
+            _box.setFromObject(charEntry.group);
+            const headBone = resolveCharacterBoneNode(charEntry, 'head');
+            const headTarget = new THREE.Vector3();
+            if (headBone) {
+              headBone.getWorldPosition(headTarget);
+              // headBone sits at the neck/base of the skull; lift target toward the center of the head
+              headTarget.y += 0.18 * scaleY;
+              if (!_box.isEmpty()) {
+                headTarget.y = Math.max(headTarget.y, _box.max.y - 0.2 * scaleY);
+              }
+            } else if (!_box.isEmpty()) {
+              headTarget.set(
+                (_box.min.x + _box.max.x) * 0.5,
+                _box.max.y - 0.22 * scaleY,
+                (_box.min.z + _box.max.z) * 0.5
+              );
+            } else {
+              headTarget.copy(charEntry.group.position);
+              headTarget.y += 1.62 * scaleY;
+            }
+            const fwd = new THREE.Vector3(0, 0, 1)
+              .applyQuaternion(charEntry.group.quaternion)
+              .setY(0);
+            if (fwd.lengthSq() < 1e-5) fwd.set(0, 0, 1);
+            fwd.normalize();
+            const headDist = 1.45 * scaleY;
+            refs.camGoalTarget = headTarget;
+            refs.camGoalPos = new THREE.Vector3(
+              headTarget.x + fwd.x * headDist,
+              headTarget.y + 0.06 * scaleY,
+              headTarget.z + fwd.z * headDist
+            );
+            refs.camGoalDist = headDist;
+            return;
+          }
+        }
+
         const target = refs.controls.target.clone();
         const dist = Math.max(1.4, refs.camera.position.distanceTo(target));
         let gx = 0;
@@ -1344,6 +1720,122 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           center: [r2(_boxCenter.x), r2(_boxCenter.y), r2(_boxCenter.z)],
           size: [r2(_boxSize.x), r2(_boxSize.y), r2(_boxSize.z)],
         };
+      },
+      inspectItemPbrMaterials: (itemId: string): StoryPbrMaterialSlot[] => {
+        const refs = stageRef.current;
+        const entry = refs?.itemGroups.get(itemId);
+        if (!entry) return [];
+        const allMats: THREE.MeshStandardMaterial[] = [];
+        const bySlot = new Map<string, { label: string; mats: THREE.MeshStandardMaterial[] }>();
+        let idx = 0;
+        entry.group.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh || !mesh.material) return;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const rawMat of mats) {
+            const mat = rawMat as THREE.MeshStandardMaterial;
+            if (!mat || typeof mat !== 'object') continue;
+            idx += 1;
+            allMats.push(mat);
+            const info = resolveMaterialSlotKeyAndLabel(mat, mesh, idx);
+            const key = (mat.userData.__storyMatKey as string) || info.key;
+            mat.userData.__storyMatKey = key;
+            const existing = bySlot.get(key);
+            if (existing) {
+              if (!existing.mats.includes(mat)) existing.mats.push(mat);
+            } else {
+              bySlot.set(key, { label: info.label, mats: [mat] });
+            }
+          }
+        });
+        const slots: StoryPbrMaterialSlot[] = [
+          {
+            key: '__all__',
+            label: `All Parts (${bySlot.size})`,
+            channels: buildChannelPreviewsForMaterials(allMats),
+          },
+        ];
+        bySlot.forEach((val, key) => {
+          slots.push({
+            key,
+            label: val.label,
+            channels: buildChannelPreviewsForMaterials(val.mats),
+          });
+        });
+        return slots;
+      },
+      inspectItemPbrChannels: (itemId: string): StoryPbrChannelPreview[] => {
+        const refs = stageRef.current;
+        const entry = refs?.itemGroups.get(itemId);
+        if (!entry) {
+          return PBR_CHANNEL_DEFS.map((d) => ({
+            id: d.id,
+            label: d.label,
+            hasTexture: false,
+          }));
+        }
+        const firstMatByChannel: Partial<
+          Record<StoryPbrChannelId, { tex: THREE.Texture | null; mat: THREE.MeshStandardMaterial }>
+        > = {};
+        let fallbackMat: THREE.MeshStandardMaterial | null = null;
+        entry.group.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh || !mesh.material) return;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const rawMat of mats) {
+            const mat = rawMat as THREE.MeshStandardMaterial;
+            if (!mat || typeof mat !== 'object') continue;
+            if (!fallbackMat) fallbackMat = mat;
+            const origMaps = (mat.userData.__storyOrig as { maps?: Record<StoryPbrChannelId, THREE.Texture | null> } | undefined)?.maps;
+            for (const ch of PBR_CHANNEL_DEFS) {
+              if (firstMatByChannel[ch.id]?.tex) continue;
+              const tex = origMaps?.[ch.id] ?? ((mat as unknown as Record<string, THREE.Texture | null>)[ch.id] ?? null);
+              if (tex) {
+                firstMatByChannel[ch.id] = { tex, mat };
+              }
+            }
+          }
+        });
+
+        return PBR_CHANNEL_DEFS.map((ch) => {
+          const found = firstMatByChannel[ch.id];
+          const tex = found?.tex ?? null;
+          const mat = found?.mat ?? fallbackMat;
+          let thumbnailUrl: string | undefined;
+          if (tex) {
+            const c = drawTextureSourceToCanvas(tex, 96);
+            if (c) {
+              try {
+                thumbnailUrl = c.toDataURL('image/png');
+              } catch {
+                // cross-origin canvas fallback
+              }
+            }
+          }
+          let solidHex: string | undefined;
+          let valueLabel: string | undefined;
+          if (mat) {
+            if (ch.id === 'map' && mat.color) solidHex = `#${mat.color.getHexString()}`;
+            if (ch.id === 'emissiveMap' && mat.emissive) solidHex = `#${mat.emissive.getHexString()}`;
+            if (ch.id === 'roughnessMap' && typeof mat.roughness === 'number') {
+              valueLabel = `Rough ${mat.roughness.toFixed(2)}`;
+            }
+            if (ch.id === 'metalnessMap' && typeof mat.metalness === 'number') {
+              valueLabel = `Metal ${mat.metalness.toFixed(2)}`;
+            }
+            if (ch.id === 'alphaMap' && typeof mat.opacity === 'number') {
+              valueLabel = `Alpha ${mat.opacity.toFixed(2)}`;
+            }
+          }
+          return {
+            id: ch.id,
+            label: ch.label,
+            hasTexture: Boolean(tex),
+            thumbnailUrl,
+            solidHex,
+            valueLabel,
+          };
+        });
       },
       getSurfaceHeightBelow: (x: number, z: number, startY = 20, excludeItemId?: string) => {
         const refs = stageRef.current;
@@ -2079,6 +2571,59 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       const lightId = obj.userData.storyLightId as string | undefined;
       const camId = obj.userData.storyCameraId as string | undefined;
 
+      if (obj === refs.pinRig.redCross && cur.onUpdatePinPathPlan) {
+        const pinCharId =
+          cur.activePinCharId ??
+          cur.selectedIds.find((id) => Boolean(cur.sceneState.pinPathPlans?.[id])) ??
+          null;
+        if (!pinCharId) return;
+        cur.onUpdatePinPathPlan(pinCharId, {
+          redTargetPos: [
+            round2(obj.position.x),
+            Math.max(0, round2(obj.position.y)),
+            round2(obj.position.z),
+          ],
+          redTargetYawDeg: round1(
+            normalizeSignedDeg(THREE.MathUtils.radToDeg(obj.rotation.y))
+          ),
+        });
+        return;
+      }
+
+      if (obj === refs.pinRig.greenCross && cur.onUpdatePinPathPlan) {
+        const pinCharId =
+          cur.activePinCharId ??
+          cur.selectedIds.find((id) => Boolean(cur.sceneState.pinPathPlans?.[id])) ??
+          null;
+        const plan = pinCharId ? cur.sceneState.pinPathPlans?.[pinCharId] : undefined;
+        const pinCharEntry = pinCharId ? refs.itemGroups.get(pinCharId) : undefined;
+        if (!pinCharId || !plan || !pinCharEntry) return;
+        if (refs.transformControls.mode === 'rotate') {
+          const greenYawOffsetDeg = round1(
+            normalizeSignedDeg(
+              THREE.MathUtils.radToDeg(obj.rotation.y - pinCharEntry.group.rotation.y)
+            )
+          );
+          cur.onUpdatePinPathPlan(pinCharId, { greenYawOffsetDeg });
+        } else {
+          // Compute delta relative to base standing anchor in character-local space
+          const baseWorld = obj.userData.baseAnchorWorld as THREE.Vector3 | undefined;
+          if (baseWorld) {
+            _localPos.copy(obj.position).sub(baseWorld);
+            _charWorldQuatInv.copy(pinCharEntry.group.quaternion).invert();
+            _localPos.applyQuaternion(_charWorldQuatInv);
+            cur.onUpdatePinPathPlan(pinCharId, {
+              greenLocalOffset: [
+                round2(_localPos.x),
+                round2(_localPos.y),
+                round2(_localPos.z),
+              ],
+            });
+          }
+        }
+        return;
+      }
+
       if (obj.userData.isBoneProxy && cur.selectedPuppetPart) {
         const primaryId = cur.selectedIds[0];
         if (!primaryId) return;
@@ -2153,6 +2698,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           charId: string;
           waypointIdx: number;
           isAutoPromote: boolean;
+          virtualJoints?: [number, number][];
         }
       | {
           kind: 'redPin';
@@ -2222,6 +2768,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       const hasOrbitMod = ev.ctrlKey || ev.metaKey || ev.shiftKey;
       const wantsPan = stateRef.current.panMode || ev.ctrlKey;
       const cur = stateRef.current;
+      if (ev.button === 0 && cur.headPuppet?.mode === 'armed') {
+        ev.stopPropagation();
+        ev.preventDefault();
+        cur.onHeadPuppetViewportClick?.('start');
+        return;
+      }
+      if (ev.button === 0 && cur.headPuppet?.mode === 'record') {
+        ev.stopPropagation();
+        ev.preventDefault();
+        cur.onHeadPuppetViewportClick?.('stop');
+        return;
+      }
       const gizmoAxis = (refs.transformControls as unknown as { axis?: string | null })?.axis;
 
       // Dragging Red Target Pin or Waypoint Handle in 3D Viewport
@@ -2260,6 +2818,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   charId: pinCharId,
                   waypointIdx: wpIdx,
                   isAutoPromote: Boolean(hitMesh.userData.isAutoDetour),
+                  virtualJoints: Array.isArray(hitMesh.userData.virtualJoints)
+                    ? (hitMesh.userData.virtualJoints as [number, number][])
+                    : undefined,
                 };
                 refs.gizmoDragging = true;
                 if (refs.controls) refs.controls.enabled = false;
@@ -2269,8 +2830,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             }
           }
 
+          const greenHits = _raycaster.intersectObject(refs.pinRig.greenCross, true);
+          if (greenHits.length > 0 && cur.onSelectPinTarget) {
+            cur.onSelectPinTarget(cur.selectedPinTarget === 'green' ? 'none' : 'green');
+            ev.stopPropagation();
+            return;
+          }
+
           const redHits = _raycaster.intersectObject(refs.pinRig.redCross, true);
           if (redHits.length > 0) {
+            cur.onSelectPinTarget?.('red');
             pinDragState = {
               kind: 'redPin',
               charId: pinCharId,
@@ -2349,6 +2918,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     };
 
     const onWindowPointerMove = (ev: PointerEvent) => {
+      if (stateRef.current.headPuppet && stateRef.current.headPuppet.mode !== 'off') {
+        const rect = refs.renderer.domElement.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const halfW = Math.max(120, rect.width * 0.5);
+        const halfH = Math.max(120, rect.height * 0.5);
+        headPuppetRuntimeRef.current.cursorNx = THREE.MathUtils.clamp((ev.clientX - cx) / halfW, -1, 1);
+        headPuppetRuntimeRef.current.cursorNy = THREE.MathUtils.clamp((ev.clientY - cy) / halfH, -1, 1);
+      }
+
       if (pinDragState) {
         const cur = stateRef.current;
         const plan = cur.sceneState.pinPathPlans?.[pinDragState.charId];
@@ -2363,8 +2942,17 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             const wz = Number(THREE.MathUtils.clamp(_groundHit.z, -30, 30).toFixed(2));
             const nextWaypoints = [...plan.waypoints];
             if (pinDragState.isAutoPromote && nextWaypoints.length === 0) {
-              nextWaypoints.push([wx, wz]);
-              pinDragState.waypointIdx = 0;
+              if (pinDragState.virtualJoints && pinDragState.virtualJoints.length > 0) {
+                for (const vj of pinDragState.virtualJoints) {
+                  nextWaypoints.push([vj[0], vj[1]]);
+                }
+                const targetIdx = clampNum(pinDragState.waypointIdx, 0, nextWaypoints.length - 1);
+                nextWaypoints[targetIdx] = [wx, wz];
+                pinDragState.waypointIdx = targetIdx;
+              } else {
+                nextWaypoints.push([wx, wz]);
+                pinDragState.waypointIdx = 0;
+              }
               pinDragState.isAutoPromote = false;
             } else if (pinDragState.waypointIdx >= 0 && pinDragState.waypointIdx < nextWaypoints.length) {
               nextWaypoints[pinDragState.waypointIdx] = [wx, wz];
@@ -2583,7 +3171,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         if (activeCamDef?.followItemId && activeCamDef.followOffset) {
           const fEntry = refs.itemGroups.get(activeCamDef.followItemId);
           if (fEntry) {
-            const yaw = fEntry.group.rotation.y;
+            const yaw = activeCamDef.id.startsWith('cam_ai_') ? 0 : fEntry.group.rotation.y;
             const fwdX = Math.sin(yaw);
             const fwdZ = Math.cos(yaw);
             const rightX = Math.cos(yaw);
@@ -2928,7 +3516,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
           // Update surface material overrides if needed
           if (item.kind === 'object') {
-            const matSig = `${item.styleTint ?? ''}|${item.roughness ?? ''}|${item.textureStyle ?? ''}|${look.renderStyle}`;
+            const matSig = `${item.styleTint ?? ''}|${item.roughness ?? ''}|${item.textureStyle ?? ''}|${look.renderStyle}|${JSON.stringify(item.pbrChannelGrades ?? null)}|${JSON.stringify(item.pbrMaterialGrades ?? null)}`;
             if (entry.lastMatSig !== matSig) {
               applyMaterialLookOverrides(entry.group, item, look.renderStyle);
               entry.lastMatSig = matSig;
@@ -2993,18 +3581,119 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               cur.playhead,
               cur.sceneState.duration
             );
+            const activeShot =
+              cur.previewStoryboardShot &&
+              (cur.previewStoryboardShot.characterId === item.id ||
+                (!cur.previewStoryboardShot.characterId &&
+                  cur.sceneState.items.find((x) => x.kind === 'character')?.id === item.id))
+                ? cur.previewStoryboardShot
+                : null;
+            if (activeShot) {
+              const shotPreset = STORY_MOTION_PRESETS.find((m) => m.id === activeShot.motionPresetId);
+              if (shotPreset) {
+                evalMotion.slot = shotPreset.slot;
+                evalMotion.speed = activeShot.motionSpeed;
+              }
+              evalMotion.expressionId = activeShot.expressionId;
+              evalMotion.faceHeadPose = {
+                tiltLRDeg: activeShot.headTiltLRDeg ?? 0,
+                tiltFBDeg: activeShot.headTiltFBDeg ?? 0,
+                turnLRDeg: activeShot.headTurnLRDeg ?? 0,
+              };
+              if (activeShot.targetPropId && !cur.isPlaying) {
+                const propEntry = refs.itemGroups.get(activeShot.targetPropId);
+                if (propEntry) {
+                  propEntry.group.updateMatrixWorld(true);
+                  _box.setFromObject(propEntry.group);
+                  _box.getCenter(_boxCenter);
+                  _box.getSize(_boxSize);
+                  const rawSide =
+                    activeShot.propSide ??
+                    (activeShot.motionPresetId === 'mot_sit' ? 'onTop' : 'front');
+                  const side =
+                    activeShot.motionPresetId !== 'mot_sit' && rawSide === 'onTop'
+                      ? 'front'
+                      : rawSide;
+                  const off = activeShot.propOffset ?? [0, 0, 0];
+                  const padZ = Math.max(0.55, _boxSize.z * 0.5 + 0.45);
+                  const padX = Math.max(0.55, _boxSize.x * 0.5 + 0.45);
+                  let px = _boxCenter.x;
+                  let py = 0;
+                  let pz = _boxCenter.z;
+                  if (side === 'onTop') {
+                    py = Math.max(0, _box.max.y - 0.12);
+                  } else if (side === 'behind') {
+                    pz -= padZ;
+                  } else if (side === 'left') {
+                    px -= padX;
+                  } else if (side === 'right') {
+                    px += padX;
+                  } else {
+                    pz += padZ;
+                  }
+                  px += off[0];
+                  py += off[1];
+                  pz += off[2];
+                  entry.group.position.set(px, py, pz);
+                  if (side === 'onTop') {
+                    entry.group.rotation.y = propEntry.group.rotation.y;
+                  } else {
+                    entry.group.rotation.y = Math.atan2(_boxCenter.x - px, _boxCenter.z - pz);
+                  }
+                }
+              }
+            }
             const life = item.livingLife ?? createDefaultLivingLife();
             const showTimeSec = cur.playhead * cur.sceneState.duration;
 
             // Facial expression + Viseme / Dialogue Performance / Living-Life Saccades & Look-At
             if (rig) {
+              const teethSig = JSON.stringify(item.faceTeethConfig ?? null);
+              if (entry.group.userData._lastTeethSig !== teethSig) {
+                entry.group.userData._lastTeethSig = teethSig;
+                const curRigSettings = rig.getFaceRigSettings();
+                if (curRigSettings) {
+                  if (!entry.group.userData._baseTeethSettings) {
+                    entry.group.userData._baseTeethSettings = {
+                      upperTeethStyle: curRigSettings.upperTeethStyle,
+                      lowerTeethStyle: curRigSettings.lowerTeethStyle,
+                      upperTeethGap: curRigSettings.upperTeethGap,
+                      lowerTeethGap: curRigSettings.lowerTeethGap,
+                      buckTeethSize: curRigSettings.buckTeethSize,
+                      buckTeethTopWidth: curRigSettings.buckTeethTopWidth,
+                      buckTeethBottomWidth: curRigSettings.buckTeethBottomWidth,
+                      buckTeethFlatness: curRigSettings.buckTeethFlatness,
+                      fangSharpness: curRigSettings.fangSharpness,
+                      fangSize: curRigSettings.fangSize,
+                      lowerBuckTeethSize: curRigSettings.lowerBuckTeethSize,
+                      lowerBuckTeethTopWidth: curRigSettings.lowerBuckTeethTopWidth,
+                      lowerBuckTeethBottomWidth: curRigSettings.lowerBuckTeethBottomWidth,
+                      lowerBuckTeethFlatness: curRigSettings.lowerBuckTeethFlatness,
+                      lowerFangSharpness: curRigSettings.lowerFangSharpness,
+                      lowerFangSize: curRigSettings.lowerFangSize,
+                    };
+                  }
+                  rig.updateFaceRigSettings({
+                    ...entry.group.userData._baseTeethSettings,
+                    ...(item.faceTeethConfig ?? {}),
+                  });
+                }
+              }
+
               const expPreset = STORY_EXPRESSION_PRESETS.find(
                 (e) => e.id === evalMotion.expressionId
               );
               const moodDef = MOOD_PRESETS.find(
                 (m) => m.id === (expPreset?.moodId ?? 'neutral')
               );
-              const faceParams = moodDef ? { ...DEFAULT_FACE, ...moodDef.face } : { ...DEFAULT_FACE };
+              const expCustomOverride =
+                cur.sceneState.customExpressionOverrides?.[evalMotion.expressionId] ?? {};
+              const faceParams = {
+                ...DEFAULT_FACE,
+                ...(moodDef?.face ?? {}),
+                ...expCustomOverride,
+                ...(evalMotion.faceParams ?? item.faceParams ?? {}),
+              };
 
               let mouthShape: MouthShape = { ...NEUTRAL_MOUTH };
               let isSpeaking = false;
@@ -3202,7 +3891,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             inst.proceduralRig?.setHandTestOverride(evalMotion.handPoses ?? item.handPoses ?? null);
             const activeBlendIn = evalMotion.activeStep?.blendIn ?? 0.28;
             const realStepDt = cur.isPlaying ? dt : 0.016;
-            const hasMotionChain = (item.motionChain?.length ?? 0) > 0;
+            const hasMotionChain = (item.motionChain?.length ?? 0) > 0 && !activeShot;
 
             if (hasMotionChain && inst.evaluateDeterministicAtTime) {
               // Deterministic evaluation for Motion Chain clips during BOTH Play and Scrub:
@@ -3274,11 +3963,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   inst.setTestOverride(null);
                 }
                 inst.update(0, evalMotion.speed);
-              } else if (cur.isPlaying) {
+              } else if (cur.isPlaying || (activeShot && cur.isPreviewingStoryboardShot)) {
                 inst.setTestOverride(null);
                 const withinClip =
-                  cur.playhead >= item.clipStart &&
-                  cur.playhead <= item.clipStart + item.clipDuration;
+                  Boolean(activeShot && cur.isPreviewingStoryboardShot) ||
+                  (cur.playhead >= item.clipStart &&
+                    cur.playhead <= item.clipStart + item.clipDuration);
                 inst.update(withinClip ? dt : 0, evalMotion.speed);
               } else {
                 const preset = inst.proceduralRig?.getDefaultPresetForSlot(evalMotion.slot);
@@ -3407,6 +4097,181 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 boneNode.position.x += jPose.offsetX;
                 boneNode.position.y += extraY;
                 boneNode.position.z += jPose.offsetZ;
+              }
+            }
+
+            // Apply Face Studio / Expression Head Tilt, Turn & Upright Shift (+ Live Head Puppet)
+            const fhp = evalMotion.faceHeadPose ?? item.faceHeadPose;
+            let tiltFB = fhp?.tiltFBDeg ?? 0;
+            let turnLR = fhp?.turnLRDeg ?? 0;
+            let tiltLR = fhp?.tiltLRDeg ?? 0;
+            const shiftFB = fhp?.shiftFB ?? 0;
+            const shiftLR = fhp?.shiftLR ?? 0;
+
+            const hpCfg = cur.headPuppet;
+            const hpRt = headPuppetRuntimeRef.current;
+            if (hpCfg && item.id === cur.headPuppetCharId) {
+              if (hpRt.lastMode === 'record' && hpCfg.mode !== 'record') {
+                if (hpRt.recordedCharId && hpRt.recordedFrames.length > 0) {
+                  const flushed = [...hpRt.recordedFrames];
+                  const flushCharId = hpRt.recordedCharId;
+                  hpRt.recordedFrames = [];
+                  hpRt.recordedCharId = null;
+                  hpRt.lastRecTime = -1;
+                  queueMicrotask(() => cur.onCommitHeadPuppetFrames?.(flushCharId, flushed));
+                }
+              }
+              if (hpCfg.mode === 'record' && hpRt.lastMode !== 'record') {
+                hpRt.recordedFrames = [];
+                hpRt.recordedCharId = item.id;
+                hpRt.lastRecTime = -1;
+              }
+              hpRt.lastMode = hpCfg.mode;
+
+              if (hpCfg.mode !== 'off') {
+                const targetTurn = hpCfg.lockTurn ? 0 : hpRt.cursorNx * 48 * hpCfg.range;
+                const targetTiltFB = hpCfg.lockTilt ? 0 : hpRt.cursorNy * 32 * hpCfg.range;
+                const targetTiltLR = hpCfg.lockTilt ? 0 : -hpRt.cursorNx * 12 * hpCfg.range;
+                const dampAlpha = 1 - Math.exp(-dt / Math.max(0.02, hpCfg.smoothing));
+                hpRt.curTurnLR += (targetTurn - hpRt.curTurnLR) * dampAlpha;
+                hpRt.curTiltFB += (targetTiltFB - hpRt.curTiltFB) * dampAlpha;
+                hpRt.curTiltLR += (targetTiltLR - hpRt.curTiltLR) * dampAlpha;
+
+                tiltFB += hpRt.curTiltFB;
+                turnLR += hpRt.curTurnLR;
+                tiltLR += hpRt.curTiltLR;
+
+                if (hpCfg.mode === 'record' && cur.isPlaying) {
+                  const recT = Number(cur.playhead.toFixed(3));
+                  const secSinceLast =
+                    hpRt.lastRecTime < 0
+                      ? 999
+                      : Math.abs(recT - hpRt.lastRecTime) * Math.max(1, cur.sceneState.duration);
+                  if (secSinceLast >= 0.065) {
+                    hpRt.lastRecTime = recT;
+                    hpRt.recordedFrames.push({
+                      time: recT,
+                      faceHeadPose: {
+                        tiltFBDeg: Number(hpRt.curTiltFB.toFixed(2)),
+                        turnLRDeg: Number(hpRt.curTurnLR.toFixed(2)),
+                        tiltLRDeg: Number(hpRt.curTiltLR.toFixed(2)),
+                      },
+                    });
+                  }
+                }
+              }
+            }
+
+            if (
+              Math.abs(tiltFB) > 0.01 ||
+              Math.abs(turnLR) > 0.01 ||
+              Math.abs(tiltLR) > 0.01
+            ) {
+              if (rig) {
+                rig.applyCharSpaceAdditiveBoneAngles('head', [tiltFB, turnLR, tiltLR]);
+              } else {
+                const headBone = resolveCharacterBoneNode(entry, 'head');
+                if (headBone) {
+                  _localEuler.set(
+                    THREE.MathUtils.degToRad(tiltFB),
+                    THREE.MathUtils.degToRad(turnLR),
+                    THREE.MathUtils.degToRad(tiltLR),
+                    'XYZ'
+                  );
+                  _localQuat.setFromEuler(_localEuler);
+                  headBone.quaternion.multiply(_localQuat);
+                }
+              }
+            }
+            if (Math.abs(shiftFB) > 0.0005 || Math.abs(shiftLR) > 0.0005) {
+              const headBone = resolveCharacterBoneNode(entry, 'head');
+              if (headBone) {
+                if (!entry.restBonePositions.has('head')) {
+                  entry.restBonePositions.set('head', headBone.position.clone());
+                }
+                headBone.position.x += shiftLR;
+                headBone.position.z += shiftFB;
+              }
+            }
+
+            // Automatic procedural leg-lift when stepping over selected Pin Path obstacles
+            const charPinPlan = cur.sceneState.pinPathPlans?.[item.id];
+            if (
+              charPinPlan?.enabled &&
+              charPinPlan.stepOverItemIds &&
+              charPinPlan.stepOverItemIds.length > 0 &&
+              (evalMotion.slot === 'walk' ||
+                evalMotion.slot === 'run' ||
+                evalMotion.slot === 'sneak')
+            ) {
+              const charX = entry.group.position.x;
+              const charZ = entry.group.position.z;
+              let maxProx = 0;
+              let obsScale = 1;
+              for (const obsId of charPinPlan.stepOverItemIds) {
+                const obsEntry = refs.itemGroups.get(obsId);
+                if (!obsEntry || !obsEntry.group.visible) continue;
+                obsEntry.group.updateMatrixWorld(true);
+                _box.setFromObject(obsEntry.group);
+                if (_box.isEmpty()) continue;
+                const dx = Math.max(_box.min.x - charX, 0, charX - _box.max.x);
+                const dz = Math.max(_box.min.z - charZ, 0, charZ - _box.max.z);
+                const dist = Math.hypot(dx, dz);
+                const radius = 0.55;
+                if (dist < radius) {
+                  const t = 1 - dist / radius;
+                  const prox = t * t * (3 - 2 * t);
+                  if (prox > maxProx) {
+                    maxProx = prox;
+                    const obsH = Math.max(0.1, _box.max.y - _box.min.y);
+                    obsScale = THREE.MathUtils.clamp(obsH / 0.35, 0.55, 1.45);
+                  }
+                }
+              }
+
+              if (maxProx > 0.01) {
+                const lFootNode = resolveCharacterBoneNode(entry, 'leftFoot');
+                const rFootNode = resolveCharacterBoneNode(entry, 'rightFoot');
+                let leftWeight = 0.5;
+                if (lFootNode && rFootNode) {
+                  lFootNode.getWorldPosition(_jointWorldPos);
+                  const lY = _jointWorldPos.y;
+                  rFootNode.getWorldPosition(_jointWorldPos);
+                  const rY = _jointWorldPos.y;
+                  leftWeight = THREE.MathUtils.clamp((lY - rY) * 16 + 0.5, 0, 1);
+                }
+                const rightWeight = 1 - leftWeight;
+                const applyLegLift = (side: 'left' | 'right', w: number) => {
+                  if (w <= 0.02) return;
+                  const strength = maxProx * obsScale * w;
+                  const upperRole: RigBoneRole = side === 'left' ? 'leftUpperLeg' : 'rightUpperLeg';
+                  const lowerRole: RigBoneRole = side === 'left' ? 'leftLowerLeg' : 'rightLowerLeg';
+                  const footRole: RigBoneRole = side === 'left' ? 'leftFoot' : 'rightFoot';
+                  const pairs: [RigBoneRole, BonePoseAngles][] = [
+                    [upperRole, [-46 * strength, 0, 0]],
+                    [lowerRole, [74 * strength, 0, 0]],
+                    [footRole, [-24 * strength, 0, 0]],
+                  ];
+                  for (const [roleKey, angles] of pairs) {
+                    if (rig) {
+                      rig.applyCharSpaceAdditiveBoneAngles(roleKey, angles);
+                    } else {
+                      const boneNode = resolveCharacterBoneNode(entry, roleKey);
+                      if (boneNode) {
+                        _localEuler.set(
+                          THREE.MathUtils.degToRad(angles[0]),
+                          THREE.MathUtils.degToRad(angles[1]),
+                          THREE.MathUtils.degToRad(angles[2]),
+                          'XYZ'
+                        );
+                        _localQuat.setFromEuler(_localEuler);
+                        boneNode.quaternion.multiply(_localQuat);
+                      }
+                    }
+                  }
+                };
+                applyLegLift('left', leftWeight);
+                applyLegLift('right', rightWeight);
               }
             }
 
@@ -3588,34 +4453,20 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   ? (rt.boundsCenter.y + rt.boundsSize.y * 0.5) * scaleY
                   : 1.75 * scaleY;
                 const crownWorldY = lookEntry.group.position.y + crownLocalY;
-                // Aim at upper-chest/chin zone (~17% below true crown) so entire head + generous headroom + shoulders + waving hand fit comfortably
+                // Aim at upper-chest/chin zone (~17% below true crown) using stabilized group XZ so breathing/head-bob never shakes cameras
                 const headAndShouldersTargetY = crownWorldY - resolvedCharH * 0.17;
                 resolvedHeadY = headAndShouldersTargetY;
-                const headNode = resolveCharacterBoneNode(lookEntry, 'head');
-                if (headNode) {
-                  headNode.getWorldPosition(_camHeadWorldPos);
-                  targetPosVec.set(_camHeadWorldPos.x, headAndShouldersTargetY, _camHeadWorldPos.z);
-                } else {
-                  targetPosVec.set(
-                    lookEntry.group.position.x,
-                    headAndShouldersTargetY,
-                    lookEntry.group.position.z
-                  );
-                }
+                targetPosVec.set(
+                  lookEntry.group.position.x,
+                  headAndShouldersTargetY,
+                  lookEntry.group.position.z
+                );
               } else if (lookEntry.kind === 'character' && camItem.lookAtBone === 'chest') {
-                const chestNode =
-                  resolveCharacterBoneNode(lookEntry, 'chest') ??
-                  resolveCharacterBoneNode(lookEntry, 'spine');
-                if (chestNode) {
-                  chestNode.getWorldPosition(_camHeadWorldPos);
-                  targetPosVec.copy(_camHeadWorldPos);
-                } else {
-                  targetPosVec.set(
-                    lookEntry.group.position.x,
-                    lookEntry.group.position.y + (camItem.lookAtOffsetY ?? 1.15),
-                    lookEntry.group.position.z
-                  );
-                }
+                targetPosVec.set(
+                  lookEntry.group.position.x,
+                  lookEntry.group.position.y + (camItem.lookAtOffsetY ?? 1.15),
+                  lookEntry.group.position.z
+                );
               } else {
                 targetPosVec.copy(lookEntry.group.position);
                 if (lookEntry.kind === 'character') {
@@ -3634,7 +4485,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           if (camItem.followItemId && camItem.followOffset) {
             const followEntry = refs.itemGroups.get(camItem.followItemId);
             if (followEntry) {
-              const yaw = followEntry.group.rotation.y;
+              const yaw = camItem.id.startsWith('cam_ai_') ? 0 : followEntry.group.rotation.y;
               const fwdX = Math.sin(yaw);
               const fwdZ = Math.cos(yaw);
               const rightX = Math.cos(yaw);
@@ -3687,14 +4538,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             if (!refs.gizmoDragging || cur.selectedIds[0] !== camItem.id) {
               camGrp.position.copy(liveCamPosVec);
             }
-            camGrp.lookAt(targetPosVec);
+            if (camGrp.position.distanceToSquared(targetPosVec) > 0.0025) {
+              camGrp.lookAt(targetPosVec);
+            }
           }
 
           if (cur.sceneState.activeCameraId === camItem.id && !refs.controlsDragging) {
-            if (hasLiveFollow) {
+            if (hasLiveFollow && cur.isPlaying) {
               camera.position.copy(liveCamPosVec);
               refs.controls.target.copy(targetPosVec);
-            } else if (camItem.lookAtItemId) {
+            } else if (camItem.lookAtItemId && cur.isPlaying) {
               refs.controls.target.copy(targetPosVec);
             }
           }
@@ -3764,6 +4617,22 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             if (refs.transformControls.object) {
               refs.transformControls.detach();
             }
+          }
+        } else if (
+          !cur.isPreviewMode &&
+          cur.selectedPinTarget &&
+          cur.selectedPinTarget !== 'none' &&
+          refs.pinRig.root.visible
+        ) {
+          refs.jointIndicator.visible = false;
+          const pinObj =
+            cur.selectedPinTarget === 'green' ? refs.pinRig.greenCross : refs.pinRig.redCross;
+          const desiredMode = cur.transformTool === 'rotate' ? 'rotate' : 'translate';
+          if (refs.transformControls.mode !== desiredMode) {
+            refs.transformControls.setMode(desiredMode);
+          }
+          if (refs.transformControls.object !== pinObj) {
+            refs.transformControls.attach(pinObj);
           }
         } else {
           refs.jointIndicator.visible = false;
@@ -3844,50 +4713,68 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             activePlan,
             pinMetrics
           );
-          if (activePlan.anchorPart === 'feet') {
-            _localPos.set(
-              visualStandingLocal[0],
-              visualStandingLocal[1],
-              visualStandingLocal[2]
-            );
-            _localPos.applyQuaternion(pinCharEntry.group.quaternion);
-            refs.pinRig.greenCross.position.copy(pinCharEntry.group.position).add(_localPos);
-          } else {
-            const hipsNode = resolveCharacterBoneNode(pinCharEntry, 'hips');
-            if (hipsNode) {
-              hipsNode.getWorldPosition(_jointWorldPos);
-              const isSeated = evalMotionNow.slot === 'sit';
-              const offY = isSeated
-                ? -0.05 * scaleY + activePlan.greenLocalOffset[1] + activePlan.seatHeightFineTune
-                : -0.06 * scaleY + activePlan.greenLocalOffset[1];
-              const offZ = (isSeated ? -0.025 : -0.09) * scaleZ + activePlan.greenLocalOffset[2];
-              _localPos.set(activePlan.greenLocalOffset[0], offY, offZ);
-              _localPos.applyQuaternion(pinCharEntry.group.quaternion);
-              refs.pinRig.greenCross.position.copy(_jointWorldPos).add(_localPos);
-            } else {
-              const fallbackLocal = evalMotionNow.slot === 'sit' ? finalPoseContactLocal : visualStandingLocal;
-              _localPos.set(fallbackLocal[0], fallbackLocal[1], fallbackLocal[2]);
+          const isDraggingGreenPin =
+            refs.gizmoDragging && refs.transformControls.object === refs.pinRig.greenCross;
+          const isDraggingRedPin =
+            refs.gizmoDragging && refs.transformControls.object === refs.pinRig.redCross;
+
+          const baseStandingLocal = resolvePinAnchorLocals(
+            { ...activePlan, greenLocalOffset: [0, 0, 0] },
+            pinMetrics
+          ).visualStandingLocal;
+          _localPos.set(baseStandingLocal[0], baseStandingLocal[1], baseStandingLocal[2]);
+          _localPos.applyQuaternion(pinCharEntry.group.quaternion);
+          const baseAnchorWorld = pinCharEntry.group.position.clone().add(_localPos);
+          refs.pinRig.greenCross.userData.baseAnchorWorld = baseAnchorWorld;
+
+          if (!isDraggingGreenPin) {
+            if (activePlan.anchorPart === 'feet') {
+              _localPos.set(
+                visualStandingLocal[0],
+                visualStandingLocal[1],
+                visualStandingLocal[2]
+              );
               _localPos.applyQuaternion(pinCharEntry.group.quaternion);
               refs.pinRig.greenCross.position.copy(pinCharEntry.group.position).add(_localPos);
+            } else {
+              const hipsNode = resolveCharacterBoneNode(pinCharEntry, 'hips');
+              if (hipsNode) {
+                hipsNode.getWorldPosition(_jointWorldPos);
+                const isSeated = evalMotionNow.slot === 'sit';
+                const offY = isSeated
+                  ? -0.05 * scaleY + activePlan.greenLocalOffset[1] + activePlan.seatHeightFineTune
+                  : -0.06 * scaleY + activePlan.greenLocalOffset[1];
+                const offZ = (isSeated ? -0.025 : -0.09) * scaleZ + activePlan.greenLocalOffset[2];
+                _localPos.set(activePlan.greenLocalOffset[0], offY, offZ);
+                _localPos.applyQuaternion(pinCharEntry.group.quaternion);
+                refs.pinRig.greenCross.position.copy(_jointWorldPos).add(_localPos);
+              } else {
+                const fallbackLocal = evalMotionNow.slot === 'sit' ? finalPoseContactLocal : visualStandingLocal;
+                _localPos.set(fallbackLocal[0], fallbackLocal[1], fallbackLocal[2]);
+                _localPos.applyQuaternion(pinCharEntry.group.quaternion);
+                refs.pinRig.greenCross.position.copy(pinCharEntry.group.position).add(_localPos);
+              }
             }
+            refs.pinRig.greenCross.rotation.set(
+              0,
+              pinCharEntry.group.rotation.y + THREE.MathUtils.degToRad(activePlan.greenYawOffsetDeg),
+              0
+            );
           }
-          refs.pinRig.greenCross.rotation.set(
-            0,
-            pinCharEntry.group.rotation.y + THREE.MathUtils.degToRad(activePlan.greenYawOffsetDeg),
-            0
-          );
 
           // Place Red Target Marker on log / prop / destination
-          refs.pinRig.redCross.position.set(
-            activePlan.redTargetPos[0],
-            activePlan.redTargetPos[1],
-            activePlan.redTargetPos[2]
-          );
-          refs.pinRig.redCross.rotation.set(
-            0,
-            THREE.MathUtils.degToRad(activePlan.redTargetYawDeg),
-            0
-          );
+          if (!isDraggingRedPin) {
+            refs.pinRig.redCross.position.set(
+              activePlan.redTargetPos[0],
+              activePlan.redTargetPos[1],
+              activePlan.redTargetPos[2]
+            );
+            refs.pinRig.redCross.rotation.set(
+              0,
+              THREE.MathUtils.degToRad(activePlan.redTargetYawDeg),
+              0
+            );
+          }
 
           // Measure optional obstacle prop bounds & rebuild ground walk spline preview when changed
           let targetBounds: TargetPropBounds | null = null;
@@ -3909,6 +4796,24 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             }
           }
 
+          const stepOverObstacles: TargetPropBounds[] = [];
+          for (const obsId of activePlan.stepOverItemIds ?? []) {
+            const obsEntry = refs.itemGroups.get(obsId);
+            if (!obsEntry || !obsEntry.group.visible) continue;
+            obsEntry.group.updateMatrixWorld(true);
+            _box.setFromObject(obsEntry.group);
+            if (!_box.isEmpty()) {
+              _box.getCenter(_boxCenter);
+              _box.getSize(_boxSize);
+              stepOverObstacles.push({
+                min: [_box.min.x, _box.min.y, _box.min.z],
+                max: [_box.max.x, _box.max.y, _box.max.z],
+                center: [_boxCenter.x, _boxCenter.y, _boxCenter.z],
+                size: [_boxSize.x, _boxSize.y, _boxSize.z],
+              });
+            }
+          }
+
           const startTransform = evaluateLayeredItemTransform(
             pinCharItem,
             clampNum(activePlan.startTimeNorm, 0, 0.85),
@@ -3923,12 +4828,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             activePlan.anchorPart,
             activePlan.endAction,
             activePlan.waypoints,
+            activePlan.stepOverItemIds ?? [],
             activePlan.approachDistance,
             activePlan.backupBeforeSit,
             activePlan.seatHeightFineTune,
             activePlan.locomotionStyle,
             activePlan.speedMultiplier,
             targetBounds?.center ?? null,
+            stepOverObstacles.map((o) => o.center),
           ]);
 
           if (refs.pinRig.lastPathSig !== pathSig) {
@@ -3940,6 +4847,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               sceneDurationSec: cur.sceneState.duration,
               metrics: pinMetrics,
               targetBounds,
+              stepOverObstacles,
               sampleGroundY: (x, z) =>
                 viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, pinCharItem.id) ?? 0,
             });
@@ -4008,16 +4916,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             const wpList: { pt: [number, number]; idx: number; isAuto: boolean }[] =
               activePlan.waypoints.length > 0
                 ? activePlan.waypoints.map((pt, idx) => ({ pt, idx, isAuto: false }))
-                : computed.autoDetourWaypoint
-                ? [{ pt: computed.autoDetourWaypoint, idx: 0, isAuto: true }]
-                : [];
+                : computed.virtualJointsXZ.map((pt, idx) => ({ pt, idx, isAuto: true }));
             for (const wp of wpList) {
               const wpSphere = new THREE.Mesh(
-                new THREE.SphereGeometry(0.11, 14, 14),
+                new THREE.SphereGeometry(0.13, 14, 14),
                 new THREE.MeshBasicMaterial({
-                  color: wp.isAuto ? '#38BDF8' : '#FACC15',
+                  color: wp.isAuto ? '#FDE047' : '#FACC15',
                   transparent: true,
-                  opacity: wp.isAuto ? 0.72 : 0.94,
+                  opacity: wp.isAuto ? 0.78 : 0.96,
                   depthTest: false,
                   depthWrite: false,
                 })
@@ -4033,6 +4939,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               wpSphere.renderOrder = 997;
               wpSphere.userData.pinWaypointIdx = wp.idx;
               wpSphere.userData.isAutoDetour = wp.isAuto;
+              if (wp.isAuto) {
+                wpSphere.userData.virtualJoints = computed.virtualJointsXZ;
+              }
               refs.pinRig.waypointsGroup.add(wpSphere);
               refs.pinRig.waypointMeshes.push(wpSphere);
             }
@@ -4433,12 +5342,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         refs.camera.position.y - targetCam.position[1],
         refs.camera.position.z - targetCam.position[2]
       );
-      const tgtDiff = Math.hypot(
-        refs.controls.target.x - targetCam.target[0],
-        refs.controls.target.y - targetCam.target[1],
-        refs.controls.target.z - targetCam.target[2]
-      );
-      if (switchedCam || (!targetCam.followItemId && !refs.camGoalPos && (posDiff > 0.03 || tgtDiff > 0.03))) {
+      const tgtDiff = targetCam.lookAtItemId
+        ? 0
+        : Math.hypot(
+            refs.controls.target.x - targetCam.target[0],
+            refs.controls.target.y - targetCam.target[1],
+            refs.controls.target.z - targetCam.target[2]
+          );
+      if (switchedCam || (!targetCam.followItemId && !refs.controlsDragging && !refs.camGoalPos && (posDiff > 0.05 || tgtDiff > 0.05))) {
         refs.camera.position.set(targetCam.position[0], targetCam.position[1], targetCam.position[2]);
         if (!targetCam.lookAtItemId) {
           refs.controls.target.set(targetCam.target[0], targetCam.target[1], targetCam.target[2]);

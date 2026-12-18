@@ -27,6 +27,7 @@ import {
   Redo2,
   Repeat,
   Scissors,
+  Smile,
   Sparkles,
   Square,
   Sun,
@@ -47,6 +48,7 @@ import type {
   StoryTimelineTrackCategory,
   StoryTimelineVisibleTracks,
 } from '../../types/maker';
+import { uid } from '../../utils/terrain';
 import {
   EMBOSSED_PANEL_CLASS,
   EMBOSSED_TAB_BASE,
@@ -62,6 +64,7 @@ import {
   estimateDialogueDurationSec,
   formatFrameTimecode,
   resolveMotionChainSpans,
+  STORY_EXPRESSION_PRESETS,
   type StoryModifyContext,
 } from './storyHelpers';
 import { getActiveTargetLayer } from './storyLayerCurveHelpers';
@@ -377,6 +380,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     camLook: sceneState.timelineVisibleTracks?.camLook ?? true,
     audio: sceneState.timelineVisibleTracks?.audio ?? true,
     character: sceneState.timelineVisibleTracks?.character ?? true,
+    emotions: sceneState.timelineVisibleTracks?.emotions ?? true,
     prop: sceneState.timelineVisibleTracks?.prop ?? true,
   }));
 
@@ -385,6 +389,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
       camLook: sceneState.timelineVisibleTracks?.camLook ?? localVisibleTracks.camLook ?? true,
       audio: sceneState.timelineVisibleTracks?.audio ?? localVisibleTracks.audio ?? true,
       character: sceneState.timelineVisibleTracks?.character ?? localVisibleTracks.character ?? true,
+      emotions: sceneState.timelineVisibleTracks?.emotions ?? localVisibleTracks.emotions ?? true,
       prop: sceneState.timelineVisibleTracks?.prop ?? localVisibleTracks.prop ?? true,
     }),
     [sceneState.timelineVisibleTracks, localVisibleTracks]
@@ -425,22 +430,28 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
       camLook: true,
       audio: true,
       character: true,
+      emotions: true,
       prop: true,
     });
   }, [updateVisibleTracks]);
 
   const handleHideEmptyTracks = useCallback(() => {
+    const hasEmotions = activeLayerKeyframes.some(
+      (k) => k.kind === 'face' || Boolean(k.expressionId) || Boolean(k.faceParams)
+    );
     const next: StoryTimelineVisibleTracks = {
       camLook: cues.length > 0 || (sceneState.cameras?.length ?? 0) > 0,
       audio: audioItems.length > 0 || Boolean(activeCharacter?.dialogueText),
       character: characterItems.length > 0,
+      emotions: hasEmotions,
       prop: propItems.length > 0,
     };
-    if (!next.camLook && !next.audio && !next.character && !next.prop) {
+    if (!next.camLook && !next.audio && !next.character && !next.emotions && !next.prop) {
       next.character = true;
     }
     updateVisibleTracks(next);
   }, [
+    activeLayerKeyframes,
     cues.length,
     sceneState.cameras,
     audioItems.length,
@@ -450,7 +461,16 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     updateVisibleTracks,
   ]);
 
+  const emotionKeyframes = useMemo(
+    () =>
+      [...activeLayerKeyframes]
+        .filter((k) => k.kind === 'face' || Boolean(k.expressionId) || Boolean(k.faceParams))
+        .sort((a, b) => a.time - b.time),
+    [activeLayerKeyframes]
+  );
+
   const characterCount = characterItems.length;
+  const emotionCount = emotionKeyframes.length;
   const propCount = propItems.length;
   const audioCount = audioItems.length + (activeCharacter?.dialogueText ? 1 : 0);
   const camLookCount = cues.length;
@@ -488,6 +508,16 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
         activeText: 'text-[#86EFAC]',
       },
       {
+        key: 'emotions' as const,
+        label: 'EMOTIONS',
+        icon: Smile,
+        count: emotionCount,
+        color: '#F472B6',
+        activeBg: 'bg-[#2E1324]',
+        activeBorder: 'border-[#F472B6]',
+        activeText: 'text-[#F9A8D4]',
+      },
+      {
         key: 'prop' as const,
         label: 'PROP',
         icon: Package,
@@ -498,16 +528,17 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
         activeText: 'text-[#DDD6FE]',
       },
     ],
-    [camLookCount, audioCount, characterCount, propCount]
+    [camLookCount, audioCount, characterCount, emotionCount, propCount]
   );
 
   const visibleTrackCount =
     (visibleTracks.camLook !== false ? 1 : 0) +
     (visibleTracks.audio !== false ? 1 : 0) +
     (visibleTracks.character !== false ? 1 : 0) +
+    (visibleTracks.emotions !== false ? 1 : 0) +
     (visibleTracks.prop !== false ? 1 : 0);
 
-  const allTracksVisible = visibleTrackCount === 4;
+  const allTracksVisible = visibleTrackCount === 5;
 
   // All keyframe times across active target layer for Prev Key / Next Key stepping
   const allKeyTimes = useMemo(() => {
@@ -1561,6 +1592,66 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
               </div>
             )}
 
+            {/* 2B. Emotions & Facial Expressions Label */}
+            {visibleTracks.emotions !== false && (
+              <div className="flex-1 min-h-[38px] px-2.5 border-b border-[#365B43]/70 flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <Smile size={12} className="text-[#F472B6] shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-extrabold truncate text-slate-800 dark:text-[#F9A8D4]">
+                      Emotions
+                    </div>
+                    <div className="text-[9px] text-slate-500 dark:text-[#9CB0A3] truncate">
+                      {emotionKeyframes.length} emotion key{emotionKeyframes.length === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                </div>
+                {characterTargetItem && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = clampNum(Math.round(playhead * 1000) / 1000, 0, 1);
+                      const expId = characterTargetItem.expressionId ?? 'neutral';
+                      const nearIdx = activeLayerKeyframes.findIndex(
+                        (k) =>
+                          (k.kind === 'face' || Boolean(k.expressionId) || Boolean(k.faceParams)) &&
+                          Math.abs(k.time - t) < 0.02
+                      );
+                      const nextKf: StorySceneKeyframe = {
+                        id: nearIdx >= 0 ? activeLayerKeyframes[nearIdx].id : `kf_${uid()}`,
+                        time: t,
+                        kind: 'face',
+                        curvePreset: 'smooth',
+                        position: [0, 0, 0],
+                        rotationDeg: [0, 0, 0],
+                        scale: [1, 1, 1],
+                        expressionId: expId,
+                        faceParams: characterTargetItem.faceParams,
+                        faceHeadPose: characterTargetItem.faceHeadPose,
+                      };
+                      const nextKfs =
+                        nearIdx >= 0
+                          ? activeLayerKeyframes.map((k, idx) => (idx === nearIdx ? nextKf : k))
+                          : [...activeLayerKeyframes, nextKf].sort((a, b) => a.time - b.time);
+                      onUpdateLayerKeyframes(characterTargetItem.id, activeLayer?.id ?? 'layer_base', nextKfs);
+                    }}
+                    title="Add Emotion Key at current playhead"
+                    className="px-1.5 py-0.5 rounded bg-[#2E1324] border border-[#F472B6]/70 text-[#F9A8D4] hover:border-[#F3C454] text-[9px] font-black shrink-0"
+                  >
+                    + Key
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleToggleTrackCategory('emotions')}
+                  title="Hide Emotions row"
+                  className="p-1 rounded text-[#9CB0A3] hover:text-white hover:bg-black/30 shrink-0"
+                >
+                  <Eye size={11} />
+                </button>
+              </div>
+            )}
+
             {/* 3. Prop / Object Keyframes Label */}
             {visibleTracks.prop !== false && (
               <div className="flex-1 min-h-[38px] px-2.5 border-b border-[#365B43]/70 flex items-center justify-between gap-1.5">
@@ -2362,6 +2453,100 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 );
               })}
             </div>
+            )}
+
+            {/* TRACK 2B: EMOTIONS & FACIAL EXPRESSIONS (Labeled Keys + Seamless Blend Spans) */}
+            {visibleTracks.emotions !== false && (
+              <div className="flex-1 min-h-[38px] border-b border-[#365B43]/70 relative">
+                {/* Seamless Blend Spans between consecutive emotion keys */}
+                {emotionKeyframes.map((kf, idx) => {
+                  const nextKf = emotionKeyframes[idx + 1];
+                  if (!nextKf) return null;
+                  const spanW = Math.max(0.5, (nextKf.time - kf.time) * 100);
+                  return (
+                    <div
+                      key={`blend_${kf.id}_${nextKf.id}`}
+                      style={{
+                        left: `${kf.time * 100}%`,
+                        width: `${spanW}%`,
+                      }}
+                      title="Smooth facial blend between emotions"
+                      className="absolute top-1/2 -translate-y-1/2 h-3 rounded-full bg-gradient-to-r from-[#F472B6]/45 via-[#C084FC]/35 to-[#F472B6]/45 border border-[#F472B6]/40 pointer-events-none"
+                    />
+                  );
+                })}
+
+                {/* Emotion Diamond Keys + Emotion Name Labels */}
+                {characterTargetItem &&
+                  emotionKeyframes.map((kf) => {
+                    const expLabel =
+                      STORY_EXPRESSION_PRESETS.find((e) => e.id === (kf.expressionId ?? 'neutral'))
+                        ?.label ??
+                      (kf.faceParams ? 'Custom' : 'Neutral');
+                    const kfTarget: TimelineSelectableTarget = {
+                      kind: 'keyframe',
+                      itemId: characterTargetItem.id,
+                      keyframeId: kf.id,
+                    };
+                    const isSel = isTargetSelected(kfTarget);
+                    return (
+                      <div
+                        key={`emo_${kf.id}`}
+                        data-tl-selectable="true"
+                        data-tl-kind="keyframe"
+                        data-tl-item-id={characterTargetItem.id}
+                        data-tl-kf-id={kf.id}
+                        style={{ left: `${kf.time * 100}%` }}
+                        onPointerDown={(e) => {
+                          if (e.button === 2) return;
+                          e.stopPropagation();
+                          const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                          const nextSel = selectOrToggleTarget(kfTarget, additive);
+                          if (additive) return;
+                          onScrub(kf.time);
+                          (e.currentTarget.parentElement as HTMLElement)?.setPointerCapture(
+                            e.pointerId
+                          );
+                          if (nextSel.length > 1) {
+                            dragActionRef.current = {
+                              mode: 'batchMove',
+                              origins: collectBatchMoveOrigins(nextSel),
+                              startX: e.clientX,
+                              moved: false,
+                            };
+                          } else {
+                            dragActionRef.current = {
+                              mode: 'keyframe',
+                              itemId: characterTargetItem.id,
+                              kfId: kf.id,
+                              startX: e.clientX,
+                              moved: false,
+                            };
+                          }
+                        }}
+                        title={`Emotion: ${expLabel} @ ${(kf.time * sceneState.duration).toFixed(2)}s — Click to jump, drag to move`}
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-2 flex items-center gap-1 cursor-grab active:cursor-grabbing z-20"
+                      >
+                        <span
+                          className={`w-3 h-3 rotate-45 rounded-[2px] border-2 shrink-0 bg-[#F472B6] ${
+                            isSel
+                              ? 'border-white scale-125 shadow-[0_0_8px_#F3C454]'
+                              : 'border-[#171C18]'
+                          }`}
+                        />
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[9px] font-black leading-none whitespace-nowrap border shadow-sm ${
+                            isSel
+                              ? 'bg-[#F3C454] text-[#0B1710] border-white'
+                              : 'bg-[#2E1324]/95 text-[#F9A8D4] border-[#F472B6]/70'
+                          }`}
+                        >
+                          {expLabel}
+                        </span>
+                      </div>
+                    );
+                  })}
+              </div>
             )}
 
             {/* TRACK 3: PROP KEYFRAMES & TRANSFORMS */}

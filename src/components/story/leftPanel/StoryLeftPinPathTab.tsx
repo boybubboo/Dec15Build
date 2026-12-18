@@ -44,6 +44,8 @@ export interface StoryLeftPinPathTabProps {
   activeCharacter: StorySceneItem | null;
   pinPlan: StoryPinPathPlan | null;
   pinClickMode: 'none' | 'placeRed' | 'addWaypoint';
+  selectedPinTarget?: 'none' | 'green' | 'red';
+  onSelectPinTarget?: (target: 'none' | 'green' | 'red') => void;
   onInitOrUpdatePlan: (charId: string, patch?: Partial<StoryPinPathPlan>) => void;
   onDeletePlan: (charId: string) => void;
   onSetPinClickMode: (mode: 'none' | 'placeRed' | 'addWaypoint') => void;
@@ -61,6 +63,8 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
   activeCharacter,
   pinPlan,
   pinClickMode,
+  selectedPinTarget = 'none',
+  onSelectPinTarget,
   onInitOrUpdatePlan,
   onDeletePlan,
   onSetPinClickMode,
@@ -76,6 +80,16 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
     () => sceneState.items.filter((i) => i.kind === 'object' && i.visible),
     [sceneState.items]
   );
+
+  const stepOverObstacles = useMemo(() => {
+    if (!pinPlan?.stepOverItemIds?.length || !measureItemBounds) return [];
+    const out: TargetPropBounds[] = [];
+    for (const obsId of pinPlan.stepOverItemIds) {
+      const b = measureItemBounds(obsId);
+      if (b) out.push(b);
+    }
+    return out;
+  }, [pinPlan?.stepOverItemIds, measureItemBounds]);
 
   const previewSummary = useMemo(() => {
     if (!activeCharacter || !pinPlan) return null;
@@ -98,6 +112,7 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
       sceneDurationSec: sceneState.duration,
       metrics,
       targetBounds,
+      stepOverObstacles,
       sampleGroundY: getSurfaceHeightBelow
         ? (x, z) => getSurfaceHeightBelow(x, z, 20, activeCharacter.id)
         : undefined,
@@ -108,6 +123,7 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
     sceneState.duration,
     measureCharacterPinMetrics,
     measureItemBounds,
+    stepOverObstacles,
     getSurfaceHeightBelow,
   ]);
 
@@ -127,10 +143,10 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
           <span>Contact Pinning &amp; Path Blocking</span>
         </div>
         <p className="text-[11px] leading-relaxed text-slate-700 dark:text-[#C4D6CA]">
-          Pin a <strong>Green Cross (F/B/L/R)</strong> onto {activeCharacter.name}&apos;s butt or
-          pelvis, drop a <strong>Red Cross</strong> onto a fallen log or destination, orient{' '}
-          <strong>F</strong> toward the camera, adjust the curved ground path, and bake the walk,
-          turn, back-up, and sit motion automatically.
+          Pin a <strong>Green Cross (F/B/L/R)</strong> onto any character&apos;s butt, pelvis, or
+          feet (ground center), drop a <strong>Red Cross</strong> at a destination or prop, tweak
+          either pin with the <strong>Move / Rotate gizmos</strong>, drag the yellow path joints, and
+          bake the walk &amp; settle motion automatically.
         </p>
         <p className="text-[10px] text-slate-600 dark:text-[#9CB0A3]">
           Markers and path guides stay visible in the editor viewport and are hidden automatically
@@ -214,6 +230,7 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
                 update({
                   anchorPart: opt.id,
                   endAction: opt.id === 'feet' ? 'stand' : 'sit',
+                  ...(opt.id === 'feet' ? { greenLocalOffset: [0, 0, 0] } : {}),
                 })
               }
               className={`py-1 px-1 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
@@ -263,35 +280,82 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
             ))}
           </div>
         </div>
+
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            onClick={() =>
+              update({
+                anchorPart: 'feet',
+                endAction: 'stand',
+                greenLocalOffset: [0, 0, 0],
+              })
+            }
+            className={`py-1 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+            title="Snap Green Pin centered under the character's feet on the ground"
+          >
+            Snap Under Feet
+          </button>
+          {onSelectPinTarget && (
+            <button
+              type="button"
+              onClick={() =>
+                onSelectPinTarget(selectedPinTarget === 'green' ? 'none' : 'green')
+              }
+              className={`py-1 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                selectedPinTarget === 'green' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+              }`}
+              title="Attach 3D Move / Rotate Gizmo to Green Pin"
+            >
+              {selectedPinTarget === 'green' ? 'Gizmo Active (Green)' : 'Tweak Pin (Gizmo)'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 2. RED DESTINATION TARGET CROSS */}
       <div className="p-2.5 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#EF4444]/65 space-y-2">
         <div className="flex items-center justify-between gap-1">
           <span className="text-[10px] font-black uppercase tracking-wider text-rose-800 dark:text-[#FB7185]">
-            2. Red Log / Target Mark
+            2. Red Destination Mark
           </span>
           <span className="text-[9px] font-mono text-slate-600 dark:text-[#9CB0A3]">
-            Drag in 3D
+            Click or Drag in 3D
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() =>
-            onSetPinClickMode(pinClickMode === 'placeRed' ? 'none' : 'placeRed')
-          }
-          className={`w-full py-1.5 px-2.5 rounded-xl text-[11px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${
-            pinClickMode === 'placeRed' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-          }`}
-        >
-          <Crosshair size={13} />
-          <span>
-            {pinClickMode === 'placeRed'
-              ? 'Click Log / Surface in 3D Viewport...'
-              : 'Click 3D Mesh / Log to Pin Red Mark'}
-          </span>
-        </button>
+        <div className="grid grid-cols-1 gap-1">
+          <button
+            type="button"
+            onClick={() =>
+              onSetPinClickMode(pinClickMode === 'placeRed' ? 'none' : 'placeRed')
+            }
+            className={`w-full py-1.5 px-2.5 rounded-xl text-[11px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${
+              pinClickMode === 'placeRed' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+            }`}
+          >
+            <Crosshair size={13} />
+            <span>
+              {pinClickMode === 'placeRed'
+                ? 'Click Ground or Prop in 3D Viewport...'
+                : 'Click 3D Surface / Prop to Pin Red Mark'}
+            </span>
+          </button>
+          {onSelectPinTarget && (
+            <button
+              type="button"
+              onClick={() =>
+                onSelectPinTarget(selectedPinTarget === 'red' ? 'none' : 'red')
+              }
+              className={`w-full py-1 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                selectedPinTarget === 'red' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+              }`}
+              title="Attach 3D Move / Rotate Gizmo to Red Pin"
+            >
+              {selectedPinTarget === 'red' ? 'Gizmo Active (Red)' : 'Tweak Red Pin (Move / Rotate Gizmo)'}
+            </button>
+          )}
+        </div>
 
         {propsInScene.length > 0 && (
           <label className="block space-y-1 text-[10px] font-bold">
@@ -415,7 +479,34 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
               <button
                 key={act.id}
                 type="button"
-                onClick={() => update({ endAction: act.id })}
+                onClick={() => {
+                  if (act.id === 'stand') {
+                    const gy = getSurfaceHeightBelow
+                      ? getSurfaceHeightBelow(
+                          pinPlan.redTargetPos[0],
+                          pinPlan.redTargetPos[2],
+                          20,
+                          activeCharacter.id
+                        )
+                      : 0;
+                    update({
+                      endAction: 'stand',
+                      anchorPart: 'feet',
+                      greenLocalOffset: [0, 0, 0],
+                      redTargetItemId: null,
+                      redTargetPos: [
+                        pinPlan.redTargetPos[0],
+                        Math.max(0, Number(gy.toFixed(3))),
+                        pinPlan.redTargetPos[2],
+                      ],
+                    });
+                  } else {
+                    update({
+                      endAction: 'sit',
+                      anchorPart: pinPlan.anchorPart === 'feet' ? 'butt' : pinPlan.anchorPart,
+                    });
+                  }
+                }}
                 className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
                   pinPlan.endAction === act.id ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
                 }`}
@@ -542,6 +633,74 @@ export const StoryLeftPinPathTab: React.FC<StoryLeftPinPathTabProps> = ({
             </button>
           )}
         </div>
+
+        {/* Step Over Obstacles (Rock / Prop Clearance + Automatic Leg Lift) */}
+        {propsInScene.filter((p) => p.id !== pinPlan.redTargetItemId).length > 0 && (
+          <div className="space-y-1.5 pt-1.5 border-t border-[#365B43]/50">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-[#FACC15]">
+                Step Over Obstacles
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!previewSummary || !measureItemBounds) return;
+                  const detected: string[] = [];
+                  for (const prop of propsInScene) {
+                    if (prop.id === pinPlan.redTargetItemId) continue;
+                    const b = measureItemBounds(prop.id);
+                    if (!b) continue;
+                    const hitsPath = previewSummary.walkPathPoints.some(
+                      (pt) =>
+                        pt[0] >= b.min[0] - 0.3 &&
+                        pt[0] <= b.max[0] + 0.3 &&
+                        pt[2] >= b.min[2] - 0.3 &&
+                        pt[2] <= b.max[2] + 0.3
+                    );
+                    if (hitsPath) detected.push(prop.id);
+                  }
+                  update({ stepOverItemIds: detected });
+                }}
+                className={`px-2 py-0.5 rounded text-[9px] font-extrabold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
+                title="Automatically detect objects/rocks along the yellow path"
+              >
+                Auto-Detect
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {propsInScene
+                .filter((p) => p.id !== pinPlan.redTargetItemId)
+                .map((prop) => {
+                  const selected = (pinPlan.stepOverItemIds ?? []).includes(prop.id);
+                  return (
+                    <button
+                      key={prop.id}
+                      type="button"
+                      onClick={() => {
+                        const curIds = pinPlan.stepOverItemIds ?? [];
+                        const nextIds = selected
+                          ? curIds.filter((id) => id !== prop.id)
+                          : [...curIds, prop.id];
+                        update({ stepOverItemIds: nextIds });
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                        selected
+                          ? 'bg-[#FACC15] text-[#0B1710] border-[#EAB308]'
+                          : 'bg-[#15251B] text-[#DCE8DC] border-[#365B43] hover:border-[#FACC15]/60'
+                      }`}
+                    >
+                      {selected ? '✓ ' : '+ '}
+                      {prop.name}
+                    </button>
+                  );
+                })}
+            </div>
+            <p className="text-[9px] text-slate-600 dark:text-[#9CB0A3] leading-snug">
+              Yellow path routes over selected obstacles and lifts legs automatically—no custom walk
+              motion needed.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* 4. PROCESS / BAKE MOTION */}

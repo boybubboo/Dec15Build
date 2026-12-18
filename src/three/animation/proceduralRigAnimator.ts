@@ -3573,6 +3573,18 @@ export class ProceduralRigController {
     this.voiceOverride = frame;
   }
 
+  public getFaceRigSettings(): ProceduralFaceRigSettings | null {
+    return this.proceduralFaceRig.getSettings();
+  }
+
+  public updateFaceRigSettings(patch: Partial<ProceduralFaceRigSettings>) {
+    const cur = this.proceduralFaceRig.getSettings();
+    if (!cur) return;
+    const next = { ...cur, ...patch };
+    this.settings.proceduralFaceRig = next;
+    this.proceduralFaceRig.applySettings(next, this.settings.boneMap);
+  }
+
   public updateSpeechAnimation(dt: number, applyHeadBob = true) {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.1);
     const vf = this.voiceOverride;

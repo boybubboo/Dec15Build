@@ -43,6 +43,9 @@ import { upgradeDefaultStorySceneWithCharacter } from '../../utils/storage/bundl
 import { uid } from '../../utils/terrain';
 import { StoryLeftPanel } from '../story/StoryLeftPanel';
 import type { StoryAnimateSubTab } from '../story/leftPanel/StoryLeftAnimateTab';
+import type { StoryFaceRegion } from '../story/leftPanel/StoryFaceMannequinPicker';
+import type { HeadPuppetSettings } from '../story/rightPanel/StoryRightFaceStudio';
+import { compileStoryboardToScene } from '../story/storyStoryboarder';
 import {
   createDefaultPinPathPlan,
   synthesizePinPathAnimation,
@@ -171,6 +174,67 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [leftTab, setLeftTab] = useState<StoryLeftTab>('scene');
   const [animateSubTab, setAnimateSubTab] = useState<StoryAnimateSubTab>('mannequin');
   const [pinClickMode, setPinClickMode] = useState<'none' | 'placeRed' | 'addWaypoint'>('none');
+  const [selectedPinTarget, setSelectedPinTarget] = useState<'none' | 'green' | 'red'>('none');
+  const [selectedFaceRegion, setSelectedFaceRegion] = useState<StoryFaceRegion | null>(null);
+  const [isExpressionPresetMode, setIsExpressionPresetMode] = useState<boolean>(false);
+  const [selectedStoryboardShotId, setSelectedStoryboardShotId] = useState<string | null>(null);
+  const [isPreviewingStoryboardShot, setIsPreviewingStoryboardShot] = useState<boolean>(false);
+  const storyboardDraft = sceneState.storyboardDraft ?? { scriptText: '', shots: [] };
+  const activeStoryboardShot =
+    leftTab === 'storyboard' && selectedStoryboardShotId
+      ? storyboardDraft.shots.find((s) => s.id === selectedStoryboardShotId) ?? null
+      : null;
+
+  const handleSelectStoryboardShot = useCallback(
+    (shotId: string) => {
+      setSelectedStoryboardShotId(shotId);
+      setIsPreviewingStoryboardShot(false);
+      setModifyContext({ kind: 'storyboardShot', shotId });
+      const shot = (sceneState.storyboardDraft?.shots ?? []).find((s) => s.id === shotId);
+      if (shot) {
+        if (shot.characterId) {
+          setSelectedIds([shot.characterId]);
+        }
+        viewportActionsRef.current?.frameCameraPreset(shot.cameraFraming);
+      }
+    },
+    [sceneState.storyboardDraft]
+  );
+
+  const handleAndActionStoryboard = useCallback(() => {
+    const shots = sceneState.storyboardDraft?.shots ?? [];
+    if (shots.length === 0) return;
+    setIsPreviewingStoryboardShot(false);
+    updateStoryScene(
+      (prev) =>
+        compileStoryboardToScene(shots, prev, {
+          measureItemBounds: (id) =>
+            viewportActionsRef.current?.measureItemBounds(id) ?? null,
+          sampleGroundY: (x, z, excludePropId) =>
+            viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, excludePropId) ?? 0,
+        }).nextScene,
+      { label: 'AND ACTION! (Compile Storyboard)' }
+    );
+    setPlayhead(0);
+    setIsPlaying(true);
+  }, [sceneState.storyboardDraft, updateStoryScene]);
+  const [headPuppet, setHeadPuppet] = useState<HeadPuppetSettings>({
+    mode: 'off',
+    smoothing: 0.16,
+    range: 1.0,
+    lockTilt: false,
+    lockTurn: false,
+  });
+
+  useEffect(() => {
+    if (leftTab === 'animate' && animateSubTab === 'face') {
+      setActiveViewAngle('H');
+      const raf = requestAnimationFrame(() => {
+        viewportActionsRef.current?.snapViewAngle('H');
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [leftTab, animateSubTab]);
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
     const first = sceneState.items[0]?.id;
     return first ? [first] : [];
@@ -665,6 +729,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
         expressionId?: string;
         visemeId?: string;
+        faceParams?: StorySceneKeyframe['faceParams'];
+        faceHeadPose?: StorySceneKeyframe['faceHeadPose'];
       },
       kind: 'transform' | 'pose' | 'face',
       tRaw: number,
@@ -1055,8 +1121,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         return;
       }
       const newId = `story_${uid()}`;
-      const existingCount = sceneState.items.filter((i) => i.kind !== 'audio').length;
-      const defaultX = ((existingCount % 5) - 2) * 1.25;
+      const nonAudioItems = sceneState.items.filter((i) => i.kind !== 'audio');
+      const isOccupied = (cx: number, cz: number) =>
+        nonAudioItems.some(
+          (item) => Math.hypot(item.position[0] - cx, item.position[2] - cz) < 0.65
+        );
+      const candidateX = [0, -1.25, 1.25, -2.5, 2.5, -3.75, 3.75];
+      const freeX = candidateX.find((x) => !isOccupied(x, 0));
+      const defaultX =
+        freeX !== undefined ? freeX : ((nonAudioItems.length % 5) - 2) * 1.25;
       const spawnPos: [number, number, number] = dropPosition
         ? [dropPosition[0], 0, dropPosition[2]]
         : [defaultX, 0, 0];
@@ -3337,6 +3410,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       const targetBounds = plan.redTargetItemId
         ? viewportActionsRef.current?.measureItemBounds(plan.redTargetItemId) ?? null
         : null;
+      const stepOverObstacles = (plan.stepOverItemIds ?? [])
+        .map((obsId) => viewportActionsRef.current?.measureItemBounds(obsId) ?? null)
+        .filter((b): b is NonNullable<typeof b> => Boolean(b));
 
       const baked = synthesizePinPathAnimation({
         item: charItem,
@@ -3346,6 +3422,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         sceneDurationSec: sceneState.duration,
         metrics,
         targetBounds,
+        stepOverObstacles,
         sampleGroundY: viewportActionsRef.current
           ? (x, z) => viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, charId) ?? 0
           : undefined,
@@ -3798,14 +3875,19 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               isPlayingChain={isPlayingChain}
               onTogglePlayMotionChain={() => setIsPlayingChain((p) => !p)}
               onSelectExpression={(expressionId) => {
+                setSelectedFaceRegion(null);
+                setIsExpressionPresetMode(true);
                 if (activeCharacter) {
+                  if (modifyContext?.kind === 'viseme') {
+                    setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
+                  }
                   updateStoryScene((prev) => ({
                     ...prev,
                     items: prev.items.map((it) => {
                       if (it.id !== activeCharacter.id) return it;
                       const activeLayer = getActiveTargetLayer(it);
                       return commitLayerPatchToItem(it, activeLayer.id, (layer) => {
-                        const nextLayer = { ...layer, expressionId };
+                        const nextLayer = { ...layer, expressionId, faceParams: undefined };
                         if (prev.autoKey || isRecording) {
                           nextLayer.keyframes = upsertKeyframeIntoList(
                             layer.keyframes,
@@ -3817,6 +3899,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                               handPoses: layer.handPoses,
                               expressionId,
                               visemeId: layer.visemeId,
+                              faceParams: undefined,
                             },
                             'face',
                             playheadRef.current,
@@ -3832,6 +3915,24 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   setModifyContext({ ...modifyContext, expressionId });
                 } else if (activeCharacter) {
                   setSelectedIds([activeCharacter.id]);
+                  setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
+                }
+              }}
+              isExpressionPresetMode={isExpressionPresetMode}
+              onTurnExpressionOff={() => {
+                setIsExpressionPresetMode(false);
+                if (activeCharacter) {
+                  handleUpdateSceneItem(activeCharacter.id, {
+                    expressionId: 'neutral',
+                    faceParams: undefined,
+                  });
+                }
+              }}
+              selectedFaceRegion={selectedFaceRegion}
+              onSelectFaceRegion={(region) => {
+                setSelectedFaceRegion(region);
+                setIsExpressionPresetMode(false);
+                if (region !== 'tongue' && activeCharacter && modifyContext?.kind === 'viseme') {
                   setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
                 }
               }}
@@ -3955,8 +4056,16 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onDeleteStorySet={handleDeleteStorySet}
               onResetAnimationKeepSet={handleResetAnimationKeepSet}
               animateSubTab={animateSubTab}
-              onChangeAnimateSubTab={setAnimateSubTab}
+              onChangeAnimateSubTab={(sub) => {
+                setAnimateSubTab(sub);
+                if (sub === 'face') {
+                  setActiveViewAngle('H');
+                  viewportActionsRef.current?.snapViewAngle('H');
+                }
+              }}
               pinClickMode={pinClickMode}
+              selectedPinTarget={selectedPinTarget}
+              onSelectPinTarget={setSelectedPinTarget}
               onInitOrUpdatePinPlan={handleInitOrUpdatePinPlan}
               onDeletePinPlan={handleDeletePinPlan}
               onSetPinClickMode={setPinClickMode}
@@ -3979,6 +4088,16 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               getSurfaceHeightBelow={(x, z, startY, excludeId) =>
                 viewportActionsRef.current?.getSurfaceHeightBelow(x, z, startY, excludeId) ?? 0
               }
+              storyboardDraft={storyboardDraft}
+              selectedStoryboardShotId={selectedStoryboardShotId}
+              onUpdateStoryboardDraft={(nextDraft) =>
+                updateStoryScene(
+                  (prev) => ({ ...prev, storyboardDraft: nextDraft }),
+                  { label: 'Edit Storyboard', coalesceKey: 'story:storyboard', coalesceWindowMs: 500 }
+                )
+              }
+              onSelectStoryboardShot={handleSelectStoryboardShot}
+              onAndActionStoryboard={handleAndActionStoryboard}
             />
           )}
 
@@ -4014,8 +4133,84 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onCollisionTriggered={handleCollisionTriggered}
             activePinCharId={activeCharacter?.id ?? null}
             pinClickMode={pinClickMode}
+            selectedPinTarget={selectedPinTarget}
+            onSelectPinTarget={setSelectedPinTarget}
             onUpdatePinPathPlan={handleInitOrUpdatePinPlan}
             onFinishPinClickMode={() => setPinClickMode('none')}
+            headPuppet={headPuppet}
+            headPuppetCharId={activeCharacter?.id ?? null}
+            previewStoryboardShot={activeStoryboardShot}
+            isPreviewingStoryboardShot={isPreviewingStoryboardShot}
+            onHeadPuppetViewportClick={(action) => {
+              if (action === 'start') {
+                setHeadPuppet((prev) => ({ ...prev, mode: 'record' }));
+                setIsPlaying(true);
+              } else {
+                setHeadPuppet((prev) => ({ ...prev, mode: 'off' }));
+                setIsPlaying(false);
+              }
+            }}
+            onCommitHeadPuppetFrames={(charId, frames) => {
+              if (frames.length === 0) return;
+              const HEAD_LAYER_ID = 'layer_head_puppet';
+              updateStoryScene(
+                (prev) => ({
+                  ...prev,
+                  items: prev.items.map((it) => {
+                    if (it.id !== charId) return it;
+                    const layers = getNormalizedItemLayers(it);
+                    const hasHeadLayer = layers.some((l) => l.id === HEAD_LAYER_ID);
+                    const nextKfs = frames.map((f) => ({
+                      id: `kf_${uid()}`,
+                      time: clampNum(f.time, 0, 1),
+                      kind: 'face' as const,
+                      position: [0, 0, 0] as [number, number, number],
+                      rotationDeg: [0, 0, 0] as [number, number, number],
+                      scale: [1, 1, 1] as [number, number, number],
+                      faceHeadPose: f.faceHeadPose,
+                    }));
+                    const updatedLayers = hasHeadLayer
+                      ? layers
+                      : [
+                          ...layers,
+                          {
+                            id: HEAD_LAYER_ID,
+                            name: 'Head Puppet',
+                            isBase: false,
+                            visible: true,
+                            solo: false,
+                            weight: 1,
+                            blendMode: 'override' as const,
+                            mask: 'headFace' as const,
+                            fadeIn: 0.1,
+                            fadeOut: 0.1,
+                            keyframes: [],
+                          },
+                        ];
+                    const baseSerialized = {
+                      ...updatedLayers[0],
+                      keyframes: [],
+                      puppetPose: undefined,
+                      handPoses: undefined,
+                      expressionId: undefined,
+                      visemeId: undefined,
+                      faceParams: undefined,
+                      faceHeadPose: undefined,
+                    };
+                    const upperSerialized = updatedLayers.slice(1).map((l) =>
+                      l.id === HEAD_LAYER_ID
+                        ? { ...l, visible: true, mask: 'headFace' as const, keyframes: nextKfs }
+                        : l
+                    );
+                    return {
+                      ...it,
+                      animationLayers: [baseSerialized, ...upperSerialized],
+                    };
+                  }),
+                }),
+                { label: 'Record Head Puppet Layer' }
+              );
+            }}
           />
 
           {!isPreviewMode && (
@@ -4026,9 +4221,96 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               modifyContext={modifyContext}
               activeCharacter={activeCharacter}
               playhead={playhead}
+              isFaceTabActive={leftTab === 'animate' && animateSubTab === 'face'}
+              isExpressionPresetMode={isExpressionPresetMode}
+              selectedFaceRegion={selectedFaceRegion}
+              headPuppet={headPuppet}
+              onChangeHeadPuppet={(patch) =>
+                setHeadPuppet((prev) => ({ ...prev, ...patch }))
+              }
+              onToggleRecordHeadPuppet={() => {
+                setHeadPuppet((prev) => {
+                  if (prev.mode === 'armed' || prev.mode === 'record') {
+                    setIsPlaying(false);
+                    return { ...prev, mode: 'off' };
+                  }
+                  return { ...prev, mode: 'armed' };
+                });
+              }}
+              onClearHeadPuppetLayer={(charId) => {
+                updateStoryScene(
+                  (prev) => ({
+                    ...prev,
+                    items: prev.items.map((it) => {
+                      if (it.id !== charId) return it;
+                      const nextLayers = (it.animationLayers ?? []).filter(
+                        (l) => l.id !== 'layer_head_puppet'
+                      );
+                      return {
+                        ...it,
+                        activeLayerId:
+                          it.activeLayerId === 'layer_head_puppet'
+                            ? undefined
+                            : it.activeLayerId,
+                        animationLayers: nextLayers,
+                      };
+                    }),
+                  }),
+                  { label: 'Delete Head Puppet Recording' }
+                );
+              }}
+              onSelectFaceRegion={setSelectedFaceRegion}
+              onExitExpressionPresetMode={() => setIsExpressionPresetMode(false)}
+              onSaveExpressionOverride={(expressionId, faceParams) => {
+                updateStoryScene(
+                  (prev) => ({
+                    ...prev,
+                    customExpressionOverrides: {
+                      ...(prev.customExpressionOverrides ?? {}),
+                      [expressionId]: faceParams,
+                    },
+                  }),
+                  { label: 'Save Expression Default' }
+                );
+              }}
               onAddAssetToScene={(asset) => handleAddAssetToScene(asset)}
               onApplyBackdrop={handleApplyBackdrop}
               onUpdateSceneItem={handleUpdateSceneItem}
+              onKeyFaceExpression={(itemId, expressionId, faceParams) => {
+                const t = clampNum(Math.round(playheadRef.current * 1000) / 1000, 0, 1);
+                updateStoryScene(
+                  (prev) => ({
+                    ...prev,
+                    items: prev.items.map((it) => {
+                      if (it.id !== itemId) return it;
+                      const activeLayer = getActiveTargetLayer(it);
+                      return commitLayerPatchToItem(it, activeLayer.id, (layer) => ({
+                        ...layer,
+                        expressionId,
+                        faceParams,
+                        keyframes: upsertKeyframeIntoList(
+                          layer.keyframes,
+                          {
+                            position: layer.isBase ? it.position : [0, 0, 0],
+                            rotationDeg: layer.isBase ? it.rotationDeg : [0, 0, 0],
+                            scale: layer.isBase ? it.scale : [1, 1, 1],
+                            puppetPose: layer.puppetPose,
+                            handPoses: layer.handPoses,
+                            expressionId,
+                            visemeId: layer.visemeId,
+                            faceParams,
+                            faceHeadPose: it.faceHeadPose,
+                          },
+                          'face',
+                          t,
+                          0.025
+                        ),
+                      }));
+                    }),
+                  }),
+                  { label: 'Key Face Expression' }
+                );
+              }}
               onUpdateLight={handleUpdateLight}
               onUpdateCamera={handleUpdateCamera}
               onSwitchToCamera={(camId) =>
@@ -4100,6 +4382,50 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onQuickSitOnProp={handleQuickSitOnProp}
               onQuickConverseOverlay={handleQuickConverseOverlay}
               onOpenPinPathPlanner={handleOpenPinPathPlanner}
+              inspectItemPbrChannels={(itemId: string) =>
+                viewportActionsRef.current?.inspectItemPbrChannels(itemId) ?? []
+              }
+              inspectItemPbrMaterials={(itemId: string) =>
+                viewportActionsRef.current?.inspectItemPbrMaterials(itemId) ?? []
+              }
+              storyboardShots={storyboardDraft.shots}
+              isPreviewingStoryboardShot={isPreviewingStoryboardShot}
+              onTogglePreviewStoryboardShot={() =>
+                setIsPreviewingStoryboardShot((p) => !p)
+              }
+              onCaptureStoryboardShotThumb={(shotId) => {
+                const thumb = viewportActionsRef.current?.captureThumbnail();
+                if (!thumb) return;
+                updateStoryScene((prev) => {
+                  const curDraft = prev.storyboardDraft ?? { scriptText: '', shots: [] };
+                  return {
+                    ...prev,
+                    storyboardDraft: {
+                      ...curDraft,
+                      shots: curDraft.shots.map((s) =>
+                        s.id === shotId ? { ...s, thumbnailUrl: thumb } : s
+                      ),
+                    },
+                  };
+                });
+              }}
+              onUpdateStoryboardShot={(shotId, patch) => {
+                updateStoryScene((prev) => {
+                  const curDraft = prev.storyboardDraft ?? { scriptText: '', shots: [] };
+                  return {
+                    ...prev,
+                    storyboardDraft: {
+                      ...curDraft,
+                      shots: curDraft.shots.map((s) =>
+                        s.id === shotId ? { ...s, ...patch } : s
+                      ),
+                    },
+                  };
+                });
+                if (patch.cameraFraming) {
+                  viewportActionsRef.current?.frameCameraPreset(patch.cameraFraming);
+                }
+              }}
             />
           )}
         </div>

@@ -28,6 +28,10 @@ import type {
 import { StoryMannequinPoser } from '../StoryMannequinPoser';
 import type { CharacterPinMetrics, TargetPropBounds } from '../storyPinPathPlanner';
 import { StoryLeftPinPathTab } from './StoryLeftPinPathTab';
+import {
+  StoryFaceMannequinPicker,
+  type StoryFaceRegion,
+} from './StoryFaceMannequinPicker';
 import { getActiveTargetLayer } from '../storyLayerCurveHelpers';
 import {
   EMBOSSED_TAB_BASE,
@@ -65,6 +69,10 @@ export interface StoryLeftAnimateTabProps {
   onTogglePlayMotionChain: () => void;
   onSelectExpression: (expressionId: string) => void;
   onSelectViseme: (visemeId: string) => void;
+  isExpressionPresetMode?: boolean;
+  onTurnExpressionOff?: () => void;
+  selectedFaceRegion?: StoryFaceRegion | null;
+  onSelectFaceRegion?: (region: StoryFaceRegion) => void;
   onChangeDialogueText: (text: string) => void;
   onChangeSpeechAudioClip: (clipId: string) => void;
   onPreviewSpeech: () => void;
@@ -83,6 +91,8 @@ export interface StoryLeftAnimateTabProps {
   ) => void;
   onResetPuppetJoint?: (charId: string, partId: StoryPuppetPartId) => void;
   pinClickMode?: 'none' | 'placeRed' | 'addWaypoint';
+  selectedPinTarget?: 'none' | 'green' | 'red';
+  onSelectPinTarget?: (target: 'none' | 'green' | 'red') => void;
   onInitOrUpdatePinPlan?: (charId: string, patch?: Partial<StoryPinPathPlan>) => void;
   onDeletePinPlan?: (charId: string) => void;
   onSetPinClickMode?: (mode: 'none' | 'placeRed' | 'addWaypoint') => void;
@@ -111,6 +121,10 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
   onTogglePlayMotionChain,
   onSelectExpression,
   onSelectViseme,
+  isExpressionPresetMode = false,
+  onTurnExpressionOff,
+  selectedFaceRegion = null,
+  onSelectFaceRegion,
   onChangeDialogueText,
   onChangeSpeechAudioClip,
   onPreviewSpeech,
@@ -124,6 +138,8 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
   onUpdatePuppetJoint,
   onResetPuppetJoint,
   pinClickMode = 'none',
+  selectedPinTarget = 'none',
+  onSelectPinTarget,
   onInitOrUpdatePinPlan,
   onDeletePinPlan,
   onSetPinClickMode,
@@ -500,6 +516,8 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
           activeCharacter={activeCharacter}
           pinPlan={activeCharacter ? sceneState.pinPathPlans?.[activeCharacter.id] ?? null : null}
           pinClickMode={pinClickMode}
+          selectedPinTarget={selectedPinTarget}
+          onSelectPinTarget={onSelectPinTarget}
           onInitOrUpdatePlan={onInitOrUpdatePinPlan}
           onDeletePlan={onDeletePinPlan}
           onSetPinClickMode={onSetPinClickMode}
@@ -516,14 +534,41 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
       {/* Sub-Tab 4: Facial */}
       {animateSubTab === 'face' && (
         <div className="p-2.5 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
+          {/* Interactive Face Mannequin Picker (above Expression Presets & Viseme Chart) */}
+          <StoryFaceMannequinPicker
+            selectedRegion={selectedFaceRegion}
+            onSelectRegion={(region) => {
+              onSelectFaceRegion?.(region);
+              if (region === 'tongue') {
+                onSelectViseme(activeVisemeId && activeVisemeId !== 'rest' ? activeVisemeId : 'th');
+              }
+            }}
+          />
+
           {/* Expression Presets */}
           <div className="space-y-1.5">
-            <div className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
-              Expression Presets
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
+                Expression Presets
+              </span>
+              {onTurnExpressionOff && (
+                <button
+                  type="button"
+                  onClick={onTurnExpressionOff}
+                  className={`px-2 py-0.5 rounded text-[9px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                    !isExpressionPresetMode && activeExpressionId === 'neutral'
+                      ? EMBOSSED_TAB_GREEN
+                      : EMBOSSED_TAB_DARK
+                  }`}
+                  title="Turn expression presets off (pure face mannequin mode)"
+                >
+                  {!isExpressionPresetMode && activeExpressionId === 'neutral' ? 'Off ✓' : 'Turn Off'}
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-4 gap-1">
               {STORY_EXPRESSION_PRESETS.map((exp) => {
-                const active = activeExpressionId === exp.id;
+                const active = isExpressionPresetMode && activeExpressionId === exp.id;
                 return (
                   <button
                     key={exp.id}

@@ -1,7 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
-import type { MouthShape } from '../../three/animation/voiceDirector';
+import type { FaceParams, MouthShape } from '../../three/animation/voiceDirector';
+import {
+  FACE_REGION_META,
+  type StoryFaceRegion,
+} from './leftPanel/StoryFaceMannequinPicker';
+import {
+  StoryRightFaceStudio,
+  type HeadPuppetSettings,
+} from './rightPanel/StoryRightFaceStudio';
+import { StoryRightStoryboardShotSection } from './rightPanel/StoryRightStoryboardShotSection';
 import type {
   StoryAnimationLayer,
   StoryBeatMarker,
@@ -10,11 +19,14 @@ import type {
   StoryHandPose,
   StoryLightItem,
   StoryMotionChainStep,
+  StoryPbrChannelPreview,
+  StoryPbrMaterialSlot,
   StoryPuppetJointPose,
   StoryPuppetPartId,
   StorySceneItem,
   StorySceneKeyframe,
   StorySceneState,
+  StoryStoryboardShot,
 } from '../../types/maker';
 import { useAudioLibrary } from '../../utils/audio/useAudioLibrary';
 import { EMBOSSED_PANEL_CLASS } from '../world/DrawnWorldIcons';
@@ -52,9 +64,24 @@ interface StoryRightPanelProps {
   modifyContext: StoryModifyContext;
   activeCharacter: StorySceneItem | null;
   playhead: number;
+  isFaceTabActive?: boolean;
+  isExpressionPresetMode?: boolean;
+  selectedFaceRegion?: StoryFaceRegion | null;
+  headPuppet?: HeadPuppetSettings;
+  onChangeHeadPuppet?: (patch: Partial<HeadPuppetSettings>) => void;
+  onToggleRecordHeadPuppet?: () => void;
+  onClearHeadPuppetLayer?: (charId: string) => void;
+  onSelectFaceRegion?: (region: StoryFaceRegion | null) => void;
+  onExitExpressionPresetMode?: () => void;
+  onSaveExpressionOverride?: (expressionId: string, faceParams: Partial<FaceParams>) => void;
   onAddAssetToScene: (asset: StoryAssetPreviewTarget) => void;
   onApplyBackdrop: (backdropId: string) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
+  onKeyFaceExpression?: (
+    itemId: string,
+    expressionId: string,
+    faceParams: Partial<FaceParams>
+  ) => void;
   onUpdateLight: (id: string, patch: Partial<StoryLightItem>) => void;
   onUpdateCamera: (id: string, patch: Partial<StoryCameraItem>) => void;
   onSwitchToCamera: (id: string) => void;
@@ -113,6 +140,13 @@ interface StoryRightPanelProps {
   onQuickSitOnProp?: (charId: string, propId: string, faceTargetId?: string | null) => void;
   onQuickConverseOverlay?: (charId: string, listenerId: string) => void;
   onOpenPinPathPlanner?: (charId: string, targetPropId?: string | null) => void;
+  inspectItemPbrChannels?: (itemId: string) => StoryPbrChannelPreview[];
+  inspectItemPbrMaterials?: (itemId: string) => StoryPbrMaterialSlot[];
+  storyboardShots?: StoryStoryboardShot[];
+  isPreviewingStoryboardShot?: boolean;
+  onTogglePreviewStoryboardShot?: () => void;
+  onCaptureStoryboardShotThumb?: (shotId: string) => void;
+  onUpdateStoryboardShot?: (shotId: string, patch: Partial<StoryStoryboardShot>) => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -122,9 +156,20 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   modifyContext,
   activeCharacter,
   playhead,
+  isFaceTabActive = false,
+  isExpressionPresetMode = false,
+  selectedFaceRegion = null,
+  headPuppet,
+  onChangeHeadPuppet,
+  onToggleRecordHeadPuppet,
+  onClearHeadPuppetLayer,
+  onSelectFaceRegion,
+  onExitExpressionPresetMode,
+  onSaveExpressionOverride,
   onAddAssetToScene,
   onApplyBackdrop,
   onUpdateSceneItem,
+  onKeyFaceExpression,
   onUpdateLight,
   onUpdateCamera,
   onSwitchToCamera,
@@ -161,6 +206,13 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onQuickSitOnProp,
   onQuickConverseOverlay,
   onOpenPinPathPlanner,
+  inspectItemPbrChannels,
+  inspectItemPbrMaterials,
+  storyboardShots = [],
+  isPreviewingStoryboardShot = false,
+  onTogglePreviewStoryboardShot,
+  onCaptureStoryboardShotThumb,
+  onUpdateStoryboardShot,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [smoothStrength, setSmoothStrength] = useState(
@@ -231,7 +283,18 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
     };
   }, [activeCharacter]);
 
+  const faceStudioActive =
+    isFaceTabActive && Boolean(activeCharacter) && resolvedContext?.kind !== 'viseme';
+
   const contextHeaderLabel = useMemo(() => {
+    if (faceStudioActive) {
+      return {
+        name: selectedFaceRegion
+          ? `${activeCharacter?.name ?? 'Character'} · ${FACE_REGION_META[selectedFaceRegion].label}`
+          : activeCharacter?.name ?? 'Character Face',
+        type: 'Face Rig',
+      };
+    }
     if (!resolvedContext) return { name: 'Nothing Selected', type: 'Ready' };
     switch (resolvedContext.kind) {
       case 'sceneItem':
@@ -284,8 +347,12 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           : undefined;
         return { name: layer?.name ?? 'Layer', type: 'Anim Layer' };
       }
+      case 'storyboardShot': {
+        const shot = storyboardShots.find((s) => s.id === resolvedContext.shotId);
+        return { name: shot?.title ?? 'Shot', type: 'Storyboard' };
+      }
     }
-  }, [resolvedContext, sceneItem, sceneLight, sceneCamera, sceneState.items, sceneState.cameraLookCues, sceneState.beats]);
+  }, [faceStudioActive, selectedFaceRegion, activeCharacter?.name, resolvedContext, sceneItem, sceneLight, sceneCamera, sceneState.items, sceneState.cameraLookCues, sceneState.beats, storyboardShots]);
 
   return (
     <aside
@@ -311,36 +378,60 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto maker-scroll p-3 space-y-3">
-        {!resolvedContext && (
-          <div className="p-3.5 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] text-xs text-slate-700 dark:text-[#9CB0A3] leading-relaxed">
-            Select any item in <span className="font-bold text-slate-900 dark:text-white">SCENE</span>,{' '}
-            <span className="font-bold text-slate-900 dark:text-white">ASSETS</span>,{' '}
-            <span className="font-bold text-slate-900 dark:text-white">ANIMATE</span>, or click directly inside the 3D viewport to edit its controls here.
-          </div>
-        )}
-
-        {resolvedContext?.kind === 'sceneItem' && sceneItem && (
-          <StoryRightSceneItemSection
-            sceneState={sceneState}
-            sceneItem={sceneItem}
-            characters={characters}
-            nonAudioTargets={nonAudioTargets}
-            audioClips={audioClips}
-            smoothStrength={smoothStrength}
-            onChangeSmoothStrength={setSmoothStrength}
+        {faceStudioActive && activeCharacter ? (
+          <StoryRightFaceStudio
+            sceneItem={activeCharacter}
+            playhead={playhead}
+            sceneDuration={sceneState.duration}
+            selectedFaceRegion={selectedFaceRegion}
+            isExpressionPresetMode={isExpressionPresetMode}
+            customExpressionOverrides={sceneState.customExpressionOverrides}
+            headPuppet={headPuppet}
+            onChangeHeadPuppet={onChangeHeadPuppet}
+            onToggleRecordHeadPuppet={onToggleRecordHeadPuppet}
+            onClearHeadPuppetLayer={onClearHeadPuppetLayer}
+            onSelectFaceRegion={onSelectFaceRegion}
+            onExitExpressionPresetMode={onExitExpressionPresetMode}
             onUpdateSceneItem={onUpdateSceneItem}
-            onSelectPuppetPart={onSelectPuppetPart}
-            onBakePropPhysics={onBakePropPhysics}
-            onSmoothItemPath={onSmoothItemPath}
-            onDropItemToSurface={onDropItemToSurface}
-            onQuickWalkToTarget={onQuickWalkToTarget}
-            onQuickSitOnProp={onQuickSitOnProp}
-            onQuickConverseOverlay={onQuickConverseOverlay}
-            onOpenPinPathPlanner={onOpenPinPathPlanner}
+            onKeyFaceExpression={onKeyFaceExpression}
+            onSaveExpressionOverride={onSaveExpressionOverride}
           />
+        ) : (
+          <>
+            {!resolvedContext && (
+              <div className="p-3.5 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] text-xs text-slate-700 dark:text-[#9CB0A3] leading-relaxed">
+                Select any item in <span className="font-bold text-slate-900 dark:text-white">SCENE</span>,{' '}
+                <span className="font-bold text-slate-900 dark:text-white">ASSETS</span>,{' '}
+                <span className="font-bold text-slate-900 dark:text-white">ANIMATE</span>, or click directly inside the 3D viewport to edit its controls here.
+              </div>
+            )}
+
+            {resolvedContext?.kind === 'sceneItem' && sceneItem && (
+              <StoryRightSceneItemSection
+                sceneState={sceneState}
+                sceneItem={sceneItem}
+                characters={characters}
+                nonAudioTargets={nonAudioTargets}
+                audioClips={audioClips}
+                smoothStrength={smoothStrength}
+                onChangeSmoothStrength={setSmoothStrength}
+                onUpdateSceneItem={onUpdateSceneItem}
+                onSelectPuppetPart={onSelectPuppetPart}
+                onBakePropPhysics={onBakePropPhysics}
+                onSmoothItemPath={onSmoothItemPath}
+                onDropItemToSurface={onDropItemToSurface}
+                onQuickWalkToTarget={onQuickWalkToTarget}
+                onQuickSitOnProp={onQuickSitOnProp}
+                onQuickConverseOverlay={onQuickConverseOverlay}
+                onOpenPinPathPlanner={onOpenPinPathPlanner}
+                inspectItemPbrChannels={inspectItemPbrChannels}
+                inspectItemPbrMaterials={inspectItemPbrMaterials}
+              />
+            )}
+          </>
         )}
 
-        {resolvedContext?.kind === 'motionPreset' && (
+        {!faceStudioActive && resolvedContext?.kind === 'motionPreset' && (
           <StoryRightMotionPresetSection
             store={store}
             preset={resolvedContext.preset}
@@ -351,7 +442,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           />
         )}
 
-        {resolvedContext?.kind === 'asset' && (
+        {!faceStudioActive && resolvedContext?.kind === 'asset' && (
           <StoryRightAssetPreviewSection
             store={store}
             previewAsset={resolvedContext.asset}
@@ -372,7 +463,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           />
         )}
 
-        {resolvedContext?.kind === 'puppetPart' && (
+        {!faceStudioActive && resolvedContext?.kind === 'puppetPart' && (
           <StoryRightPuppetPartSection
             sceneState={sceneState}
             itemId={resolvedContext.itemId}
@@ -386,14 +477,14 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           />
         )}
 
-        {resolvedContext?.kind === 'light' && sceneLight && (
+        {!faceStudioActive && resolvedContext?.kind === 'light' && sceneLight && (
           <StoryRightLightSection
             sceneLight={sceneLight}
             onUpdateLight={onUpdateLight}
           />
         )}
 
-        {resolvedContext?.kind === 'camera' && sceneCamera && (
+        {!faceStudioActive && resolvedContext?.kind === 'camera' && sceneCamera && (
           <StoryRightCameraSection
             sceneState={sceneState}
             sceneCamera={sceneCamera}
@@ -404,7 +495,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           />
         )}
 
-        {resolvedContext?.kind === 'motionClip' && (
+        {!faceStudioActive && resolvedContext?.kind === 'motionClip' && (
           <StoryRightMotionClipSection
             sceneState={sceneState}
             itemId={resolvedContext.itemId}
@@ -417,7 +508,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           />
         )}
 
-        {resolvedContext?.kind === 'keyframe' && (
+        {!faceStudioActive && resolvedContext?.kind === 'keyframe' && (
           <StoryRightKeyframeSection
             sceneState={sceneState}
             itemId={resolvedContext.itemId}
@@ -429,7 +520,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           />
         )}
 
-        {resolvedContext?.kind === 'cameraLookCue' && (
+        {!faceStudioActive && resolvedContext?.kind === 'cameraLookCue' && (
           <StoryRightCameraLookCueSection
             sceneState={sceneState}
             cueId={resolvedContext.cueId}
@@ -438,7 +529,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           />
         )}
 
-        {resolvedContext?.kind === 'beat' && (
+        {!faceStudioActive && resolvedContext?.kind === 'beat' && (
           <StoryRightBeatSection
             sceneState={sceneState}
             beatId={resolvedContext.beatId}
@@ -448,7 +539,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           />
         )}
 
-        {resolvedContext?.kind === 'animLayer' && (
+        {!faceStudioActive && resolvedContext?.kind === 'animLayer' && (
           <StoryRightAnimLayerSection
             sceneState={sceneState}
             itemId={resolvedContext.itemId}
@@ -457,6 +548,24 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             onSelectAnimLayer={onSelectAnimLayer}
           />
         )}
+
+        {!faceStudioActive && resolvedContext?.kind === 'storyboardShot' && (() => {
+          const shot = storyboardShots.find((s) => s.id === resolvedContext.shotId);
+          if (!shot || !onUpdateStoryboardShot || !onTogglePreviewStoryboardShot || !onCaptureStoryboardShotThumb) {
+            return null;
+          }
+          return (
+            <StoryRightStoryboardShotSection
+              sceneState={sceneState}
+              shot={shot}
+              characters={characters}
+              isPreviewingShot={isPreviewingStoryboardShot}
+              onTogglePreviewShot={onTogglePreviewStoryboardShot}
+              onCaptureShotThumb={onCaptureStoryboardShotThumb}
+              onUpdateShot={onUpdateStoryboardShot}
+            />
+          );
+        })()}
       </div>
     </aside>
   );

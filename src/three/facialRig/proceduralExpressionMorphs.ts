@@ -868,7 +868,7 @@ export function bakeProceduralExpressionMorphsOnMesh(
   const mouthPuckerAmpZ = mouthHalfW * 0.28;
   const lipMidAmpY = mouthHalfW * 0.26;
   const cheekPuffAmp = eyeScale * 0.72;
-  const nostrilFlareAmp = eyeScale * 0.38;
+  const nostrilFlareAmp = eyeScale * 0.62;
 
   // Eye protection guard so brow morphs never drag the lower eye socket or eyeball region
   const eyeMinY = Math.min(cfg.eyeL.position[1], cfg.eyeR.position[1]);
@@ -1677,7 +1677,7 @@ export function resolveExpressionMorphTargets(
   out.proc_mouthCloseTuck = baseClose * 0.4;
 
   out.proc_cheekPuff = THREE.MathUtils.clamp(f.cheekPuff ?? 0, -0.5, 1) * strength;
-  out.proc_nostrilFlare = THREE.MathUtils.clamp(f.nostrilFlare ?? 0, 0, 1) * strength;
+  out.proc_nostrilFlare = THREE.MathUtils.clamp(f.nostrilFlare ?? 0, 0, 1.5) * strength;
 
   return out;
 }

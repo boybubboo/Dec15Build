@@ -357,6 +357,13 @@ export interface ProceduralFaceRigSettings {
   buckTeethBottomWidth?: number;
   /** Buck tooth tip flatness (0 = rounded bottom edge, 1 = completely flat end, default 0) */
   buckTeethFlatness?: number;
+  /** Independent lower-teeth size, root/top width, tip/bottom width & flatness */
+  lowerBuckTeethSize?: number;
+  lowerBuckTeethTopWidth?: number;
+  lowerBuckTeethBottomWidth?: number;
+  lowerBuckTeethFlatness?: number;
+  lowerFangSharpness?: number;
+  lowerFangSize?: number;
   /** Fang tip sharpness when using 'fangs', 'canine', or 'stripsAndCanine' (0 = dull rounded tip, 1 = razor-sharp point, default 0.7) */
   fangSharpness?: number;
   /** Fang length multiplier when using 'fangs', 'canine', or 'stripsAndCanine' (0.5..2.0, default 1.0) */

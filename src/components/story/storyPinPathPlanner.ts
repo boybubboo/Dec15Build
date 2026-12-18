@@ -357,6 +357,7 @@ export interface PinPathComputedPlan {
   finalRootPos: [number, number, number];
   approachPos: [number, number, number];
   autoDetourWaypoint: [number, number] | null;
+  virtualJointsXZ: [number, number][];
   controlPointsXZ: [number, number][];
   walkPathPoints: [number, number, number][];
   backupSegment: { from: [number, number, number]; to: [number, number, number] } | null;
@@ -382,6 +383,7 @@ export function computePinPathPlanPreview(params: {
   sceneDurationSec: number;
   metrics?: CharacterPinMetrics;
   targetBounds?: TargetPropBounds | null;
+  stepOverObstacles?: TargetPropBounds[];
   sampleGroundY?: (x: number, z: number) => number;
 }): PinPathComputedPlan {
   const {
@@ -390,6 +392,7 @@ export function computePinPathPlanPreview(params: {
     sceneDurationSec,
     metrics = DEFAULT_CHARACTER_PIN_METRICS,
     targetBounds,
+    stepOverObstacles = [],
     sampleGroundY,
   } = params;
 
@@ -444,19 +447,57 @@ export function computePinPathPlanPreview(params: {
       : [];
 
   const controlPointsXZ: [number, number][] = [startXZ, ...activeWaypoints, approachXZ];
-  const sampledXZ = sampleCatmullRomXZ(controlPointsXZ, 14);
+  const samplesPerSeg = stepOverObstacles.length > 0 ? 22 : 14;
+  const sampledXZ = sampleCatmullRomXZ(controlPointsXZ, samplesPerSeg);
+
+  const sampleObstacleOverlayY = (px: number, pz: number, baseY: number): number => {
+    let bestY = baseY;
+    for (const obs of stepOverObstacles) {
+      const pad = 0.22;
+      if (
+        px >= obs.min[0] - pad &&
+        px <= obs.max[0] + pad &&
+        pz >= obs.min[2] - pad &&
+        pz <= obs.max[2] + pad
+      ) {
+        const dx = Math.max(obs.min[0] - px, 0, px - obs.max[0]);
+        const dz = Math.max(obs.min[2] - pz, 0, pz - obs.max[2]);
+        const edgeDist = Math.hypot(dx, dz);
+        const blend = edgeDist <= 0.001 ? 1 : clampNum(1 - edgeDist / pad, 0, 1);
+        const smoothBlend = blend * blend * (3 - 2 * blend);
+        const topY = obs.max[1] + 0.04;
+        bestY = Math.max(bestY, baseY + (topY - baseY) * smoothBlend);
+      }
+    }
+    return bestY;
+  };
 
   let walkLengthMeters = 0;
   const walkPathPoints: [number, number, number][] = [];
   for (let i = 0; i < sampledXZ.length; i++) {
     const [px, pz] = sampledXZ[i];
-    const py = i === 0 ? startPos[1] : round3(groundAt(px, pz));
+    const baseY = i === 0 ? startPos[1] : groundAt(px, pz);
+    const py = i === 0 ? startPos[1] : round3(sampleObstacleOverlayY(px, pz, baseY));
     walkPathPoints.push([round3(px), py, round3(pz)]);
     if (i > 0) {
       walkLengthMeters += Math.hypot(
         px - sampledXZ[i - 1][0],
         pz - sampledXZ[i - 1][1]
       );
+    }
+  }
+
+  const virtualJointsXZ: [number, number][] = [];
+  if (plan.waypoints.length === 0 && walkPathPoints.length >= 6 && walkLengthMeters > 0.75) {
+    if (autoDetourWaypoint) {
+      virtualJointsXZ.push(autoDetourWaypoint);
+    } else {
+      const idx1 = Math.floor(walkPathPoints.length * 0.33);
+      const idx2 = Math.floor(walkPathPoints.length * 0.67);
+      virtualJointsXZ.push([walkPathPoints[idx1][0], walkPathPoints[idx1][2]]);
+      if (walkLengthMeters > 1.8 && idx2 > idx1 + 2) {
+        virtualJointsXZ.push([walkPathPoints[idx2][0], walkPathPoints[idx2][2]]);
+      }
     }
   }
 
@@ -540,6 +581,7 @@ export function computePinPathPlanPreview(params: {
     finalRootPos,
     approachPos,
     autoDetourWaypoint,
+    virtualJointsXZ,
     controlPointsXZ,
     walkPathPoints,
     backupSegment,
@@ -572,6 +614,7 @@ export function synthesizePinPathAnimation(params: {
   sceneDurationSec: number;
   metrics?: CharacterPinMetrics;
   targetBounds?: TargetPropBounds | null;
+  stepOverObstacles?: TargetPropBounds[];
   sampleGroundY?: (x: number, z: number) => number;
 }): {
   computed: PinPathComputedPlan;
@@ -638,7 +681,8 @@ export function synthesizePinPathAnimation(params: {
     }
     const totalLen = Math.max(1e-4, cumDist[cumDist.length - 1]);
 
-    const numSamples = clampNum(Math.round(computed.walkDurationSec * 3.2), 3, 18);
+    const maxSamples = (plan.stepOverItemIds?.length ?? 0) > 0 ? 28 : 18;
+    const numSamples = clampNum(Math.round(computed.walkDurationSec * 3.8), 3, maxSamples);
     for (let s = 1; s <= numSamples; s++) {
       const u = s / numSamples;
       const targetDist = u * totalLen;

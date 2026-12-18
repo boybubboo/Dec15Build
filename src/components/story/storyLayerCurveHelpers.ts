@@ -3,6 +3,7 @@ import type {
   StoryAnimLayerBlendMode,
   StoryAnimLayerMask,
   StoryCurveInterpolation,
+  StoryFaceHeadPose,
   StoryHandPose,
   StoryKeyframeChannelCurve,
   StoryMotionChainStep,
@@ -12,6 +13,11 @@ import type {
   StorySceneKeyframe,
   StoryWalkGaitSettings,
 } from '../../types/maker';
+import {
+  DEFAULT_FACE,
+  MOOD_PRESETS,
+  type FaceParams,
+} from '../../three/animation/voiceDirector';
 import {
   clampNum,
   EMPTY_PUPPET_JOINT_POSE,
@@ -99,7 +105,7 @@ export function isHandsInLayerMask(mask: StoryAnimLayerMask): boolean {
 
 export function createDefaultBaseLayerMeta(): Omit<
   StoryAnimationLayer,
-  'keyframes' | 'puppetPose' | 'handPoses' | 'expressionId' | 'visemeId'
+  'keyframes' | 'puppetPose' | 'handPoses' | 'expressionId' | 'visemeId' | 'faceParams' | 'faceHeadPose'
 > {
   return {
     id: BASE_LAYER_ID,
@@ -136,6 +142,8 @@ export function getNormalizedItemLayers(item: StorySceneItem): StoryAnimationLay
     handPoses: item.handPoses,
     expressionId: item.expressionId ?? 'neutral',
     visemeId: item.visemeId ?? 'rest',
+    faceParams: item.faceParams,
+    faceHeadPose: item.faceHeadPose,
   };
 
   const upperLayers: StoryAnimationLayer[] = stored
@@ -186,6 +194,8 @@ export function commitLayerPatchToItem(
       handPoses: undefined,
       expressionId: undefined,
       visemeId: undefined,
+      faceParams: undefined,
+      faceHeadPose: undefined,
     },
     ...nextLayers.slice(1),
   ];
@@ -198,6 +208,8 @@ export function commitLayerPatchToItem(
       handPoses: updated.handPoses,
       expressionId: updated.expressionId,
       visemeId: updated.visemeId,
+      faceParams: updated.faceParams,
+      faceHeadPose: updated.faceHeadPose,
       animationLayers: serializedLayers,
     };
   }
@@ -373,8 +385,8 @@ function evaluateSingleLayerTransform(
   rotationDeg: [number, number, number];
   scale: [number, number, number];
 } {
-  const kfs = layer.keyframes;
-  if (!kfs || kfs.length === 0) {
+  const kfs = (layer.keyframes ?? []).filter((k) => !k.kind || k.kind === 'transform');
+  if (kfs.length === 0) {
     return {
       position: fallbackPos,
       rotationDeg: fallbackRot,
@@ -519,18 +531,120 @@ function evaluateSingleLayerPuppetPose(
   return layer.puppetPose;
 }
 
+function resolveFaceParamsForExpression(
+  expressionId: string | undefined,
+  overrides: Partial<FaceParams> | undefined
+): FaceParams {
+  const expPreset = STORY_EXPRESSION_PRESETS.find((e) => e.id === (expressionId ?? 'neutral'));
+  const moodDef = MOOD_PRESETS.find((m) => m.id === (expPreset?.moodId ?? 'neutral'));
+  return {
+    ...DEFAULT_FACE,
+    ...(moodDef?.face ?? {}),
+    ...(overrides ?? {}),
+  };
+}
+
+const NUMERIC_FACE_KEYS: (keyof FaceParams)[] = [
+  'browRaise',
+  'browAngle',
+  'eyeOpen',
+  'smile',
+  'eyeYaw',
+  'eyePitch',
+  'eyeSquint',
+  'upperLidOpen',
+  'lowerLidOpen',
+  'browInner',
+  'browMid',
+  'browOuter',
+  'mouthCornerY',
+  'mouthWidth',
+  'upperLipLift',
+  'lowerLipDrop',
+  'cheekPuff',
+  'nostrilFlare',
+  'mouthClose',
+  'upperTeethSlide',
+  'upperTeethDepth',
+  'upperTeethHeight',
+  'lowerTeethSlide',
+  'lowerTeethDepth',
+  'lowerTeethHeight',
+];
+
+function interpolateFaceParams(a: FaceParams, b: FaceParams, alpha: number): FaceParams {
+  const out: FaceParams = { ...a };
+  const record = out as unknown as Record<string, unknown>;
+  const aRec = a as unknown as Record<string, unknown>;
+  const bRec = b as unknown as Record<string, unknown>;
+  for (const key of NUMERIC_FACE_KEYS) {
+    const va = typeof aRec[key] === 'number' ? (aRec[key] as number) : 0;
+    const vb = typeof bRec[key] === 'number' ? (bRec[key] as number) : 0;
+    record[key] = va + (vb - va) * alpha;
+  }
+  out.attachMouth = alpha < 0.5 ? a.attachMouth : b.attachMouth;
+  if (a.pinOffsets || b.pinOffsets) {
+    const mergedPins: Record<string, [number, number, number]> = {};
+    const keys = new Set([
+      ...Object.keys(a.pinOffsets ?? {}),
+      ...Object.keys(b.pinOffsets ?? {}),
+    ]);
+    const aPins = (a.pinOffsets ?? {}) as Record<string, [number, number, number] | undefined>;
+    const bPins = (b.pinOffsets ?? {}) as Record<string, [number, number, number] | undefined>;
+    for (const k of keys) {
+      const pa = aPins[k] ?? [0, 0, 0];
+      const pb = bPins[k] ?? [0, 0, 0];
+      mergedPins[k] = [
+        pa[0] + (pb[0] - pa[0]) * alpha,
+        pa[1] + (pb[1] - pa[1]) * alpha,
+        pa[2] + (pb[2] - pa[2]) * alpha,
+      ];
+    }
+    out.pinOffsets = mergedPins as FaceParams['pinOffsets'];
+  }
+  return out;
+}
+
+function interpolateFaceHeadPose(
+  a: StoryFaceHeadPose | undefined,
+  b: StoryFaceHeadPose | undefined,
+  alpha: number
+): StoryFaceHeadPose | undefined {
+  if (!a && !b) return undefined;
+  const lerp = (va = 0, vb = 0) => va + (vb - va) * alpha;
+  return {
+    tiltLRDeg: lerp(a?.tiltLRDeg, b?.tiltLRDeg),
+    tiltFBDeg: lerp(a?.tiltFBDeg, b?.tiltFBDeg),
+    turnLRDeg: lerp(a?.turnLRDeg, b?.turnLRDeg),
+    shiftFB: lerp(a?.shiftFB, b?.shiftFB),
+    shiftLR: lerp(a?.shiftLR, b?.shiftLR),
+  };
+}
+
 function evaluateSingleLayerFaceAndHands(
   layer: StoryAnimationLayer,
   timeNorm: number
 ): {
   expressionId?: string;
   visemeId?: string;
+  faceParams?: Partial<FaceParams>;
+  faceHeadPose?: StoryFaceHeadPose;
   handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
 } {
   const sortedKfs = [...(layer.keyframes ?? [])].sort((a, b) => a.time - b.time);
   let expressionId = layer.expressionId;
   let visemeId = layer.visemeId;
+  let faceParams = layer.faceParams;
+  let faceHeadPose = layer.faceHeadPose;
   let handPoses = layer.handPoses;
+
+  const faceKfs = sortedKfs.filter(
+    (k) =>
+      k.kind === 'face' ||
+      Boolean(k.expressionId) ||
+      Boolean(k.faceParams) ||
+      Boolean(k.faceHeadPose)
+  );
 
   for (const fk of sortedKfs) {
     if (fk.time <= timeNorm + 1e-4) {
@@ -539,7 +653,40 @@ function evaluateSingleLayerFaceAndHands(
       if (fk.handPoses) handPoses = fk.handPoses;
     }
   }
-  return { expressionId, visemeId, handPoses };
+
+  if (faceKfs.length === 1) {
+    faceParams = faceKfs[0].faceParams ?? layer.faceParams;
+    faceHeadPose = faceKfs[0].faceHeadPose ?? layer.faceHeadPose;
+    if (faceKfs[0].expressionId) expressionId = faceKfs[0].expressionId;
+  } else if (faceKfs.length >= 2) {
+    let prevIdx = -1;
+    for (let i = 0; i < faceKfs.length; i++) {
+      if (faceKfs[i].time <= timeNorm + 1e-4) prevIdx = i;
+    }
+    if (prevIdx < 0) {
+      faceParams = faceKfs[0].faceParams;
+      faceHeadPose = faceKfs[0].faceHeadPose;
+      if (faceKfs[0].expressionId) expressionId = faceKfs[0].expressionId;
+    } else if (prevIdx >= faceKfs.length - 1) {
+      const last = faceKfs[faceKfs.length - 1];
+      faceParams = last.faceParams;
+      faceHeadPose = last.faceHeadPose;
+      if (last.expressionId) expressionId = last.expressionId;
+    } else {
+      const prev = faceKfs[prevIdx];
+      const next = faceKfs[prevIdx + 1];
+      const span = Math.max(1e-5, next.time - prev.time);
+      const u = clampNum((timeNorm - prev.time) / span, 0, 1);
+      const alpha = u * u * (3 - 2 * u);
+      const prevResolved = resolveFaceParamsForExpression(prev.expressionId, prev.faceParams);
+      const nextResolved = resolveFaceParamsForExpression(next.expressionId, next.faceParams);
+      faceParams = interpolateFaceParams(prevResolved, nextResolved, alpha);
+      faceHeadPose = interpolateFaceHeadPose(prev.faceHeadPose, next.faceHeadPose, alpha);
+      expressionId = alpha < 0.5 ? prev.expressionId ?? expressionId : next.expressionId ?? expressionId;
+    }
+  }
+
+  return { expressionId, visemeId, faceParams, faceHeadPose, handPoses };
 }
 
 function poseHasNonZeroEdits(
@@ -571,6 +718,8 @@ export interface LayeredPoseEvaluationResult {
   handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
   expressionId: string;
   visemeId: string;
+  faceParams?: Partial<FaceParams>;
+  faceHeadPose?: StoryFaceHeadPose;
 }
 
 export function evaluateLayeredCharacterPoseAndFace(
@@ -588,6 +737,8 @@ export function evaluateLayeredCharacterPoseAndFace(
 
   let expressionId = 'neutral';
   let visemeId = 'rest';
+  let faceParams: Partial<FaceParams> | undefined = undefined;
+  let faceHeadPose: StoryFaceHeadPose | undefined = undefined;
   let handPoses: { left?: StoryHandPose; right?: StoryHandPose } | undefined = undefined;
 
   for (const layer of active) {
@@ -596,14 +747,19 @@ export function evaluateLayeredCharacterPoseAndFace(
 
     const layerPose = evaluateSingleLayerPuppetPose(layer, timeNorm);
     const layerHasPose = poseHasNonZeroEdits(layerPose);
-    const { expressionId: lExp, visemeId: lVis, handPoses: lHands } = evaluateSingleLayerFaceAndHands(
-      layer,
-      timeNorm
-    );
+    const {
+      expressionId: lExp,
+      visemeId: lVis,
+      faceParams: lFace,
+      faceHeadPose: lHead,
+      handPoses: lHands,
+    } = evaluateSingleLayerFaceAndHands(layer, timeNorm);
 
     if (isFaceInLayerMask(layer.mask) && w >= 0.25) {
       if (lExp && (layer.isBase || lExp !== 'neutral')) expressionId = lExp;
       if (lVis && (layer.isBase || lVis !== 'rest')) visemeId = lVis;
+      if (lFace) faceParams = lFace;
+      if (lHead) faceHeadPose = lHead;
     }
     if (isHandsInLayerMask(layer.mask) && w >= 0.25 && lHands) {
       handPoses = lHands;
@@ -669,6 +825,8 @@ export function evaluateLayeredCharacterPoseAndFace(
     handPoses,
     expressionId,
     visemeId,
+    faceParams,
+    faceHeadPose,
   };
 }
 
@@ -865,6 +1023,8 @@ export function evaluateLayeredCharacterMotionAndFace(
     overlayClips,
     expressionId: layered.expressionId,
     visemeId: layered.visemeId,
+    faceParams: layered.faceParams,
+    faceHeadPose: layered.faceHeadPose,
     puppetPose: layered.puppetPose,
     handPoses: layered.handPoses,
     baseHasPoseEdits: layered.baseHasPoseEdits,
@@ -1005,9 +1165,11 @@ export function mergeLayerDown(
     handPoses: baseOut.handPoses,
     expressionId: baseOut.expressionId,
     visemeId: baseOut.visemeId,
+    faceParams: baseOut.faceParams,
+    faceHeadPose: baseOut.faceHeadPose,
     activeLayerId: nextLower.id,
     animationLayers: [
-      { ...baseOut, keyframes: [], puppetPose: undefined, handPoses: undefined, expressionId: undefined, visemeId: undefined },
+      { ...baseOut, keyframes: [], puppetPose: undefined, handPoses: undefined, expressionId: undefined, visemeId: undefined, faceParams: undefined, faceHeadPose: undefined },
       ...remaining.slice(1),
     ],
   };

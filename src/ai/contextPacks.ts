@@ -1811,6 +1811,10 @@ You are directing a 3D animated storybook/cinematic scene in Story Studio! Study
 - AVAILABLE MOTION PRESETS (use exact presetId):
   "mot_idle" (slot idle), "mot_sit" (slot sit), "mot_walk" (slot walk), "mot_walk_brisk" (slot walk), "mot_run" (slot run), "mot_sprint" (slot run), "mot_jump" (slot jump), "mot_action" (slot attack), "mot_wave" (slot wave), "mot_talk" (slot talk), "mot_dance" (slot dance).
 - AVAILABLE EXPRESSIONS: "neutral" | "happy" | "surprised" | "angry" | "sad" | "confused" | "smirk" | "excited".
+- MULTI-BEAT FACIAL PERFORMANCES & HEAD REACTIONS:
+  * You can chain facial performances over time using "faceCues" (or per-step "expressionId" on motionSteps) so a character morphs smoothly between expressions (e.g., confused -> surprised -> happy).
+  * Use "headCues" (or headTiltLR / headTiltFB / headTurnLR inside faceCues) to add conversational head nods, tilts, and reaction glances on a separate Head Puppet layer without overwriting body motion!
+  * When a character speaks dialogueText while showing facial cues, set attachMouth: false on faceCues if you want lip-sync to drive the mouth while brows/eyes/cheeks/head act out the emotion.
 - AVAILABLE LOOK MOODS: "forestGlade" (volumetric sun shafts & clearing backdrop) | "studioNeutral" | "daylight" | "goldenHour" | "overcast" | "dramatic".
 - CAMERA SHOTS & FOLLOW TRACKING:
   * Start the opening shot at timeSec: 0 (e.g., wide follow shot from 0..3s, then closeup at 3s).
@@ -1853,7 +1857,33 @@ TARGET SCHEMA (Story Director Timeline Script):
           "holdPose"?: boolean,
           "mirror"?: boolean,
           "autoTravel"?: boolean,
-          "walkStyle"?: "casual" | "optimistic" | "happy" | "sad" | "babySteps" | "slow" | "strut" | "sneaky"
+          "walkStyle"?: "casual" | "optimistic" | "happy" | "sad" | "babySteps" | "slow" | "strut" | "sneaky",
+          "expressionId"?: "neutral" | "happy" | "surprised" | "angry" | "sad" | "confused" | "smirk" | "excited"
+        }
+      ],
+      "faceCues"?: [
+        {
+          "timeSec": number,
+          "expressionId": "neutral" | "happy" | "surprised" | "angry" | "sad" | "confused" | "smirk" | "excited",
+          "browRaise"?: number (-1..1.2),
+          "smile"?: number (-1..1.5),
+          "eyeSquint"?: number (0..1),
+          "cheekPuff"?: number (-0.5..1),
+          "nostrilFlare"?: number (0..1.5),
+          "attachMouth"?: boolean,
+          "headTiltLR"?: number (-45..45),
+          "headTiltFB"?: number (-45..45),
+          "headTurnLR"?: number (-75..75)
+        }
+      ],
+      "headCues"?: [
+        {
+          "timeSec": number,
+          "tiltLRDeg"?: number (-45..45),
+          "tiltFBDeg"?: number (-45..45),
+          "turnLRDeg"?: number (-75..75),
+          "shiftFB"?: number (-0.18..0.18),
+          "shiftLR"?: number (-0.18..0.18)
         }
       ],
       "pathPoints": [

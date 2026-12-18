@@ -2511,6 +2511,12 @@ export class ProceduralFaceRigController {
       cfg.buckTeethFlatness ?? 0,
       cfg.fangSharpness ?? 0.7,
       cfg.fangSize ?? 1.0,
+      cfg.lowerBuckTeethSize ?? null,
+      cfg.lowerBuckTeethTopWidth ?? null,
+      cfg.lowerBuckTeethBottomWidth ?? null,
+      cfg.lowerBuckTeethFlatness ?? null,
+      cfg.lowerFangSharpness ?? null,
+      cfg.lowerFangSize ?? null,
       cfg.toothColor ?? '#F7F3E9',
       cfg.tongueStyle ?? 'curved',
       cfg.tongueTipThickness ?? 1.0,
@@ -3747,15 +3753,25 @@ export class ProceduralFaceRigController {
 
     // 3. Stylized Lower Teeth parented directly to Lower_Jaw bone at its independent anchor
     const [lx, ly, lz] = cfg.lowerJawPivot.position;
+    const lowerBuckOpts = {
+      size: cfg.lowerBuckTeethSize ?? cfg.buckTeethSize ?? 1.15,
+      topWidth: cfg.lowerBuckTeethTopWidth ?? cfg.buckTeethTopWidth ?? 0.9,
+      bottomWidth: cfg.lowerBuckTeethBottomWidth ?? cfg.buckTeethBottomWidth ?? 1.08,
+      tipFlatness: cfg.lowerBuckTeethFlatness ?? cfg.buckTeethFlatness ?? 0,
+    };
+    const lowerFangOpts = {
+      sharpness: cfg.lowerFangSharpness ?? cfg.fangSharpness ?? 0.7,
+      size: cfg.lowerFangSize ?? cfg.fangSize ?? 1.0,
+    };
     const lowerTeeth = buildStylizedTeethArchGroup(
       false,
       parts.lowerTeeth.scale,
       toothMat,
       gumMat,
       cfg.lowerTeethStyle ?? 'rounded',
-      buckOpts,
+      lowerBuckOpts,
       cfg.lowerTeethGap ?? 1.0,
-      fangOpts
+      lowerFangOpts
     );
     lowerTeeth.position.set(ltx - lx, lty - ly, ltz - lz);
     applyAnchorRotation(lowerTeeth, parts.lowerTeeth.rotationDeg);

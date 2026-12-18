@@ -14,6 +14,7 @@ import type {
   StorySavedSetPreset,
   StorySceneItem,
   StorySceneState,
+  StoryStoryboardDraft,
   StoryTransformTool,
 } from '../../types/maker';
 import { StoryLayersPanel } from './StoryLayersPanel';
@@ -37,8 +38,10 @@ import type { AssetCategoryTab } from './leftPanel/StoryLeftShared';
 import { StoryLeftSceneTab } from './leftPanel/StoryLeftSceneTab';
 import { StoryLeftAssetsTab } from './leftPanel/StoryLeftAssetsTab';
 import { StoryLeftAnimateTab, type StoryAnimateSubTab } from './leftPanel/StoryLeftAnimateTab';
+import type { StoryFaceRegion } from './leftPanel/StoryFaceMannequinPicker';
 import type { CharacterPinMetrics, TargetPropBounds } from './storyPinPathPlanner';
 import { StoryLeftLookTab } from './leftPanel/StoryLeftLookTab';
+import { StoryLeftStoryboardTab } from './leftPanel/StoryLeftStoryboardTab';
 
 interface StoryLeftPanelProps {
   store: MakerStore;
@@ -74,6 +77,10 @@ interface StoryLeftPanelProps {
   onTogglePlayMotionChain: () => void;
   onSelectExpression: (expressionId: string) => void;
   onSelectViseme: (visemeId: string) => void;
+  isExpressionPresetMode?: boolean;
+  onTurnExpressionOff?: () => void;
+  selectedFaceRegion?: StoryFaceRegion | null;
+  onSelectFaceRegion?: (region: StoryFaceRegion) => void;
   onChangeDialogueText: (text: string) => void;
   onChangeSpeechAudioClip: (clipId: string) => void;
   onPreviewSpeech: () => void;
@@ -121,6 +128,8 @@ interface StoryLeftPanelProps {
   animateSubTab?: StoryAnimateSubTab;
   onChangeAnimateSubTab?: (sub: StoryAnimateSubTab) => void;
   pinClickMode?: 'none' | 'placeRed' | 'addWaypoint';
+  selectedPinTarget?: 'none' | 'green' | 'red';
+  onSelectPinTarget?: (target: 'none' | 'green' | 'red') => void;
   onInitOrUpdatePinPlan?: (charId: string, patch?: Partial<StoryPinPathPlan>) => void;
   onDeletePinPlan?: (charId: string) => void;
   onSetPinClickMode?: (mode: 'none' | 'placeRed' | 'addWaypoint') => void;
@@ -131,6 +140,11 @@ interface StoryLeftPanelProps {
   measureCharacterPinMetrics?: (charId: string) => CharacterPinMetrics;
   measureItemBounds?: (itemId: string) => TargetPropBounds | null;
   getSurfaceHeightBelow?: (x: number, z: number, startY?: number, excludeId?: string) => number;
+  storyboardDraft?: StoryStoryboardDraft;
+  selectedStoryboardShotId?: string | null;
+  onUpdateStoryboardDraft?: (next: StoryStoryboardDraft) => void;
+  onSelectStoryboardShot?: (shotId: string) => void;
+  onAndActionStoryboard?: () => void;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
@@ -139,6 +153,7 @@ const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
   { id: 'animate', label: 'ANIMATE' },
   { id: 'layers', label: 'LAYERS' },
   { id: 'look', label: 'LOOK' },
+  { id: 'storyboard', label: 'BOARD' },
 ];
 
 export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
@@ -171,6 +186,10 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onTogglePlayMotionChain,
   onSelectExpression,
   onSelectViseme,
+  isExpressionPresetMode,
+  onTurnExpressionOff,
+  selectedFaceRegion,
+  onSelectFaceRegion,
   onChangeDialogueText,
   onChangeSpeechAudioClip,
   onPreviewSpeech,
@@ -208,6 +227,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   animateSubTab,
   onChangeAnimateSubTab,
   pinClickMode,
+  selectedPinTarget,
+  onSelectPinTarget,
   onInitOrUpdatePinPlan,
   onDeletePinPlan,
   onSetPinClickMode,
@@ -218,6 +239,11 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   measureCharacterPinMetrics,
   measureItemBounds,
   getSurfaceHeightBelow,
+  storyboardDraft,
+  selectedStoryboardShotId = null,
+  onUpdateStoryboardDraft,
+  onSelectStoryboardShot,
+  onAndActionStoryboard,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [assetTab, setAssetTab] = useState<AssetCategoryTab>('all');
@@ -280,8 +306,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
       data-ai-dock-anchor="left-panel"
       className={`w-full lg:w-[310px] xl:w-[336px] shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden ${EMBOSSED_PANEL_CLASS}`}
     >
-      {/* 5 Top-Level Tabs: SCENE, ASSETS, ANIMATE, LAYERS, LOOK */}
-      <div className="shrink-0 p-1.5 bg-[#D3E3D0] dark:bg-[#0F1C14] border-b-2 border-[#365B43] grid grid-cols-5 gap-1">
+      {/* 6 Top-Level Tabs: SCENE, ASSETS, ANIMATE, LAYERS, LOOK, BOARD */}
+      <div className="shrink-0 p-1.5 bg-[#D3E3D0] dark:bg-[#0F1C14] border-b-2 border-[#365B43] grid grid-cols-6 gap-1">
         {LEFT_TABS.map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -360,6 +386,10 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onTogglePlayMotionChain={onTogglePlayMotionChain}
             onSelectExpression={onSelectExpression}
             onSelectViseme={onSelectViseme}
+            isExpressionPresetMode={isExpressionPresetMode}
+            onTurnExpressionOff={onTurnExpressionOff}
+            selectedFaceRegion={selectedFaceRegion}
+            onSelectFaceRegion={onSelectFaceRegion}
             onChangeDialogueText={onChangeDialogueText}
             onChangeSpeechAudioClip={onChangeSpeechAudioClip}
             onPreviewSpeech={onPreviewSpeech}
@@ -373,6 +403,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onUpdatePuppetJoint={onUpdatePuppetJoint}
             onResetPuppetJoint={onResetPuppetJoint}
             pinClickMode={pinClickMode}
+            selectedPinTarget={selectedPinTarget}
+            onSelectPinTarget={onSelectPinTarget}
             onInitOrUpdatePinPlan={onInitOrUpdatePinPlan}
             onDeletePinPlan={onDeletePinPlan}
             onSetPinClickMode={onSetPinClickMode}
@@ -414,6 +446,17 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onUpdateLook={onUpdateLook}
             onApplyCameraFraming={onApplyCameraFraming}
             onChangeActiveFov={onChangeActiveFov}
+          />
+        )}
+
+        {activeTab === 'storyboard' && storyboardDraft && onUpdateStoryboardDraft && onSelectStoryboardShot && onAndActionStoryboard && (
+          <StoryLeftStoryboardTab
+            sceneState={sceneState}
+            draft={storyboardDraft}
+            selectedShotId={selectedStoryboardShotId}
+            onUpdateDraft={onUpdateStoryboardDraft}
+            onSelectShot={onSelectStoryboardShot}
+            onAndAction={onAndActionStoryboard}
           />
         )}
       </div>

@@ -80,6 +80,7 @@ export type StoryModifyContext =
   | { kind: 'cameraLookCue'; cueId: string }
   | { kind: 'beat'; beatId: string }
   | { kind: 'animLayer'; itemId: string; layerId: string }
+  | { kind: 'storyboardShot'; shotId: string }
   | null;
 
 export interface StoryMotionPresetDef {
@@ -720,8 +721,8 @@ export function evaluateItemTransformAtTime(
   rotationDeg: [number, number, number];
   scale: [number, number, number];
 } {
-  const kfs = item.keyframes;
-  if (!kfs || kfs.length === 0) {
+  const kfs = (item.keyframes ?? []).filter((k) => !k.kind || k.kind === 'transform');
+  if (kfs.length === 0) {
     return {
       position: item.position,
       rotationDeg: item.rotationDeg,

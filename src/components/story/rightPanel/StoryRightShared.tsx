@@ -69,8 +69,9 @@ export const Vec3Inputs: React.FC<{
   min?: number;
   max?: number;
   onSnapToGround?: () => void;
+  onPlaceAtCenter?: () => void;
   onChange: (next: [number, number, number]) => void;
-}> = ({ label, value, step = 0.1, min, max, onSnapToGround, onChange }) => {
+}> = ({ label, value, step = 0.1, min, max, onSnapToGround, onPlaceAtCenter, onChange }) => {
   const axes = ['X', 'Y', 'Z'] as const;
   return (
     <div className="space-y-1.5">
@@ -78,14 +79,28 @@ export const Vec3Inputs: React.FC<{
         <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
           {label}
         </span>
-        {onSnapToGround && (
-          <button
-            type="button"
-            onClick={onSnapToGround}
-            className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-[#15251B] text-[#F3C454] border border-[#365B43] hover:bg-[#1E3527]"
-          >
-            Snap to Ground
-          </button>
+        {(onPlaceAtCenter || onSnapToGround) && (
+          <div className="flex items-center gap-1 shrink-0">
+            {onPlaceAtCenter && (
+              <button
+                type="button"
+                onClick={onPlaceAtCenter}
+                title="Place at Center (0, 0, 0)"
+                className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-[#15251B] text-[#DCE8DC] border border-[#365B43] hover:bg-[#1E3527] hover:text-[#F3C454]"
+              >
+                Center
+              </button>
+            )}
+            {onSnapToGround && (
+              <button
+                type="button"
+                onClick={onSnapToGround}
+                className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-[#15251B] text-[#F3C454] border border-[#365B43] hover:bg-[#1E3527]"
+              >
+                Snap to Ground
+              </button>
+            )}
+          </div>
         )}
       </div>
       <div className="grid grid-cols-3 gap-1.5">

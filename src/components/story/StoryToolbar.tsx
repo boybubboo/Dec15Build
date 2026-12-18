@@ -261,7 +261,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         <ThickDivider />
 
-        {/* Orthogonal View Angles: F, B, T, L, R + View Lock */}
+        {/* Orthogonal View Angles: F, B, T, L, R, H (Head Close-Up) + View Lock */}
         {(
           [
             { key: 'F', label: 'Front View (F)' },
@@ -269,6 +269,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
             { key: 'T', label: 'Top View (T)' },
             { key: 'L', label: 'Left Side View (L)' },
             { key: 'R', label: 'Right Side View (R)' },
+            { key: 'H', label: 'Head Close-Up View (H)' },
           ] as const
         ).map((v) => (
           <SymbolButton
