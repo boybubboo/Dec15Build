@@ -43,6 +43,17 @@ import {
 } from '../../three/animation/voiceDirector';
 import { buildEntityMesh } from '../../three/proceduralModels';
 import { getEntitySpawnGroundY, levelBoardToWorld } from '../../utils/terrain';
+import { buildSitBlendPuppetPose } from './storyStoryboardCompiler';
+import { getWalkGaitPresetById, normalizeWalkGait } from './storyWalkGait';
+import {
+  resampleSpringPolyline,
+  sampleVolumeMidpointOnMesh,
+  SpringBoneRuntime,
+} from './springBones/SpringBoneManager';
+import {
+  SpringBoneOverlayManager,
+  type SpringJointHandleMeta,
+} from './springBones/SpringBoneOverlay';
 import {
   createDefaultLivingLife,
   type BonePoseAngles,
@@ -188,6 +199,23 @@ interface StoryViewport3DProps {
   onHeadPuppetViewportClick?: (action: 'start' | 'stop') => void;
   previewStoryboardShot?: StoryStoryboardShot | null;
   isPreviewingStoryboardShot?: boolean;
+  previewShotProgress?: number;
+  previewCompiledScene?: StorySceneState | null;
+  previewShotStartNorm?: number;
+  previewShotEndNorm?: number;
+  springBoneDrawMode?: boolean;
+  springBoneDrawSegments?: number;
+  selectedSpringChainId?: string | null;
+  springResetNonce?: number;
+  onCreateSpringBoneChain?: (charId: string, jointsLocal: [number, number, number][]) => void;
+  onSelectSpringBoneChain?: (charId: string, chainId: string) => void;
+  onUpdateSpringBoneJoint?: (
+    charId: string,
+    chainId: string,
+    jointIndex: number,
+    nextLocalPos: [number, number, number]
+  ) => void;
+  onCancelSpringBoneDrawMode?: () => void;
   onCommitHeadPuppetFrames?: (
     charId: string,
     frames: { time: number; faceHeadPose: StoryFaceHeadPose }[]
@@ -1324,6 +1352,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onHeadPuppetViewportClick,
   previewStoryboardShot = null,
   isPreviewingStoryboardShot = false,
+  previewShotProgress = 0,
+  previewCompiledScene = null,
+  previewShotStartNorm = 0,
+  previewShotEndNorm = 1,
+  springBoneDrawMode = false,
+  springBoneDrawSegments = 4,
+  selectedSpringChainId = null,
+  springResetNonce = 0,
+  onCreateSpringBoneChain,
+  onSelectSpringBoneChain,
+  onUpdateSpringBoneJoint,
+  onCancelSpringBoneDrawMode,
   onCommitHeadPuppetFrames,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -1366,6 +1406,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onHeadPuppetViewportClick,
     previewStoryboardShot,
     isPreviewingStoryboardShot,
+    previewShotProgress,
+    previewCompiledScene,
+    previewShotStartNorm,
+    previewShotEndNorm,
+    springBoneDrawMode,
+    springBoneDrawSegments,
+    selectedSpringChainId,
+    springResetNonce,
+    onCreateSpringBoneChain,
+    onSelectSpringBoneChain,
+    onUpdateSpringBoneJoint,
+    onCancelSpringBoneDrawMode,
     onCommitHeadPuppetFrames,
   });
 
@@ -1407,6 +1459,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onHeadPuppetViewportClick,
     previewStoryboardShot,
     isPreviewingStoryboardShot,
+    previewShotProgress,
+    previewCompiledScene,
+    previewShotStartNorm,
+    previewShotEndNorm,
+    springBoneDrawMode,
+    springBoneDrawSegments,
+    selectedSpringChainId,
+    springResetNonce,
+    onCreateSpringBoneChain,
+    onSelectSpringBoneChain,
+    onUpdateSpringBoneJoint,
+    onCancelSpringBoneDrawMode,
     onCommitHeadPuppetFrames,
   };
 
@@ -2036,6 +2100,27 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
     const pinRig = createPinPathVisualRig();
     scene.add(pinRig.root);
+
+    const springOverlay = new SpringBoneOverlayManager();
+    scene.add(springOverlay.rootGroup);
+    const springRuntimes = new Map<string, SpringBoneRuntime>();
+    let lastSpringResetNonce = 0;
+    let springSelectedJointIdx: number | null = null;
+    let springDrawState: {
+      charId: string;
+      meshes: THREE.Mesh[];
+      worldPoints: THREE.Vector3[];
+      fallbackPlane: THREE.Plane;
+    } | null = null;
+    let springJointDragState: {
+      charId: string;
+      chainId: string;
+      jointIndex: number;
+      dragPlane: THREE.Plane;
+    } | null = null;
+    const _springInvMat = new THREE.Matrix4();
+    const _springHitPt = new THREE.Vector3();
+    const _springCamDir = new THREE.Vector3();
 
     let transformControls!: TransformControls;
     let controls!: OrbitControls;
@@ -2780,6 +2865,98 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         cur.onHeadPuppetViewportClick?.('stop');
         return;
       }
+
+      // Step A: Volume-Aware Spline Drawing for Spring Bones (Root -> Tip drag)
+      if (
+        ev.button === 0 &&
+        cur.springBoneDrawMode &&
+        !hasOrbitMod &&
+        !wantsPan &&
+        !cur.isPreviewMode
+      ) {
+        const targetChar =
+          cur.sceneState.items.find(
+            (i) => i.kind === 'character' && cur.selectedIds.includes(i.id)
+          ) ?? cur.sceneState.items.find((i) => i.kind === 'character');
+        const charEntry = targetChar ? refs.itemGroups.get(targetChar.id) : null;
+        if (targetChar && charEntry) {
+          const rect = refs.renderer.domElement.getBoundingClientRect();
+          _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+          _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+          _raycaster.setFromCamera(_ndc, camera);
+
+          const targetMeshes: THREE.Mesh[] = [];
+          charEntry.group.updateMatrixWorld(true);
+          charEntry.group.traverse((o) => {
+            if (o instanceof THREE.Mesh && !o.userData?.isSpringOverlay && !o.userData?.isHelper) {
+              targetMeshes.push(o);
+            }
+          });
+
+          camera.getWorldDirection(_springCamDir);
+          const charCenter = new THREE.Vector3();
+          _box.setFromObject(charEntry.group);
+          _box.getCenter(charCenter);
+          const initPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(_springCamDir, charCenter);
+          const firstPt = sampleVolumeMidpointOnMesh(_raycaster, targetMeshes, initPlane);
+          if (firstPt) {
+            const planeAtPt = new THREE.Plane().setFromNormalAndCoplanarPoint(_springCamDir, firstPt);
+            springDrawState = {
+              charId: targetChar.id,
+              meshes: targetMeshes,
+              worldPoints: [firstPt],
+              fallbackPlane: planeAtPt,
+            };
+            springOverlay.setDrawPreviewPoints([firstPt]);
+            refs.gizmoDragging = true;
+            if (refs.controls) refs.controls.enabled = false;
+            ev.stopPropagation();
+            ev.preventDefault();
+            return;
+          }
+        }
+      }
+
+      // Step B: Direct 3D Handle Tweaking for Spring Bone joints (Root cube or cyan joint spheres)
+      if (
+        ev.button === 0 &&
+        !cur.springBoneDrawMode &&
+        !hasOrbitMod &&
+        !wantsPan &&
+        !cur.isPreviewMode
+      ) {
+        const handleMeshes = springOverlay.getAllHandleMeshes();
+        if (handleMeshes.length > 0) {
+          const rect = refs.renderer.domElement.getBoundingClientRect();
+          _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+          _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+          _raycaster.setFromCamera(_ndc, camera);
+          const jHits = _raycaster.intersectObjects(handleMeshes, false);
+          if (jHits.length > 0) {
+            const meta = jHits[0].object.userData as Partial<SpringJointHandleMeta>;
+            if (meta.isSpringJointHandle && meta.charId && meta.chainId && typeof meta.jointIndex === 'number') {
+              springSelectedJointIdx = meta.jointIndex;
+              cur.onSelectSpringBoneChain?.(meta.charId, meta.chainId);
+              camera.getWorldDirection(_springCamDir);
+              const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+                _springCamDir,
+                jHits[0].object.position
+              );
+              springJointDragState = {
+                charId: meta.charId,
+                chainId: meta.chainId,
+                jointIndex: meta.jointIndex,
+                dragPlane,
+              };
+              refs.gizmoDragging = true;
+              if (refs.controls) refs.controls.enabled = false;
+              ev.stopPropagation();
+              ev.preventDefault();
+              return;
+            }
+          }
+        }
+      }
       const gizmoAxis = (refs.transformControls as unknown as { axis?: string | null })?.axis;
 
       // Dragging Red Target Pin or Waypoint Handle in 3D Viewport
@@ -2928,6 +3105,54 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         headPuppetRuntimeRef.current.cursorNy = THREE.MathUtils.clamp((ev.clientY - cy) / halfH, -1, 1);
       }
 
+      if (springDrawState) {
+        const rect = refs.renderer.domElement.getBoundingClientRect();
+        _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+        _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+        _raycaster.setFromCamera(_ndc, camera);
+        const pt = sampleVolumeMidpointOnMesh(
+          _raycaster,
+          springDrawState.meshes,
+          springDrawState.fallbackPlane
+        );
+        if (pt) {
+          const prev = springDrawState.worldPoints[springDrawState.worldPoints.length - 1];
+          if (!prev || prev.distanceTo(pt) >= 0.025) {
+            springDrawState.worldPoints.push(pt);
+            camera.getWorldDirection(_springCamDir);
+            springDrawState.fallbackPlane.setFromNormalAndCoplanarPoint(_springCamDir, pt);
+            springOverlay.setDrawPreviewPoints(springDrawState.worldPoints);
+          }
+        }
+        return;
+      }
+
+      if (springJointDragState) {
+        const cur = stateRef.current;
+        const charEntry = refs.itemGroups.get(springJointDragState.charId);
+        if (!charEntry || !cur.onUpdateSpringBoneJoint) return;
+        const rect = refs.renderer.domElement.getBoundingClientRect();
+        _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+        _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+        _raycaster.setFromCamera(_ndc, camera);
+        if (_raycaster.ray.intersectPlane(springJointDragState.dragPlane, _springHitPt)) {
+          charEntry.group.updateMatrixWorld(true);
+          _springInvMat.copy(charEntry.group.matrixWorld).invert();
+          _springHitPt.applyMatrix4(_springInvMat);
+          cur.onUpdateSpringBoneJoint(
+            springJointDragState.charId,
+            springJointDragState.chainId,
+            springJointDragState.jointIndex,
+            [
+              Number(_springHitPt.x.toFixed(3)),
+              Number(_springHitPt.y.toFixed(3)),
+              Number(_springHitPt.z.toFixed(3)),
+            ]
+          );
+        }
+        return;
+      }
+
       if (pinDragState) {
         const cur = stateRef.current;
         const plan = cur.sceneState.pinPathPlans?.[pinDragState.charId];
@@ -3008,6 +3233,37 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     };
 
     const finishDotDrag = () => {
+      if (springDrawState) {
+        const finished = springDrawState;
+        springDrawState = null;
+        springOverlay.setDrawPreviewPoints([]);
+        refs.gizmoDragging = false;
+        refs.lastGizmoDragEndMs = performance.now();
+        if (refs.controls) refs.controls.enabled = true;
+
+        const cur = stateRef.current;
+        const charEntry = refs.itemGroups.get(finished.charId);
+        if (charEntry && finished.worldPoints.length >= 2 && cur.onCreateSpringBoneChain) {
+          charEntry.group.updateMatrixWorld(true);
+          _springInvMat.copy(charEntry.group.matrixWorld).invert();
+          const localPts: [number, number, number][] = finished.worldPoints.map((wp) => {
+            const lp = wp.clone().applyMatrix4(_springInvMat);
+            return [lp.x, lp.y, lp.z];
+          });
+          const resampled = resampleSpringPolyline(localPts, cur.springBoneDrawSegments ?? 4);
+          if (resampled.length >= 2) {
+            cur.onCreateSpringBoneChain(finished.charId, resampled);
+          }
+        }
+        return true;
+      }
+      if (springJointDragState) {
+        springJointDragState = null;
+        refs.gizmoDragging = false;
+        refs.lastGizmoDragEndMs = performance.now();
+        if (refs.controls) refs.controls.enabled = true;
+        return true;
+      }
       if (pinDragState) {
         pinDragState = null;
         refs.gizmoDragging = false;
@@ -3507,8 +3763,22 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         refs.groundMesh.visible = !cur.sceneState.worldImported;
 
         // Pass 1: Update Characters & Unparented Props
-        for (const item of cur.sceneState.items) {
-          if (item.kind === 'audio') continue;
+        const useShotCompiled = Boolean(cur.previewCompiledScene && !cur.isPlaying);
+        const evalPlayhead = useShotCompiled
+          ? (cur.previewShotStartNorm ?? 0) +
+            Math.max(0, Math.min(1, cur.previewShotProgress ?? 0)) *
+              Math.max(0.0001, (cur.previewShotEndNorm ?? 1) - (cur.previewShotStartNorm ?? 0))
+          : cur.playhead;
+        const evalDuration = useShotCompiled
+          ? cur.previewCompiledScene!.duration
+          : cur.sceneState.duration;
+
+        for (const rawItem of cur.sceneState.items) {
+          if (rawItem.kind === 'audio') continue;
+          const item =
+            useShotCompiled && rawItem.kind === 'character'
+              ? cur.previewCompiledScene!.items.find((x) => x.id === rawItem.id) ?? rawItem
+              : rawItem;
           const entry = refs.itemGroups.get(item.id);
           if (!entry) continue;
           entry.group.visible = item.visible;
@@ -3527,8 +3797,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             if (!refs.gizmoDragging || cur.selectedIds[0] !== item.id) {
               const evalTr = evaluateLayeredItemTransform(
                 item,
-                cur.playhead,
-                cur.sceneState.duration
+                evalPlayhead,
+                evalDuration
               );
               let travelX = 0;
               let travelZ = 0;
@@ -3538,11 +3808,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 const measuredLegLen = inst?.getMeasuredLegLengthMeters?.() ?? 0.78;
                 const [tx, tz] = computeAutoTravelOffsetAtTime({
                   item,
-                  timeNorm: cur.playhead,
-                  durationSec: cur.sceneState.duration,
+                  timeNorm: evalPlayhead,
+                  durationSec: evalDuration,
                   legLengthMeters: measuredLegLen,
                   evaluateYawDegAtTime: (tNorm) =>
-                    evaluateLayeredItemTransform(item, tNorm, cur.sceneState.duration)
+                    evaluateLayeredItemTransform(item, tNorm, evalDuration)
                       .rotationDeg[1],
                   motionStrength: rigSettings?.motionStrength ?? 1.0,
                   slotTuningBySlot: rigSettings?.slotTuning
@@ -3578,10 +3848,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             const rig = inst.proceduralRig;
             const evalMotion = evaluateLayeredCharacterMotionAndFace(
               item,
-              cur.playhead,
-              cur.sceneState.duration
+              evalPlayhead,
+              evalDuration
             );
             const activeShot =
+              !useShotCompiled &&
               cur.previewStoryboardShot &&
               (cur.previewStoryboardShot.characterId === item.id ||
                 (!cur.previewStoryboardShot.characterId &&
@@ -3589,16 +3860,89 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 ? cur.previewStoryboardShot
                 : null;
             if (activeShot) {
-              const shotPreset = STORY_MOTION_PRESETS.find((m) => m.id === activeShot.motionPresetId);
+              const sT = Math.max(0, Math.min(1, cur.previewShotProgress ?? 0));
+              // Resolve active Action Capsule at sT (if this shot has compartmentalized capsules)
+              let activeCap = null as NonNullable<StoryStoryboardShot['actions']>[number] | null;
+              let capLocalT = sT;
+              if (activeShot.actions && activeShot.actions.length > 0) {
+                const totalCapDur = Math.max(
+                  0.1,
+                  activeShot.actions.reduce((acc, a) => acc + Math.max(0.3, a.durationSec), 0)
+                );
+                const targetSec = sT * totalCapDur;
+                let accSec = 0;
+                for (const a of activeShot.actions) {
+                  const d = Math.max(0.3, a.durationSec);
+                  if (targetSec <= accSec + d + 0.001) {
+                    activeCap = a;
+                    capLocalT = Math.max(0, Math.min(1, (targetSec - accSec) / d));
+                    break;
+                  }
+                  accSec += d;
+                }
+                if (!activeCap) activeCap = activeShot.actions[activeShot.actions.length - 1];
+              }
+
+              const effectiveMotionId = activeCap?.motionPresetId ?? activeShot.motionPresetId;
+              const effectiveSpeed = activeCap?.speed ?? activeShot.motionSpeed;
+              const shotPreset = STORY_MOTION_PRESETS.find((m) => m.id === effectiveMotionId);
               if (shotPreset) {
                 evalMotion.slot = shotPreset.slot;
-                evalMotion.speed = activeShot.motionSpeed;
+                evalMotion.speed = effectiveSpeed;
               }
-              evalMotion.expressionId = activeShot.expressionId;
+
+              const sbStart = activeCap?.sitBlendStart ?? activeShot.sitBlendStart;
+              const sbEnd = activeCap?.sitBlendEnd ?? activeShot.sitBlendEnd;
+              let liveSitBlend =
+                typeof sbStart === 'number' || typeof sbEnd === 'number'
+                  ? (sbStart ?? 0) + ((sbEnd ?? sbStart ?? 0) - (sbStart ?? 0)) * capLocalT
+                  : 0;
+              let liveHeadTurn = activeCap?.headTurnLRDeg ?? activeShot.headTurnLRDeg ?? 0;
+              let liveHeadTilt = activeCap?.headTiltLRDeg ?? activeShot.headTiltLRDeg ?? 0;
+              let liveStepL = activeCap?.stepOverLeft ?? activeShot.stepOverLeft ?? 0;
+              let liveStepR = activeCap?.stepOverRight ?? activeShot.stepOverRight ?? 0;
+              if (activeShot.shotKeys && activeShot.shotKeys.length > 0) {
+                const ks = [...activeShot.shotKeys].sort((a, b) => a.t - b.t);
+                const prevK = [...ks].reverse().find((k) => k.t <= sT + 0.001) ?? ks[0];
+                const nextK = ks.find((k) => k.t >= sT - 0.001) ?? ks[ks.length - 1];
+                const span = Math.max(1e-4, nextK.t - prevK.t);
+                const u = prevK === nextK ? 0 : Math.max(0, Math.min(1, (sT - prevK.t) / span));
+                if (typeof prevK.sitBlend === 'number' || typeof nextK.sitBlend === 'number') {
+                  liveSitBlend = (prevK.sitBlend ?? liveSitBlend) + ((nextK.sitBlend ?? prevK.sitBlend ?? liveSitBlend) - (prevK.sitBlend ?? liveSitBlend)) * u;
+                }
+                if (typeof prevK.headTurnLRDeg === 'number' || typeof nextK.headTurnLRDeg === 'number') {
+                  liveHeadTurn = (prevK.headTurnLRDeg ?? liveHeadTurn) + ((nextK.headTurnLRDeg ?? prevK.headTurnLRDeg ?? liveHeadTurn) - (prevK.headTurnLRDeg ?? liveHeadTurn)) * u;
+                }
+                if (typeof prevK.headTiltLRDeg === 'number' || typeof nextK.headTiltLRDeg === 'number') {
+                  liveHeadTilt = (prevK.headTiltLRDeg ?? liveHeadTilt) + ((nextK.headTiltLRDeg ?? prevK.headTiltLRDeg ?? liveHeadTilt) - (prevK.headTiltLRDeg ?? liveHeadTilt)) * u;
+                }
+                if (typeof prevK.stepOverLeft === 'number' || typeof nextK.stepOverLeft === 'number') {
+                  liveStepL = (prevK.stepOverLeft ?? liveStepL) + ((nextK.stepOverLeft ?? prevK.stepOverLeft ?? liveStepL) - (prevK.stepOverLeft ?? liveStepL)) * u;
+                }
+                if (typeof prevK.stepOverRight === 'number' || typeof nextK.stepOverRight === 'number') {
+                  liveStepR = (prevK.stepOverRight ?? liveStepR) + ((nextK.stepOverRight ?? prevK.stepOverRight ?? liveStepR) - (prevK.stepOverRight ?? liveStepR)) * u;
+                }
+              }
+              const effWalkStyle = activeCap?.walkStyle ?? activeShot.walkStyle;
+              const effWalkGait = activeCap?.walkGait ?? activeShot.walkGait;
+              if (effWalkStyle || effWalkGait) {
+                const gp = effWalkStyle ? getWalkGaitPresetById(effWalkStyle)?.gait : undefined;
+                evalMotion.walkGait = normalizeWalkGait({
+                  ...(gp ?? {}),
+                  ...(effWalkGait ?? {}),
+                });
+              }
+              if (
+                effectiveMotionId !== 'mot_sit' &&
+                (liveSitBlend > 0.01 || liveStepL > 0.01 || liveStepR > 0.01)
+              ) {
+                evalMotion.puppetPose = buildSitBlendPuppetPose(liveSitBlend, liveStepL, liveStepR);
+              }
+              evalMotion.expressionId = activeCap?.expressionId ?? activeShot.expressionId;
               evalMotion.faceHeadPose = {
-                tiltLRDeg: activeShot.headTiltLRDeg ?? 0,
+                tiltLRDeg: liveHeadTilt,
                 tiltFBDeg: activeShot.headTiltFBDeg ?? 0,
-                turnLRDeg: activeShot.headTurnLRDeg ?? 0,
+                turnLRDeg: liveHeadTurn,
               };
               if (activeShot.targetPropId && !cur.isPlaying) {
                 const propEntry = refs.itemGroups.get(activeShot.targetPropId);
@@ -3617,11 +3961,21 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   const off = activeShot.propOffset ?? [0, 0, 0];
                   const padZ = Math.max(0.55, _boxSize.z * 0.5 + 0.45);
                   const padX = Math.max(0.55, _boxSize.x * 0.5 + 0.45);
+                  const seatY = Math.max(0, _box.max.y - 0.12);
+                  const isSitStandTransition =
+                    (typeof sbStart === 'number' && sbStart > 0.1) ||
+                    (typeof sbEnd === 'number' && sbEnd > 0.1);
                   let px = _boxCenter.x;
                   let py = 0;
                   let pz = _boxCenter.z;
                   if (side === 'onTop') {
-                    py = Math.max(0, _box.max.y - 0.12);
+                    py = seatY;
+                  } else if (isSitStandTransition && side === 'front') {
+                    // Seamless Sit <-> Stand continuity: starts on top of prop facing forward (liveSitBlend=1),
+                    // smoothly steps forward to stand in front of prop facing forward (liveSitBlend=0)!
+                    const standAlpha = 1 - Math.max(0, Math.min(1, liveSitBlend));
+                    py = seatY * (1 - standAlpha);
+                    pz = _boxCenter.z + padZ * standAlpha;
                   } else if (side === 'behind') {
                     pz -= padZ;
                   } else if (side === 'left') {
@@ -3635,7 +3989,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   py += off[1];
                   pz += off[2];
                   entry.group.position.set(px, py, pz);
-                  if (side === 'onTop') {
+                  if (side === 'onTop' || (isSitStandTransition && side === 'front')) {
                     entry.group.rotation.y = propEntry.group.rotation.y;
                   } else {
                     entry.group.rotation.y = Math.atan2(_boxCenter.x - px, _boxCenter.z - pz);
@@ -3893,7 +4247,24 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             const realStepDt = cur.isPlaying ? dt : 0.016;
             const hasMotionChain = (item.motionChain?.length ?? 0) > 0 && !activeShot;
 
-            if (hasMotionChain && inst.evaluateDeterministicAtTime) {
+            if (activeShot && inst.evaluateDeterministicAtTime) {
+              // Deterministic live evaluation for BOTH Shot Timeline scrubbing and Preview Shot playback!
+              const shotLocalTimeSec =
+                Math.max(0, Math.min(1, cur.previewShotProgress ?? 0)) *
+                Math.max(0.5, activeShot.durationSec || 2.5);
+              inst.setTestOverride(null);
+              inst.evaluateDeterministicAtTime(
+                evalMotion.slot,
+                shotLocalTimeSec,
+                evalMotion.speed,
+                false,
+                false,
+                true,
+                realStepDt,
+                evalMotion.walkGait
+              );
+              inst.applyStoryPostPoseFaceAndLook?.(realStepDt);
+            } else if (hasMotionChain && inst.evaluateDeterministicAtTime) {
               // Deterministic evaluation for Motion Chain clips during BOTH Play and Scrub:
               // keeps walk gait, Speed/Loop/Size edits, crossfades, and foot-locked travel in 100% sync
               // while preserving smooth blinks, eye-line look-at, and speech head motion afterwards.
@@ -3944,6 +4315,21 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
               // Apply blinks, facial expressions, speech head motion & damped head look-at
               // AFTER base + crossfade + overlays so head transitions never snap or glitch.
+              inst.applyStoryPostPoseFaceAndLook?.(realStepDt);
+            } else if (inst.evaluateDeterministicAtTime) {
+              // Deterministic live scrubbing & playback on main timeline even without a motionChain
+              const clipTimeSec = cur.playhead * Math.max(0.5, cur.sceneState.duration || 8);
+              inst.setTestOverride(null);
+              inst.evaluateDeterministicAtTime(
+                evalMotion.slot,
+                clipTimeSec,
+                evalMotion.speed,
+                evalMotion.holdPose,
+                evalMotion.mirror,
+                evalMotion.loop,
+                realStepDt,
+                evalMotion.walkGait
+              );
               inst.applyStoryPostPoseFaceAndLook?.(realStepDt);
             } else {
               inst.setWalkGaitOverride?.(null);
@@ -4430,6 +4816,56 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             }
           }
         }
+
+        // Update Spring Bone Secondary Physics & X-Ray Viewport Overlay
+        if ((cur.springResetNonce ?? 0) !== lastSpringResetNonce) {
+          lastSpringResetNonce = cur.springResetNonce ?? 0;
+          springRuntimes.forEach((rt) => rt.resetAll());
+        }
+        const springSimActive =
+          (cur.isPlaying || (useShotCompiled && cur.isPreviewingStoryboardShot)) &&
+          evalPlayhead > 0.001;
+        const overlayEntries: {
+          charId: string;
+          chain: NonNullable<StorySceneItem['springBoneChains']>[number];
+          worldPositions: THREE.Vector3[];
+          isSelectedChain: boolean;
+          selectedJointIndex: number | null;
+        }[] = [];
+
+        for (const rawItem of cur.sceneState.items) {
+          if (rawItem.kind !== 'character' || !rawItem.visible) continue;
+          const entry = refs.itemGroups.get(rawItem.id);
+          if (!entry) continue;
+          const chains = rawItem.springBoneChains ?? [];
+          let rt = springRuntimes.get(rawItem.id);
+          if (chains.length === 0) {
+            if (rt) {
+              rt.restoreAllMeshes();
+              springRuntimes.delete(rawItem.id);
+            }
+            continue;
+          }
+          if (!rt) {
+            rt = new SpringBoneRuntime();
+            springRuntimes.set(rawItem.id, rt);
+          }
+          rt.step(chains, entry.group, dt, springSimActive);
+          for (const chain of chains) {
+            const simWorld = rt.getSimulatedWorldPositions(chain.id);
+            if (simWorld && simWorld.length >= 2) {
+              overlayEntries.push({
+                charId: rawItem.id,
+                chain,
+                worldPositions: simWorld,
+                isSelectedChain: cur.selectedSpringChainId === chain.id,
+                selectedJointIndex:
+                  cur.selectedSpringChainId === chain.id ? springSelectedJointIdx : null,
+              });
+            }
+          }
+        }
+        springOverlay.syncChains(overlayEntries, !cur.isPreviewMode);
 
         // Update camera rig gizmos, live character-relative follow tracking, and Look-At framing
         for (const camItem of cur.sceneState.cameras) {

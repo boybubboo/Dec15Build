@@ -81,6 +81,7 @@ export type StoryModifyContext =
   | { kind: 'beat'; beatId: string }
   | { kind: 'animLayer'; itemId: string; layerId: string }
   | { kind: 'storyboardShot'; shotId: string }
+  | { kind: 'springBoneChain'; itemId: string; chainId: string }
   | null;
 
 export interface StoryMotionPresetDef {

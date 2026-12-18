@@ -8,6 +8,7 @@ import type {
   StorySceneKeyframe,
   StorySceneState,
   StoryStoryboardShot,
+  StoryWalkGaitSettings,
 } from '../../types/maker';
 import { uid } from '../../utils/terrain';
 import {
@@ -74,6 +75,78 @@ const STANDING_PUPPET_POSE: Partial<Record<StoryPuppetPartId, StoryPuppetJointPo
   leftLowerLeg: { rxDeg: 0, ryDeg: 0, rzDeg: 0, offsetX: 0, offsetY: 0, offsetZ: 0 },
   rightLowerLeg: { rxDeg: 0, ryDeg: 0, rzDeg: 0, offsetX: 0, offsetY: 0, offsetZ: 0 },
 };
+
+/**
+ * Smooth procedural Stand (0) <-> Sit (1) pose blend.
+ * Keeps feet planted while lowering hips and bending knees/torso naturally.
+ */
+export function buildSitBlendPuppetPose(
+  sitBlend: number,
+  stepOverLeft = 0,
+  stepOverRight = 0
+): Partial<Record<StoryPuppetPartId, StoryPuppetJointPose>> {
+  const b = clampNum(sitBlend, 0, 1);
+  const sL = clampNum(stepOverLeft, 0, 1);
+  const sR = clampNum(stepOverRight, 0, 1);
+  return {
+    hips: {
+      rxDeg: Number((8 * b).toFixed(1)),
+      ryDeg: 0,
+      rzDeg: 0,
+      offsetX: 0,
+      offsetY: Number((-0.32 * b).toFixed(3)),
+      offsetZ: Number((-0.08 * b).toFixed(3)),
+    },
+    torso: {
+      rxDeg: Number((16 * Math.sin(b * Math.PI) + 4 * b).toFixed(1)),
+      ryDeg: 0,
+      rzDeg: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+    },
+    head: {
+      rxDeg: Number((-10 * Math.sin(b * Math.PI)).toFixed(1)),
+      ryDeg: 0,
+      rzDeg: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+    },
+    leftLeg: {
+      rxDeg: Number((-78 * b - 42 * sL).toFixed(1)),
+      ryDeg: 0,
+      rzDeg: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+    },
+    rightLeg: {
+      rxDeg: Number((-78 * b - 42 * sR).toFixed(1)),
+      ryDeg: 0,
+      rzDeg: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+    },
+    leftLowerLeg: {
+      rxDeg: Number((82 * b + 46 * sL).toFixed(1)),
+      ryDeg: 0,
+      rzDeg: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+    },
+    rightLowerLeg: {
+      rxDeg: Number((82 * b + 46 * sR).toFixed(1)),
+      ryDeg: 0,
+      rzDeg: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+    },
+  };
+}
 
 function round3(n: number): number {
   return Number(n.toFixed(3));
@@ -315,6 +388,8 @@ export function compileStoryboardStateMachine(
     opts?: {
       speed?: number;
       walkStyle?: string;
+      walkGait?: Partial<StoryWalkGaitSettings>;
+      stepOverBoost?: number;
       blendIn?: number;
       blendOut?: number;
     }
@@ -323,7 +398,23 @@ export function compileStoryboardStateMachine(
     const preset = resolveMotionPreset(presetId);
     const isLoco = isLocomotionPreset(preset.id);
     const gaitPreset = opts?.walkStyle ? getWalkGaitPresetById(opts.walkStyle) : undefined;
-    const walkGait = isLoco && gaitPreset ? normalizeWalkGait(gaitPreset.gait) : undefined;
+    const mergedGaitRaw =
+      isLoco && (gaitPreset || opts?.walkGait || (opts?.stepOverBoost ?? 0) > 0.01)
+        ? {
+            ...(gaitPreset?.gait ?? {}),
+            ...(opts?.walkGait ?? {}),
+            ...(opts?.stepOverBoost && opts.stepOverBoost > 0.01
+              ? {
+                  kneeLift: Math.min(
+                    2.2,
+                    ((opts?.walkGait?.kneeLift ?? gaitPreset?.gait.kneeLift ?? 1.0) +
+                      opts.stepOverBoost * 0.9)
+                  ),
+                }
+              : {}),
+          }
+        : undefined;
+    const walkGait = mergedGaitRaw ? normalizeWalkGait(mergedGaitRaw) : undefined;
     const startTime = toNorm(startSec);
     const endTime = toNorm(startSec + safeDur);
     const durationNorm = Math.max(0.01, Number((endTime - startTime).toFixed(4)));
@@ -358,6 +449,10 @@ export function compileStoryboardStateMachine(
     opts: {
       presetId: string;
       walkStyle?: string;
+      walkDirection?: 'forward' | 'backward';
+      walkGait?: Partial<StoryWalkGaitSettings>;
+      stepOverBoost?: number;
+      autoSyncPace?: boolean;
       speed?: number;
       obstaclePropId?: string | null;
       obstacleCenterXZ?: [number, number] | null;
@@ -406,14 +501,24 @@ export function compileStoryboardStateMachine(
     const totalLen = Math.max(0.001, cumDist[cumDist.length - 1]);
     const sampleCount = clampNum(Math.ceil(totalLen / 0.45), 4, 16);
 
+    // Foot-sync walk pace so stride cadence matches real ground speed (no ice-skating or zooming)
+    const stepLenScale = opts.walkGait?.stepLength ?? 1.0;
+    const syncedSpeed =
+      opts.autoSyncPace !== false
+        ? clampNum(totalLen / (spanSec * Math.max(0.65, 1.15 * stepLenScale)), 0.48, 1.65)
+        : opts.speed ?? 1.0;
+
     pushMotionStep(m, isLocomotionPreset(opts.presetId) ? opts.presetId : 'mot_walk', tStart, spanSec, {
-      speed: opts.speed ?? 1.0,
+      speed: syncedSpeed,
       walkStyle: opts.walkStyle ?? 'casual',
+      walkGait: opts.walkGait,
+      stepOverBoost: opts.stepOverBoost,
       blendIn: 0.22,
       blendOut: 0.22,
     });
 
     let runningYaw = m.yawDeg;
+    const isBackward = opts.walkDirection === 'backward';
     for (let s = 0; s <= sampleCount; s++) {
       const u = s / sampleCount;
       const targetD = u * totalLen;
@@ -436,7 +541,7 @@ export function compileStoryboardStateMachine(
       const tdx = splineXZ[aheadIdx][0] - splineXZ[backIdx][0];
       const tdz = splineXZ[aheadIdx][1] - splineXZ[backIdx][1];
       if (Math.hypot(tdx, tdz) > 0.02) {
-        const rawYaw = (Math.atan2(tdx, tdz) * 180) / Math.PI;
+        const rawYaw = (Math.atan2(tdx, tdz) * 180) / Math.PI + (isBackward ? 180 : 0);
         runningYaw = unwrapAngleDeg(runningYaw, rawYaw);
       }
       pushTransformKf(m, tStart + spanSec * u, [px, py, pz], runningYaw);
@@ -447,9 +552,13 @@ export function compileStoryboardStateMachine(
     startSec: number;
     label: string;
     charId: string | null;
+    cameraId: string | null;
+    cameraMode: 'static' | 'manual' | 'autoFollow';
     framing: StoryStoryboardShot['cameraFraming'];
     side: StoryStoryboardShot['cameraSide'];
     anchorPos: [number, number, number];
+    manualCamPos?: [number, number, number];
+    manualCamTarget?: [number, number, number];
   }
   const cameraPlans: CompiledShotCameraPlan[] = [];
 
@@ -552,6 +661,196 @@ export function compileStoryboardStateMachine(
 
     let tCur = startSec;
 
+    // 0) If this shot has explicit compartmentalized Action Capsules, compile them sequentially with smooth transitions!
+    if (shot.actions && shot.actions.length > 0) {
+      const sumCapDur = shot.actions.reduce((acc, a) => acc + Math.max(0.3, a.durationSec), 0);
+      const scaleDur = sumCapDur > 0 ? durSec / sumCapDur : 1;
+      for (let ci = 0; ci < shot.actions.length; ci++) {
+        const cap = shot.actions[ci];
+        const capDur = Math.max(0.3, Number((cap.durationSec * scaleDur).toFixed(2)));
+        const capEnd = ci === shot.actions.length - 1 ? endSec : Math.min(endSec, Number((tCur + capDur).toFixed(2)));
+        const capStepOver = Math.max(cap.stepOverLeft ?? 0, cap.stepOverRight ?? 0);
+        const capIsLoco = isLocomotionPreset(cap.motionPresetId);
+
+        if (cap.expressionId && STORY_EXPRESSION_PRESETS.some((e) => e.id === cap.expressionId)) {
+          m.keyframes.push({
+            id: `kf_${uid()}`,
+            time: toNorm(tCur),
+            kind: 'face',
+            position: [0, 0, 0],
+            rotationDeg: [0, 0, 0],
+            scale: [1, 1, 1],
+            expressionId: cap.expressionId,
+            faceParams: { attachMouth: !shot.dialogueText },
+          });
+        }
+        if (Math.abs(cap.headTurnLRDeg ?? 0) > 0.5 || Math.abs(cap.headTiltLRDeg ?? 0) > 0.5) {
+          m.headKeyframes.push({
+            id: `kf_${uid()}`,
+            time: toNorm(tCur),
+            kind: 'face',
+            position: [0, 0, 0],
+            rotationDeg: [0, 0, 0],
+            scale: [1, 1, 1],
+            faceHeadPose: {
+              tiltLRDeg: clampNum(cap.headTiltLRDeg ?? 0, -45, 45),
+              tiltFBDeg: clampNum(shot.headTiltFBDeg ?? 0, -45, 45),
+              turnLRDeg: clampNum(cap.headTurnLRDeg ?? 0, -75, 75),
+              shiftFB: 0,
+              shiftLR: 0,
+            },
+          });
+        }
+
+        if (capIsLoco) {
+          // If usePinPath is enabled and this character has a Pin Path plan, use its Red Pin destination!
+          const pinPlan = cap.usePinPath ? sceneState.pinPathPlans?.[targetChar.id] : undefined;
+          let capDest: [number, number, number] = resolvedAnchor ? [...resolvedAnchor.targetPos] : [...m.pos];
+          if (pinPlan?.redTargetPos) {
+            capDest = [
+              round3(pinPlan.redTargetPos[0]),
+              Math.max(0, sampleGroundY(pinPlan.redTargetPos[0], pinPlan.redTargetPos[2], propItem?.id)),
+              round3(pinPlan.redTargetPos[2]),
+            ];
+          } else if (Math.hypot(capDest[0] - m.pos[0], capDest[2] - m.pos[2]) < 0.25) {
+            // Walk forward/backward ~1.2m along current facing if no separate destination was set
+            const rad = (m.yawDeg * Math.PI) / 180;
+            const sign = cap.walkDirection === 'backward' ? -1 : 1;
+            const distStep = Math.max(0.6, capDur * 0.9 * (cap.speed || 1));
+            const nx = m.pos[0] + Math.sin(rad) * distStep * sign;
+            const nz = m.pos[2] + Math.cos(rad) * distStep * sign;
+            capDest = [round3(nx), Math.max(0, sampleGroundY(nx, nz, propItem?.id)), round3(nz)];
+          }
+          emitWalkSegment(m, capDest, tCur, capEnd, {
+            presetId: cap.motionPresetId,
+            walkStyle: cap.walkStyle ?? shot.walkStyle ?? 'casual',
+            walkDirection: cap.walkDirection ?? 'forward',
+            walkGait: cap.walkGait,
+            stepOverBoost: capStepOver,
+            autoSyncPace: cap.autoSyncWalkPace !== false,
+            speed: cap.speed,
+            obstaclePropId: propItem?.id ?? null,
+            obstacleCenterXZ: resolvedAnchor?.propCenterXZ ?? null,
+          });
+          m.posture = 'standing';
+        } else {
+          pushMotionStep(m, cap.motionPresetId, tCur, Math.max(0.25, capEnd - tCur), {
+            speed: cap.speed,
+            walkStyle: cap.walkStyle,
+            walkGait: cap.walkGait,
+            stepOverBoost: capStepOver,
+          });
+          if (typeof cap.sitBlendStart === 'number' || typeof cap.sitBlendEnd === 'number') {
+            const sb0 = clampNum(cap.sitBlendStart ?? 0, 0, 1);
+            const sb1 = clampNum(cap.sitBlendEnd ?? sb0, 0, 1);
+            m.keyframes.push({
+              id: `kf_${uid()}`,
+              time: toNorm(tCur),
+              kind: 'pose',
+              position: [0, 0, 0],
+              rotationDeg: [0, 0, 0],
+              scale: [1, 1, 1],
+              puppetPose: buildSitBlendPuppetPose(sb0, cap.stepOverLeft, cap.stepOverRight),
+            });
+            m.keyframes.push({
+              id: `kf_${uid()}`,
+              time: toNorm(capEnd),
+              kind: 'pose',
+              position: [0, 0, 0],
+              rotationDeg: [0, 0, 0],
+              scale: [1, 1, 1],
+              puppetPose: buildSitBlendPuppetPose(sb1, cap.stepOverLeft, cap.stepOverRight),
+            });
+            m.posture = sb1 > 0.7 ? 'seated' : 'standing';
+          } else {
+            m.posture = cap.motionPresetId === 'mot_sit' ? 'seated' : 'standing';
+          }
+          pushTransformKf(m, tCur, m.pos, m.yawDeg);
+          pushTransformKf(m, capEnd, m.pos, m.yawDeg);
+        }
+        tCur = capEnd;
+      }
+
+      // Emit color-coded shotKeys (movement, body, camera) for multi-capsule shots too
+      if (shot.shotKeys && shot.shotKeys.length > 0) {
+        const sortedKeys = [...shot.shotKeys].sort((a, b) => a.t - b.t);
+        for (const sk of sortedKeys) {
+          const kSec = Number((startSec + clampNum(sk.t, 0, 1) * durSec).toFixed(2));
+          if (sk.category === 'movement' && sk.position) {
+            pushTransformKf(m, kSec, sk.position, sk.rotationDeg?.[1] ?? m.yawDeg);
+          }
+          if (
+            typeof sk.sitBlend === 'number' ||
+            typeof sk.stepOverLeft === 'number' ||
+            typeof sk.stepOverRight === 'number'
+          ) {
+            m.keyframes.push({
+              id: `kf_${uid()}`,
+              time: toNorm(kSec),
+              kind: 'pose',
+              position: [0, 0, 0],
+              rotationDeg: [0, 0, 0],
+              scale: [1, 1, 1],
+              puppetPose: buildSitBlendPuppetPose(
+                sk.sitBlend ?? 0,
+                sk.stepOverLeft ?? 0,
+                sk.stepOverRight ?? 0
+              ),
+            });
+          }
+          if (typeof sk.headTurnLRDeg === 'number' || typeof sk.headTiltLRDeg === 'number') {
+            m.headKeyframes.push({
+              id: `kf_${uid()}`,
+              time: toNorm(kSec),
+              kind: 'face',
+              position: [0, 0, 0],
+              rotationDeg: [0, 0, 0],
+              scale: [1, 1, 1],
+              faceHeadPose: {
+                tiltLRDeg: clampNum(sk.headTiltLRDeg ?? shot.headTiltLRDeg ?? 0, -45, 45),
+                tiltFBDeg: clampNum(shot.headTiltFBDeg ?? 0, -45, 45),
+                turnLRDeg: clampNum(sk.headTurnLRDeg ?? shot.headTurnLRDeg ?? 0, -75, 75),
+                shiftFB: 0,
+                shiftLR: 0,
+              },
+            });
+          }
+        }
+      }
+
+      const firstCamKey = shot.shotKeys?.find((k) => k.category === 'camera' && k.cameraPos);
+      cameraPlans.push({
+        startSec,
+        label: shot.title,
+        charId: targetChar.id,
+        cameraId: shot.cameraId ?? null,
+        cameraMode: shot.cameraMode ?? (shot.cameraFollow ? 'autoFollow' : 'static'),
+        framing: shot.cameraFraming,
+        side: shot.cameraSide,
+        anchorPos: [...m.pos],
+        manualCamPos: firstCamKey?.cameraPos,
+        manualCamTarget: firstCamKey?.cameraTarget,
+      });
+      continue;
+    }
+
+    // Shot-1 Starting-Stage Rule:
+    // If the very first shot is a non-travel shot anchored to a prop (e.g. "Nigel is sitting on the log"),
+    // the character automatically BEGINS there at t=0 (zero floating or walk-in from viewport spawn).
+    if (
+      i === 0 &&
+      resolvedAnchor &&
+      !isLocomotionPreset(shot.motionPresetId) &&
+      !(shot.actions && shot.actions.length > 0 && isLocomotionPreset(shot.actions[0].motionPresetId))
+    ) {
+      const startYaw = round1(resolvedAnchor.facingYawDeg);
+      pushTransformKf(m, 0, resolvedAnchor.targetPos, startYaw);
+      m.posture = desiredPosture;
+      m.propId = propItem?.id ?? null;
+      m.propSide = desiredSide;
+      m.standOffPos = desiredPosture === 'seated' ? resolvedAnchor.standOffPos : null;
+    }
+
     // 1) Determine whether we need to relocate from current physical state
     const destPos: [number, number, number] = resolvedAnchor ? resolvedAnchor.targetPos : [...m.pos];
     const destYawRaw = resolvedAnchor ? resolvedAnchor.facingYawDeg : m.yawDeg;
@@ -603,45 +902,92 @@ export function compileStoryboardStateMachine(
       }
 
       const remSec = Math.max(0.4, endSec - tCur);
+      const stepOverBoost = Math.max(shot.stepOverLeft ?? 0, shot.stepOverRight ?? 0);
 
       if (desiredPosture === 'seated' && resolvedAnchor) {
-        // Walk to front approach (detouring around prop if behind it) -> Pivot 180° -> Settle onto seat!
+        // Walk to front approach (detouring around prop if behind it) -> Pivot & Back-Up upright -> Squat -> Sit!
         const approachPos = resolvedAnchor.standOffPos;
         const distToApproach = Math.hypot(approachPos[0] - m.pos[0], approachPos[2] - m.pos[2]);
-        const settleDur = Math.min(0.55, remSec * 0.28);
+        const pivotDur = Math.min(0.42, remSec * 0.16);
+        const squatDur = Math.min(0.42, remSec * 0.16);
+        const totalSettleDur = pivotDur + squatDur;
 
         if (distToApproach > 0.3) {
           const walkDur = clampNum(
-            Number((distToApproach * 0.72).toFixed(2)),
+            Number((distToApproach * 0.85).toFixed(2)),
             0.55,
-            Math.max(0.55, remSec - settleDur - 0.35)
+            Math.max(0.55, remSec - totalSettleDur - 0.35)
           );
           emitWalkSegment(m, approachPos, tCur, tCur + walkDur, {
             presetId: 'mot_walk',
             walkStyle: shot.walkStyle ?? 'casual',
-            speed: 1.0,
+            walkDirection: shot.walkDirection ?? 'forward',
+            walkGait: shot.walkGait,
+            stepOverBoost,
+            autoSyncPace: shot.autoSyncWalkPace !== false,
+            speed: shot.motionSpeed,
             obstaclePropId: propItem?.id ?? null,
             obstacleCenterXZ: resolvedAnchor.propCenterXZ,
           });
           tCur = Number((tCur + walkDur).toFixed(2));
         }
 
-        // Pivot to seatYawDeg & back-up/settle onto exact prop contact
+        // Phase A: Pivot 180° & back up to the front edge of the log while STILL STANDING (never dropping through floor!)
         const targetSeatYaw = unwrapAngleDeg(m.yawDeg, resolvedAnchor.facingYawDeg);
-        const midSettleTime = Number((tCur + settleDur * 0.45).toFixed(2));
-        const midPos: [number, number, number] = [
-          m.pos[0] + (destPos[0] - m.pos[0]) * 0.35,
+        const edgeBackPos: [number, number, number] = [
+          round3(m.pos[0] + (destPos[0] - m.pos[0]) * 0.6),
           m.pos[1],
-          m.pos[2] + (destPos[2] - m.pos[2]) * 0.35,
+          round3(m.pos[2] + (destPos[2] - m.pos[2]) * 0.6),
         ];
-        const midYaw = m.yawDeg + (targetSeatYaw - m.yawDeg) * 0.85;
-        pushTransformKf(m, midSettleTime, midPos, midYaw);
-        pushTransformKf(m, tCur + settleDur, destPos, targetSeatYaw);
+        const pivotEndTime = Number((tCur + pivotDur).toFixed(2));
+        pushMotionStep(m, 'mot_walk', tCur, pivotDur, {
+          speed: 0.65,
+          walkStyle: 'slow',
+          blendIn: 0.18,
+          blendOut: 0.18,
+        });
+        pushTransformKf(m, pivotEndTime, edgeBackPos, targetSeatYaw);
+
+        // Phase B: Smooth squat down onto exact seat contact, then hand off cleanly to mot_sit AT log height!
+        const squatEndTime = Number((pivotEndTime + squatDur).toFixed(2));
+        pushMotionStep(m, 'mot_idle', pivotEndTime, squatDur, {
+          speed: 1.0,
+          blendIn: 0.16,
+          blendOut: 0.18,
+        });
+        m.keyframes.push({
+          id: `kf_${uid()}`,
+          time: toNorm(pivotEndTime),
+          kind: 'pose',
+          position: [0, 0, 0],
+          rotationDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          puppetPose: buildSitBlendPuppetPose(0),
+        });
+        m.keyframes.push({
+          id: `kf_${uid()}`,
+          time: toNorm(Number((pivotEndTime + squatDur * 0.7).toFixed(2))),
+          kind: 'pose',
+          position: [0, 0, 0],
+          rotationDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          puppetPose: buildSitBlendPuppetPose(0.85),
+        });
+        m.keyframes.push({
+          id: `kf_${uid()}`,
+          time: toNorm(squatEndTime),
+          kind: 'pose',
+          position: [0, 0, 0],
+          rotationDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          puppetPose: STANDING_PUPPET_POSE,
+        });
+        pushTransformKf(m, squatEndTime, destPos, targetSeatYaw);
         pushTransformKf(m, endSec, destPos, targetSeatYaw);
 
-        pushMotionStep(m, 'mot_sit', tCur, Math.max(0.35, endSec - tCur), {
+        pushMotionStep(m, 'mot_sit', squatEndTime, Math.max(0.35, endSec - squatEndTime), {
           speed: shot.motionSpeed,
-          blendIn: 0.28,
+          blendIn: 0.22,
           blendOut: 0.24,
         });
 
@@ -656,10 +1002,14 @@ export function compileStoryboardStateMachine(
           const isPureWalkShot = isLocomotionPreset(shot.motionPresetId) && !wantsCrouch;
           const walkDur = isPureWalkShot
             ? remSec
-            : clampNum(Number((distNow * 0.72).toFixed(2)), 0.55, Math.max(0.55, remSec * 0.55));
+            : clampNum(Number((distNow * 0.85).toFixed(2)), 0.55, Math.max(0.55, remSec * 0.6));
           emitWalkSegment(m, destPos, tCur, tCur + walkDur, {
             presetId: isLocomotionPreset(shot.motionPresetId) ? shot.motionPresetId : 'mot_walk',
             walkStyle: shot.walkStyle ?? 'casual',
+            walkDirection: shot.walkDirection ?? 'forward',
+            walkGait: shot.walkGait,
+            stepOverBoost,
+            autoSyncPace: shot.autoSyncWalkPace !== false,
             speed: isLocomotionPreset(shot.motionPresetId) ? shot.motionSpeed : 1.0,
             obstaclePropId: propItem?.id ?? null,
             obstacleCenterXZ: resolvedAnchor?.propCenterXZ ?? null,
@@ -676,6 +1026,8 @@ export function compileStoryboardStateMachine(
           pushMotionStep(m, settledPreset, tCur, endSec - tCur, {
             speed: shot.motionSpeed,
             walkStyle: shot.walkStyle,
+            walkGait: shot.walkGait,
+            stepOverBoost,
           });
           pushTransformKf(m, Math.min(endSec, tCur + 0.25), destPos, finalYaw);
           pushTransformKf(m, endSec, destPos, finalYaw);
@@ -692,23 +1044,99 @@ export function compileStoryboardStateMachine(
             puppetPose: CROUCH_PUPPET_POSE,
           });
           m.posture = 'crouching';
+        } else if (
+          typeof shot.sitBlendStart === 'number' ||
+          typeof shot.sitBlendEnd === 'number'
+        ) {
+          const sb0 = clampNum(shot.sitBlendStart ?? 0, 0, 1);
+          const sb1 = clampNum(shot.sitBlendEnd ?? sb0, 0, 1);
+          if (sb0 > 0.01 || sb1 > 0.01) {
+            m.keyframes.push({
+              id: `kf_${uid()}`,
+              time: toNorm(startSec),
+              kind: 'pose',
+              position: [0, 0, 0],
+              rotationDeg: [0, 0, 0],
+              scale: [1, 1, 1],
+              puppetPose: buildSitBlendPuppetPose(sb0, shot.stepOverLeft, shot.stepOverRight),
+            });
+            m.keyframes.push({
+              id: `kf_${uid()}`,
+              time: toNorm(endSec),
+              kind: 'pose',
+              position: [0, 0, 0],
+              rotationDeg: [0, 0, 0],
+              scale: [1, 1, 1],
+              puppetPose: buildSitBlendPuppetPose(sb1, shot.stepOverLeft, shot.stepOverRight),
+            });
+          }
+          m.posture = sb1 > 0.7 ? 'seated' : 'standing';
         } else {
           m.posture = 'standing';
         }
         m.propId = propItem?.id ?? m.propId;
         m.propSide = propItem ? desiredSide : m.propSide;
       }
+
+      // Emit any per-shot micro-keys captured with the Modify panel mini-scrubber
+      if (shot.shotKeys && shot.shotKeys.length > 0) {
+        const sortedKeys = [...shot.shotKeys].sort((a, b) => a.t - b.t);
+        for (const sk of sortedKeys) {
+          const kSec = Number((startSec + clampNum(sk.t, 0, 1) * durSec).toFixed(2));
+          if (
+            typeof sk.sitBlend === 'number' ||
+            typeof sk.stepOverLeft === 'number' ||
+            typeof sk.stepOverRight === 'number'
+          ) {
+            m.keyframes.push({
+              id: `kf_${uid()}`,
+              time: toNorm(kSec),
+              kind: 'pose',
+              position: [0, 0, 0],
+              rotationDeg: [0, 0, 0],
+              scale: [1, 1, 1],
+              puppetPose: buildSitBlendPuppetPose(
+                sk.sitBlend ?? 0,
+                sk.stepOverLeft ?? 0,
+                sk.stepOverRight ?? 0
+              ),
+            });
+          }
+          if (typeof sk.headTurnLRDeg === 'number' || typeof sk.headTiltLRDeg === 'number') {
+            m.headKeyframes.push({
+              id: `kf_${uid()}`,
+              time: toNorm(kSec),
+              kind: 'face',
+              position: [0, 0, 0],
+              rotationDeg: [0, 0, 0],
+              scale: [1, 1, 1],
+              faceHeadPose: {
+                tiltLRDeg: clampNum(sk.headTiltLRDeg ?? shot.headTiltLRDeg ?? 0, -45, 45),
+                tiltFBDeg: clampNum(shot.headTiltFBDeg ?? 0, -45, 45),
+                turnLRDeg: clampNum(sk.headTurnLRDeg ?? shot.headTurnLRDeg ?? 0, -75, 75),
+                shiftFB: 0,
+                shiftLR: 0,
+              },
+            });
+          }
+        }
+      }
     }
 
-    cameraPlans.push({
-      startSec,
-      label: shot.title,
-      charId: targetChar.id,
-      framing: shot.cameraFraming,
-      side: shot.cameraSide,
-      anchorPos: [...m.pos],
-    });
-  }
+      const firstCamKey = shot.shotKeys?.find((k) => k.category === 'camera' && k.cameraPos);
+      cameraPlans.push({
+        startSec,
+        label: shot.title,
+        charId: targetChar.id,
+        cameraId: shot.cameraId ?? null,
+        cameraMode: shot.cameraMode ?? (shot.cameraFollow ? 'autoFollow' : 'static'),
+        framing: shot.cameraFraming,
+        side: shot.cameraSide,
+        anchorPos: [...m.pos],
+        manualCamPos: firstCamKey?.cameraPos,
+        manualCamTarget: firstCamKey?.cameraTarget,
+      });
+    }
 
   // Apply compiled timelines onto characters
   const nextItems = sceneState.items.map((item) => {
@@ -749,8 +1177,15 @@ export function compileStoryboardStateMachine(
         : item.animationLayers;
 
     const firstStep = m.motionChain[0];
+    const firstTransformKf = m.keyframes.find((k) => !k.kind || k.kind === 'transform');
     return {
       ...item,
+      position: firstTransformKf
+        ? ([...firstTransformKf.position] as [number, number, number])
+        : item.position,
+      rotationDeg: firstTransformKf
+        ? ([...firstTransformKf.rotationDeg] as [number, number, number])
+        : item.rotationDeg,
       animSlot: firstStep?.slot ?? item.animSlot,
       animSpeed: firstStep?.speed ?? item.animSpeed,
       expressionId: m.expressionId,
@@ -774,14 +1209,45 @@ export function compileStoryboardStateMachine(
     target: [0, 1.0, 0] as [number, number, number],
     fov: 45,
   };
-  const nextCameras: StoryCameraItem[] = [{ ...baseCam }];
+  const nextCameras: StoryCameraItem[] = sceneState.cameras.map((c) => ({ ...c }));
+  if (nextCameras.length === 0) {
+    nextCameras.push({ ...baseCam });
+  }
   const cameraCues: StoryCameraLookCue[] = [];
   const camReuseMap = new Map<string, StoryCameraItem>();
 
   for (let i = 0; i < cameraPlans.length; i++) {
     const plan = cameraPlans[i];
-    const reuseKey = `${plan.charId ?? 'none'}_${plan.framing}_${plan.side}`;
-    let cam = camReuseMap.get(reuseKey);
+    let cam: StoryCameraItem | undefined;
+
+    if (plan.cameraId) {
+      const existingCam = nextCameras.find((c) => c.id === plan.cameraId);
+      if (existingCam) {
+        const camPos = plan.manualCamPos ?? existingCam.position;
+        const camTarget = plan.manualCamTarget ?? existingCam.target;
+        const followOffset: [number, number, number] | undefined =
+          plan.cameraMode === 'autoFollow'
+            ? [
+                round3(camPos[0] - plan.anchorPos[0]),
+                round3(camPos[1] - plan.anchorPos[1]),
+                round3(camPos[2] - plan.anchorPos[2]),
+              ]
+            : undefined;
+        cam = {
+          ...existingCam,
+          position: camPos,
+          target: camTarget,
+          lookAtItemId: plan.cameraMode === 'static' ? existingCam.lookAtItemId ?? plan.charId : plan.charId,
+          followItemId: plan.cameraMode === 'autoFollow' ? plan.charId : null,
+          followOffset,
+        };
+        const idxInList = nextCameras.findIndex((c) => c.id === existingCam.id);
+        if (idxInList >= 0) nextCameras[idxInList] = cam;
+      }
+    }
+
+    const reuseKey = `${plan.charId ?? 'none'}_${plan.framing}_${plan.side}_${plan.cameraMode}`;
+    if (!cam) cam = camReuseMap.get(reuseKey);
 
     if (!cam) {
       let dist = 3.6;
@@ -815,16 +1281,25 @@ export function compileStoryboardStateMachine(
       else if (plan.side === 'behind') azDeg = 165;
       const azRad = (azDeg * Math.PI) / 180;
 
-      const camPos: [number, number, number] = [
+      const camPos: [number, number, number] = plan.manualCamPos ?? [
         round3(plan.anchorPos[0] + Math.sin(azRad) * dist),
         round3(Math.max(0.5, plan.anchorPos[1] + camY)),
         round3(plan.anchorPos[2] + Math.cos(azRad) * dist),
       ];
-      const camTarget: [number, number, number] = [
+      const camTarget: [number, number, number] = plan.manualCamTarget ?? [
         round3(plan.anchorPos[0]),
         round3(plan.anchorPos[1] + lookY),
         round3(plan.anchorPos[2]),
       ];
+
+      const followOffset: [number, number, number] | undefined =
+        plan.cameraMode === 'autoFollow'
+          ? [
+              round3(camPos[0] - plan.anchorPos[0]),
+              round3(camPos[1] - plan.anchorPos[1]),
+              round3(camPos[2] - plan.anchorPos[2]),
+            ]
+          : undefined;
 
       cam = {
         id: `cam_sb_${uid()}`,
@@ -833,10 +1308,12 @@ export function compileStoryboardStateMachine(
         target: camTarget,
         fov,
         lookAtItemId: plan.charId,
-        followItemId: null, // Steady tripod/stage camera — pans smoothly via lookAtItemId, never spins!
+        followItemId: plan.cameraMode === 'autoFollow' ? plan.charId : null,
+        followOffset,
         lookAtBone,
         lookAtOffsetY: lookY,
         dofEnabled: plan.framing === 'closeup',
+        visible: false, // Keep storyboard camera avatars hidden in viewport by default (still active in Scene & cuts)
       };
       nextCameras.push(cam);
       camReuseMap.set(reuseKey, cam);
@@ -867,5 +1344,164 @@ export function compileStoryboardStateMachine(
       activeCameraId: firstCamId,
     },
     summary: `Compiled ${safeShots.length} storyboard shots (${totalDuration}s, ${nextCameras.length - 1} stage cameras).`,
+  };
+}
+
+/**
+ * Non-destructive per-shot "Add to Timeline":
+ * Compiles only the selected shot's window [shotStartNorm .. shotEndNorm] and splices it into
+ * the existing timeline without overwriting any other finished shots!
+ */
+export function bakeSingleStoryboardShotToScene(
+  shotId: string,
+  shots: StoryStoryboardShot[],
+  sceneState: StorySceneState,
+  options?: StoryboardCompileOptions
+): { nextScene: StorySceneState; summary: string; shotStartNorm: number; shotEndNorm: number } {
+  const shotIdx = shots.findIndex((s) => s.id === shotId);
+  if (shotIdx < 0) {
+    return { nextScene: sceneState, summary: 'Shot not found.', shotStartNorm: 0, shotEndNorm: 0 };
+  }
+
+  const full = compileStoryboardStateMachine(shots, sceneState, options).nextScene;
+  const totalDur = Math.max(4, full.duration);
+  let startSec = 0;
+  for (let i = 0; i < shotIdx; i++) {
+    startSec += Math.max(1.0, shots[i].durationSec);
+  }
+  const durSec = Math.max(1.0, shots[shotIdx].durationSec);
+  const shotStartNorm = clampNum(Number((startSec / totalDur).toFixed(4)), 0, 1);
+  const shotEndNorm = clampNum(Number(((startSec + durSec) / totalDur).toFixed(4)), 0, 1);
+  const eps = 0.002;
+
+  const targetShot = shots[shotIdx];
+  const mergedItems = sceneState.items.map((oldItem) => {
+    const newItem = full.items.find((i) => i.id === oldItem.id);
+    if (!newItem || oldItem.kind !== 'character') return oldItem;
+    if (targetShot.characterId && oldItem.id !== targetShot.characterId) return oldItem;
+
+    // Keep existing keyframes outside [shotStartNorm..shotEndNorm], splice in new shot's keyframes inside window
+    const keptKfs = (oldItem.keyframes ?? []).filter(
+      (k) => k.time < shotStartNorm - eps || k.time > shotEndNorm + eps
+    );
+    const splicedKfs = (newItem.keyframes ?? []).filter(
+      (k) => k.time >= shotStartNorm - eps && k.time <= shotEndNorm + eps
+    );
+
+    const keptChain = (oldItem.motionChain ?? []).filter((st) => {
+      const s0 = st.startTime ?? 0;
+      const s1 = s0 + (st.durationNorm ?? 0);
+      return s1 <= shotStartNorm + eps || s0 >= shotEndNorm - eps;
+    });
+    const splicedChain = (newItem.motionChain ?? []).filter((st) => {
+      const s0 = st.startTime ?? 0;
+      const s1 = s0 + (st.durationNorm ?? 0);
+      return s1 > shotStartNorm + eps && s0 < shotEndNorm - eps;
+    });
+
+    return {
+      ...oldItem,
+      keyframes: [...keptKfs, ...splicedKfs].sort((a, b) => a.time - b.time),
+      motionChain: [...keptChain, ...splicedChain].sort(
+        (a, b) => (a.startTime ?? 0) - (b.startTime ?? 0)
+      ),
+      animationLayers: newItem.animationLayers ?? oldItem.animationLayers,
+    };
+  });
+
+  const keptCues = (sceneState.cameraLookCues ?? []).filter(
+    (c) => c.time < shotStartNorm - eps || c.time > shotEndNorm + eps
+  );
+  const splicedCues = (full.cameraLookCues ?? []).filter(
+    (c) => c.time >= shotStartNorm - eps && c.time <= shotEndNorm + eps
+  );
+
+  return {
+    nextScene: {
+      ...sceneState,
+      duration: totalDur,
+      items: mergedItems,
+      cameras: full.cameras,
+      cameraLookCues: [...keptCues, ...splicedCues].sort((a, b) => a.time - b.time),
+    },
+    summary: `Baked "${targetShot.title}" (${startSec.toFixed(1)}s–${(startSec + durSec).toFixed(1)}s) to timeline.`,
+    shotStartNorm,
+    shotEndNorm,
+  };
+}
+
+/**
+ * Immediately stages the Shot-1 character at their first shot's starting pose & prop anchor
+ * as soon as the storyboard is generated (no preview or timeline bake required).
+ */
+export function stageCharacterForFirstStoryboardShot(
+  firstShot: StoryStoryboardShot,
+  sceneState: StorySceneState,
+  options?: StoryboardCompileOptions
+): StorySceneState {
+  if (!firstShot || isLocomotionPreset(firstShot.motionPresetId)) return sceneState;
+  const chars = sceneState.items.filter((i) => i.kind === 'character');
+  const targetChar =
+    chars.find((c) => c.id === firstShot.characterId) ??
+    chars.find((c) => c.name.toLowerCase() === firstShot.characterName.toLowerCase()) ??
+    chars[0];
+  if (!targetChar) return sceneState;
+
+  const propItem =
+    (firstShot.targetPropId
+      ? sceneState.items.find((p) => p.id === firstShot.targetPropId && p.kind === 'object')
+      : undefined) ??
+    (firstShot.targetPropName
+      ? sceneState.items.find(
+          (p) => p.kind === 'object' && p.name.toLowerCase() === firstShot.targetPropName!.toLowerCase()
+        )
+      : undefined) ??
+    (firstShot.motionPresetId === 'mot_sit'
+      ? sceneState.items.find(
+          (p) =>
+            p.kind === 'object' &&
+            p.visible &&
+            /log|bench|chair|seat|stump|crate|sofa|couch/i.test(p.name)
+        )
+      : undefined);
+
+  if (!propItem) return sceneState;
+
+  const sampleGroundY = (x: number, z: number, excludePropId?: string) => {
+    const raw = options?.sampleGroundY ? options.sampleGroundY(x, z, excludePropId) : 0;
+    return Number.isFinite(raw) ? raw : 0;
+  };
+  const wantsSit = firstShot.motionPresetId === 'mot_sit';
+  const side: NonNullable<StoryStoryboardShot['propSide']> = wantsSit
+    ? 'onTop'
+    : firstShot.propSide === 'onTop'
+    ? 'front'
+    : firstShot.propSide ?? 'front';
+
+  const bounds = options?.measureItemBounds?.(propItem.id) ?? null;
+  const anchor = resolvePropAnchor(
+    propItem,
+    bounds,
+    side,
+    firstShot.propOffset ?? [0, 0, 0],
+    sampleGroundY
+  );
+  const preset = resolveMotionPreset(firstShot.motionPresetId);
+
+  return {
+    ...sceneState,
+    items: sceneState.items.map((it) =>
+      it.id === targetChar.id
+        ? {
+            ...it,
+            position: [...anchor.targetPos],
+            rotationDeg: [0, round1(anchor.facingYawDeg), 0],
+            animSlot: preset.slot,
+            expressionId: STORY_EXPRESSION_PRESETS.some((e) => e.id === firstShot.expressionId)
+              ? firstShot.expressionId
+              : it.expressionId,
+          }
+        : it
+    ),
   };
 }

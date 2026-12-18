@@ -580,6 +580,42 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     return arr;
   }, [durationSec, totalFrames, zoom]);
 
+  const zoomStateRef = useRef({ zoom, onChangeZoom });
+  zoomStateRef.current = { zoom, onChangeZoom };
+
+  // Gentle scroll-wheel & two-finger trackpad pinch/magnify zoom anchored at cursor
+  useEffect(() => {
+    const el = scrollWrapRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      const isPinch = e.ctrlKey || e.metaKey;
+      // Preserve natural horizontal two-finger panning when zoomed in
+      if (!isPinch && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      if (Math.abs(e.deltaY) < 0.5) return;
+
+      e.preventDefault();
+      const { zoom: curZoom, onChangeZoom: applyZoom } = zoomStateRef.current;
+      const clampedDelta = clampNum(e.deltaY, -40, 40);
+      const sensitivity = isPinch ? 0.0045 : 0.0022;
+      const factor = Math.exp(-clampedDelta * sensitivity);
+      const nextZoom = clampNum(Number((curZoom * factor).toFixed(3)), 1, 4);
+      if (Math.abs(nextZoom - curZoom) < 0.002) return;
+
+      const rect = el.getBoundingClientRect();
+      const cursorX = clampNum(e.clientX - rect.left, 0, rect.width);
+      const prevScrollW = Math.max(1, el.scrollWidth);
+      const anchorNorm = (el.scrollLeft + cursorX) / prevScrollW;
+
+      applyZoom(nextZoom);
+      requestAnimationFrame(() => {
+        const nextScrollW = Math.max(1, el.scrollWidth);
+        el.scrollLeft = Math.max(0, anchorNorm * nextScrollW - cursorX);
+      });
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
+
   // Identify selected timeline element for top bar Split/Hold/Loop/Duplicate/Delete actions
   const selectedClipOrKey = useMemo((): TimelineSelectionTarget => {
     if (!modifyContext) return null;

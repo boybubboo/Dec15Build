@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { StorySceneState, StoryStoryboardShot } from '../../types/maker';
 import { evaluateItemTransformAtTime } from './storyHelpers';
-import { compileStoryboardStateMachine } from './storyStoryboardCompiler';
+import {
+  bakeSingleStoryboardShotToScene,
+  compileStoryboardStateMachine,
+} from './storyStoryboardCompiler';
+import { buildHeuristicStoryboard } from './storyStoryboarder';
 import type { TargetPropBounds } from './storyPinPathPlanner';
 
 function makeTestScene(): { scene: StorySceneState; logBounds: TargetPropBounds } {
@@ -167,7 +171,15 @@ test('compiles sit -> stay seated -> stand up & walk behind -> crouch -> walk ba
   assert.equal(nextScene.duration, 18);
 
   const chain = nigel.motionChain ?? [];
-  assert.ok(chain.length >= 6, 'Should emit explicit transition steps (walk, sit, stand-off, walk, crouch/idle, walk, sit)');
+  assert.ok(chain.length >= 5, 'Should emit explicit transition steps (sit, sit, stand-off, walk, crouch/idle, walk, sit)');
+
+  // Shot 1 Starting-Stage Rule: Nigel begins ALREADY seated on the log at t=0 (no floating or walk-in!)
+  const s1Start = evaluateItemTransformAtTime(nigel, 0);
+  assert.ok(s1Start.position[1] > 0.3, `Shot 1 must start already seated on log at t=0, got y=${s1Start.position[1]}`);
+  assert.ok(
+    Math.hypot(s1Start.position[0] - logBounds.center[0], s1Start.position[2] - logBounds.center[2]) < 0.25,
+    'Shot 1 must start already centered on the log at t=0'
+  );
 
   // All locomotion steps must have autoTravel: false so spline keyframes control XZ without sliding
   for (const step of chain) {
@@ -214,4 +226,169 @@ test('compiles sit -> stay seated -> stand up & walk behind -> crouch -> walk ba
     assert.equal(c.followItemId, null, 'Stage cameras should not spin with body-yaw follow');
     assert.equal(c.lookAtItemId, 'char_nigel', 'Stage cameras should stay focused on Nigel');
   }
+});
+
+test('supports backward walk, custom walkGait + step-over boost, Stand-Sit blend, and per-shot micro-keys', () => {
+  const { scene, logBounds } = makeTestScene();
+  const shots: StoryStoryboardShot[] = [
+    {
+      id: 's_micro',
+      title: 'Shot 1 · Back up with over-shoulder glance',
+      beatSummary: 'Nigel walks backward toward the log while glancing over his right shoulder.',
+      durationSec: 4.0,
+      characterId: 'char_nigel',
+      characterName: 'Nigel',
+      targetPropId: 'prop_log',
+      targetPropName: 'Fallen Log',
+      propSide: 'front',
+      propOffset: [0, 0, 0],
+      motionPresetId: 'mot_walk',
+      walkDirection: 'backward',
+      walkGait: { stepLength: 0.85, bob: 0.6, posture: -0.4, kneeLift: 1.2 },
+      stepOverLeft: 0.5,
+      stepOverRight: 0,
+      autoSyncWalkPace: true,
+      sitBlendStart: 0,
+      sitBlendEnd: 0.6,
+      shotKeys: [
+        { id: 'k1', t: 0.25, headTurnLRDeg: 45, sitBlend: 0 },
+        { id: 'k2', t: 0.85, headTurnLRDeg: 0, sitBlend: 0.6 },
+      ],
+      motionSpeed: 1.0,
+      expressionId: 'neutral',
+      cameraFraming: 'medium',
+      cameraSide: 'threeQuarter',
+      cameraFollow: false,
+    },
+  ];
+
+  const { nextScene } = compileStoryboardStateMachine(shots, scene, {
+    measureItemBounds: (id) => (id === 'prop_log' ? logBounds : null),
+    sampleGroundY: () => 0,
+  });
+
+  const nigel = nextScene.items.find((i) => i.id === 'char_nigel')!;
+  const walkStep = (nigel.motionChain ?? []).find((s) => s.slot === 'walk');
+  assert.ok(walkStep, 'Should emit walk step');
+  assert.equal(walkStep.autoTravel, false);
+  assert.ok((walkStep.walkGait?.kneeLift ?? 0) > 1.4, 'Step-over lift should boost kneeLift');
+  assert.equal(walkStep.walkGait?.posture, -0.4, 'Custom slump posture should be preserved');
+
+  const headLayer = (nigel.animationLayers ?? []).find((l) => l.id === 'layer_head_puppet');
+  assert.ok(headLayer && headLayer.keyframes.length >= 2, 'Per-shot micro-keys should emit head keyframes');
+  assert.equal(headLayer.keyframes[0].faceHeadPose?.turnLRDeg, 45);
+});
+
+test('compiles multi-capsule wide shot (walk forward -> walk backward + glance -> sit) and non-destructive single-shot bake', () => {
+  const { scene, logBounds } = makeTestScene();
+  const shots: StoryStoryboardShot[] = [
+    {
+      id: 'shot_wide',
+      title: 'Shot 1 · Wide Continuous',
+      beatSummary: 'Walks to log, backs up looking over shoulder, sits down',
+      durationSec: 6.0,
+      characterId: 'char_nigel',
+      characterName: 'Nigel',
+      targetPropId: 'prop_log',
+      targetPropName: 'Fallen Log',
+      propSide: 'front',
+      motionPresetId: 'mot_walk',
+      motionSpeed: 1.0,
+      expressionId: 'neutral',
+      cameraId: 'cam_main',
+      cameraMode: 'autoFollow',
+      cameraFraming: 'wide',
+      cameraSide: 'threeQuarter',
+      cameraFollow: true,
+      actions: [
+        {
+          id: 'cap_1',
+          motionPresetId: 'mot_walk',
+          durationSec: 2.5,
+          speed: 1.0,
+          walkDirection: 'forward',
+          autoSyncWalkPace: true,
+        },
+        {
+          id: 'cap_2',
+          motionPresetId: 'mot_walk',
+          durationSec: 1.5,
+          speed: 0.85,
+          walkDirection: 'backward',
+          headTurnLRDeg: 42,
+          autoSyncWalkPace: true,
+        },
+        {
+          id: 'cap_3',
+          motionPresetId: 'mot_sit',
+          durationSec: 2.0,
+          speed: 1.0,
+          sitBlendStart: 0,
+          sitBlendEnd: 1,
+        },
+      ],
+    },
+    {
+      id: 'shot_2',
+      title: 'Shot 2 · Hold',
+      beatSummary: 'Stays seated',
+      durationSec: 2.0,
+      characterId: 'char_nigel',
+      characterName: 'Nigel',
+      targetPropId: 'prop_log',
+      targetPropName: 'Fallen Log',
+      propSide: 'onTop',
+      motionPresetId: 'mot_sit',
+      motionSpeed: 1.0,
+      expressionId: 'happy',
+      cameraFraming: 'closeup',
+      cameraSide: 'front',
+      cameraFollow: false,
+    },
+  ];
+
+  const { nextScene, shotStartNorm, shotEndNorm } = bakeSingleStoryboardShotToScene(
+    'shot_wide',
+    shots,
+    scene,
+    {
+      measureItemBounds: (id) => (id === 'prop_log' ? logBounds : null),
+      sampleGroundY: () => 0,
+    }
+  );
+
+  assert.equal(shotStartNorm, 0);
+  assert.equal(shotEndNorm, 0.75);
+  const nigel = nextScene.items.find((i) => i.id === 'char_nigel')!;
+  const chain = nigel.motionChain ?? [];
+  assert.equal(chain.length, 3, 'Should splice exactly the 3 capsules of Shot 1');
+  assert.equal(chain[0].slot, 'walk');
+  assert.equal(chain[1].slot, 'walk');
+  assert.equal(chain[2].slot, 'sit');
+
+  // Assigned camera 'cam_main' should have autoFollow enabled in world space
+  const mainCam = nextScene.cameras.find((c) => c.id === 'cam_main')!;
+  assert.equal(mainCam.followItemId, 'char_nigel');
+  assert.ok(Array.isArray(mainCam.followOffset), 'Auto-follow camera should have world-space followOffset');
+});
+
+test('script breakdown preserves seated continuity and distinguishes standing up in place from walking', () => {
+  const { scene } = makeTestScene();
+  const script = [
+    'nigel is sitting on a log looking around when he hears something that grabs his attention.',
+    'where is the sound coming from?',
+    'he looks left and right and make a curious and confused face.',
+    "then he gets up and as he's standing up he tries to pinpoint where the sound is coming from.",
+    'he thinks he knows as he stick his pointed finger in the air.',
+  ].join(' ');
+
+  const shots = buildHeuristicStoryboard(script, scene);
+  assert.equal(shots.length, 5);
+  assert.equal(shots[0].motionPresetId, 'mot_sit', 'Shot 1: sitting on log');
+  assert.equal(shots[1].motionPresetId, 'mot_sit', 'Shot 2: stays seated during "where is the sound coming from?"');
+  assert.equal(shots[2].motionPresetId, 'mot_sit', 'Shot 3: stays seated while looking left and right');
+  assert.equal(shots[3].motionPresetId, 'mot_idle', 'Shot 4: gets up / stands up in place -> Balanced Idle, NOT walk');
+  assert.equal(shots[3].sitBlendStart, 1, 'Shot 4: smooth Stand-Up blend starts seated');
+  assert.equal(shots[3].sitBlendEnd, 0, 'Shot 4: smooth Stand-Up blend ends standing');
+  assert.equal(shots[4].motionPresetId, 'mot_idle', 'Shot 5: thinking while standing -> Balanced Idle, NOT walk');
 });

@@ -8,6 +8,7 @@ import {
   Film,
   Loader2,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -109,6 +110,47 @@ export const StoryLeftStoryboardTab: React.FC<StoryLeftStoryboardTabProps> = ({
     };
     onUpdateDraft({ ...draft, shots: [...draft.shots, newShot] });
     onSelectShot(newShot.id);
+  };
+
+  const clearShot = (idx: number) => {
+    const prev = idx > 0 ? draft.shots[idx - 1] : null;
+    const cur = draft.shots[idx];
+    if (!cur) return;
+    const cleared: StoryStoryboardShot = {
+      id: cur.id,
+      title: `Shot ${idx + 1} · Manual`,
+      beatSummary: cur.beatSummary,
+      durationSec: cur.durationSec,
+      characterId: prev?.characterId ?? cur.characterId,
+      characterName: prev?.characterName ?? cur.characterName,
+      targetPropId: prev?.targetPropId ?? cur.targetPropId ?? null,
+      targetPropName: prev?.targetPropName ?? cur.targetPropName ?? null,
+      propSide: prev?.propSide ?? 'front',
+      propOffset: prev?.propOffset ? [...prev.propOffset] : [0, 0, 0],
+      motionPresetId: prev?.motionPresetId === 'mot_sit' ? 'mot_sit' : 'mot_idle',
+      walkDirection: 'forward',
+      walkGait: undefined,
+      stepOverLeft: 0,
+      stepOverRight: 0,
+      autoSyncWalkPace: true,
+      sitBlendStart: prev?.motionPresetId === 'mot_sit' ? 1 : 0,
+      sitBlendEnd: prev?.motionPresetId === 'mot_sit' ? 1 : 0,
+      shotKeys: [],
+      motionSpeed: 1.0,
+      expressionId: 'neutral',
+      headTiltLRDeg: 0,
+      headTiltFBDeg: 0,
+      headTurnLRDeg: 0,
+      dialogueText: cur.dialogueText,
+      cameraFraming: prev?.cameraFraming ?? cur.cameraFraming,
+      cameraSide: prev?.cameraSide ?? cur.cameraSide,
+      cameraFollow: false,
+      lookAtTargetName: prev?.lookAtTargetName ?? cur.lookAtTargetName ?? 'camera',
+    };
+    const next = [...draft.shots];
+    next[idx] = cleared;
+    onUpdateDraft({ ...draft, shots: next });
+    onSelectShot(cleared.id);
   };
 
   const totalSec = draft.shots.reduce((sum, s) => sum + s.durationSec, 0);
@@ -270,6 +312,14 @@ export const StoryLeftStoryboardTab: React.FC<StoryLeftStoryboardTabProps> = ({
                           title="Move shot down"
                         >
                           <ArrowDown size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => clearShot(idx)}
+                          className="p-0.5 rounded text-[#9CB0A3] hover:text-[#F3C454]"
+                          title="Clear shot (keep slot & inherit previous state)"
+                        >
+                          <RotateCcw size={11} />
                         </button>
                         <button
                           type="button"

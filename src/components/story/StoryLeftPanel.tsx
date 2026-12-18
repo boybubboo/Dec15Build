@@ -145,6 +145,13 @@ interface StoryLeftPanelProps {
   onUpdateStoryboardDraft?: (next: StoryStoryboardDraft) => void;
   onSelectStoryboardShot?: (shotId: string) => void;
   onAndActionStoryboard?: () => void;
+  springBoneDrawMode?: boolean;
+  springBoneDrawSegments?: number;
+  onChangeSpringBoneDrawSegments?: (segments: number) => void;
+  onToggleSpringBoneDrawMode?: () => void;
+  onSelectSpringBoneChain?: (charId: string, chainId: string) => void;
+  onToggleSpringBoneVisibility?: (charId: string, chainId: string) => void;
+  onDeleteSpringBoneChain?: (charId: string, chainId: string) => void;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
@@ -244,6 +251,13 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onUpdateStoryboardDraft,
   onSelectStoryboardShot,
   onAndActionStoryboard,
+  springBoneDrawMode,
+  springBoneDrawSegments,
+  onChangeSpringBoneDrawSegments,
+  onToggleSpringBoneDrawMode,
+  onSelectSpringBoneChain,
+  onToggleSpringBoneVisibility,
+  onDeleteSpringBoneChain,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [assetTab, setAssetTab] = useState<AssetCategoryTab>('all');
@@ -415,6 +429,13 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             measureCharacterPinMetrics={measureCharacterPinMetrics}
             measureItemBounds={measureItemBounds}
             getSurfaceHeightBelow={getSurfaceHeightBelow}
+            springBoneDrawMode={springBoneDrawMode}
+            springBoneDrawSegments={springBoneDrawSegments}
+            onChangeSpringBoneDrawSegments={onChangeSpringBoneDrawSegments}
+            onToggleSpringBoneDrawMode={onToggleSpringBoneDrawMode}
+            onSelectSpringBoneChain={onSelectSpringBoneChain}
+            onToggleSpringBoneVisibility={onToggleSpringBoneVisibility}
+            onDeleteSpringBoneChain={onDeleteSpringBoneChain}
           />
         )}
 

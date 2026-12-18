@@ -47,6 +47,11 @@ import type { StoryFaceRegion } from '../story/leftPanel/StoryFaceMannequinPicke
 import type { HeadPuppetSettings } from '../story/rightPanel/StoryRightFaceStudio';
 import { compileStoryboardToScene } from '../story/storyStoryboarder';
 import {
+  bakeSingleStoryboardShotToScene,
+  compileStoryboardStateMachine,
+  stageCharacterForFirstStoryboardShot,
+} from '../story/storyStoryboardCompiler';
+import {
   createDefaultPinPathPlan,
   synthesizePinPathAnimation,
 } from '../story/storyPinPathPlanner';
@@ -179,16 +184,266 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [isExpressionPresetMode, setIsExpressionPresetMode] = useState<boolean>(false);
   const [selectedStoryboardShotId, setSelectedStoryboardShotId] = useState<string | null>(null);
   const [isPreviewingStoryboardShot, setIsPreviewingStoryboardShot] = useState<boolean>(false);
+  const [loopStoryboardShotPreview, setLoopStoryboardShotPreview] = useState<boolean>(false);
+  const [previewShotProgress, setPreviewShotProgress] = useState<number>(0);
+  const [viewportPreviewSource, setViewportPreviewSource] = useState<'main' | 'shot'>('main');
+  const [springBoneDrawMode, setSpringBoneDrawMode] = useState<boolean>(false);
+  const [springBoneDrawSegments, setSpringBoneDrawSegments] = useState<number>(4);
+  const [springResetNonce, setSpringResetNonce] = useState<number>(0);
+
+  // Press Esc to cleanly exit Spring Bone Draw Mode
+  useEffect(() => {
+    if (!springBoneDrawMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSpringBoneDrawMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [springBoneDrawMode]);
+
+  const handleCreateSpringBoneChain = useCallback(
+    (charId: string, jointsLocal: [number, number, number][]) => {
+      const chainId = `spring_${uid()}`;
+      setSpringBoneDrawMode(false);
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) => {
+            if (it.id !== charId) return it;
+            const existing = it.springBoneChains ?? [];
+            const nextChain = {
+              id: chainId,
+              name: `Spring Chain ${existing.length + 1}`,
+              visible: true,
+              segments: Math.max(2, jointsLocal.length - 1),
+              jointsLocal,
+              influenceRadius: 0.28,
+              stiffness: 0.36,
+              damping: 0.32,
+              gravity: 0.38,
+              windDrag: 0.22,
+              falloffCurve: 'easeIn' as const,
+              presetId: 'flowingTail' as const,
+            };
+            return { ...it, springBoneChains: [...existing, nextChain] };
+          }),
+        }),
+        { label: 'Create Spring Bone Chain' }
+      );
+      setSelectedIds([charId]);
+      setModifyContext({ kind: 'springBoneChain', itemId: charId, chainId });
+    },
+    [updateStoryScene]
+  );
+
+  const handleSelectSpringBoneChain = useCallback((charId: string, chainId: string) => {
+    setSpringBoneDrawMode(false);
+    setSelectedIds([charId]);
+    setModifyContext({ kind: 'springBoneChain', itemId: charId, chainId });
+  }, []);
+
+  const handleUpdateSpringBoneChain = useCallback(
+    (
+      charId: string,
+      chainId: string,
+      patch: Partial<NonNullable<StorySceneItem['springBoneChains']>[number]>
+    ) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === charId
+              ? {
+                  ...it,
+                  springBoneChains: (it.springBoneChains ?? []).map((c) =>
+                    c.id === chainId ? { ...c, ...patch } : c
+                  ),
+                }
+              : it
+          ),
+        }),
+        { label: 'Edit Spring Bone', coalesceKey: `spring:${chainId}`, coalesceWindowMs: 250 }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleUpdateSpringBoneJoint = useCallback(
+    (
+      charId: string,
+      chainId: string,
+      jointIndex: number,
+      nextLocalPos: [number, number, number]
+    ) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === charId
+              ? {
+                  ...it,
+                  springBoneChains: (it.springBoneChains ?? []).map((c) => {
+                    if (c.id !== chainId) return c;
+                    const nextJoints = c.jointsLocal.map((j, idx) =>
+                      idx === jointIndex ? nextLocalPos : j
+                    );
+                    return { ...c, jointsLocal: nextJoints };
+                  }),
+                }
+              : it
+          ),
+        }),
+        { label: 'Move Spring Joint', coalesceKey: `springJoint:${chainId}:${jointIndex}`, coalesceWindowMs: 200 }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleToggleSpringBoneVisibility = useCallback(
+    (charId: string, chainId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === charId
+              ? {
+                  ...it,
+                  springBoneChains: (it.springBoneChains ?? []).map((c) =>
+                    c.id === chainId ? { ...c, visible: !c.visible } : c
+                  ),
+                }
+              : it
+          ),
+        }),
+        { label: 'Toggle Spring Bone Visibility' }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleResetSpringBoneChain = useCallback((_charId: string, _chainId: string) => {
+    setSpringResetNonce((n) => n + 1);
+  }, []);
+
+  const handleDeleteSpringBoneChain = useCallback(
+    (charId: string, chainId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === charId
+              ? {
+                  ...it,
+                  springBoneChains: (it.springBoneChains ?? []).filter((c) => c.id !== chainId),
+                }
+              : it
+          ),
+        }),
+        { label: 'Delete Spring Bone Chain' }
+      );
+      setModifyContext((prev) =>
+        prev?.kind === 'springBoneChain' && prev.chainId === chainId
+          ? { kind: 'sceneItem', itemId: charId }
+          : prev
+      );
+      setSpringResetNonce((n) => n + 1);
+    },
+    [updateStoryScene]
+  );
   const storyboardDraft = sceneState.storyboardDraft ?? { scriptText: '', shots: [] };
   const activeStoryboardShot =
     leftTab === 'storyboard' && selectedStoryboardShotId
       ? storyboardDraft.shots.find((s) => s.id === selectedStoryboardShotId) ?? null
       : null;
 
+  const viewportActionsRef = useRef<StoryViewportActions | null>(null);
+
+  // Unified WYSIWYG Shot Preview: compiles Shots 1..N in memory so Shot N always starts
+  // from Shot N-1's exact world position, facing, and posture for EVERY motion type.
+  const compiledShotPreview = useMemo(() => {
+    if (
+      viewportPreviewSource !== 'shot' ||
+      !activeStoryboardShot ||
+      storyboardDraft.shots.length === 0
+    ) {
+      return null;
+    }
+    try {
+      const shots = storyboardDraft.shots;
+      const shotIdx = shots.findIndex((s) => s.id === activeStoryboardShot.id);
+      if (shotIdx < 0) return null;
+      const { nextScene } = compileStoryboardStateMachine(shots, sceneState, {
+        measureItemBounds: (id) => viewportActionsRef.current?.measureItemBounds(id) ?? null,
+        sampleGroundY: (x, z, excludePropId) =>
+          viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, excludePropId) ?? 0,
+      });
+      const totalDur = Math.max(0.5, nextScene.duration);
+      let startSec = 0;
+      for (let i = 0; i < shotIdx; i++) {
+        startSec += Math.max(1.0, shots[i].durationSec);
+      }
+      const durSec = Math.max(1.0, shots[shotIdx].durationSec);
+      return {
+        previewScene: nextScene,
+        shotStartNorm: Math.max(0, Math.min(1, startSec / totalDur)),
+        shotEndNorm: Math.max(0, Math.min(1, (startSec + durSec) / totalDur)),
+      };
+    } catch (err) {
+      console.error('Shot preview compile failed:', err);
+      return null;
+    }
+  }, [
+    viewportPreviewSource,
+    activeStoryboardShot?.id,
+    storyboardDraft.shots,
+    sceneState.items,
+    sceneState.cameras,
+    sceneState.pinPathPlans,
+  ]);
+
+  useEffect(() => {
+    if (!isPreviewingStoryboardShot || !activeStoryboardShot) return;
+    const durSec = Math.max(0.5, activeStoryboardShot.durationSec || 2.5);
+    let rafId = 0;
+    let lastMs = performance.now();
+    const tick = (nowMs: number) => {
+      const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastMs) / 1000));
+      lastMs = nowMs;
+      let hitEnd = false;
+      setPreviewShotProgress((prev) => {
+        const next = prev + dtSec / durSec;
+        if (next >= 1) {
+          if (loopStoryboardShotPreview) {
+            return next - Math.floor(next);
+          }
+          hitEnd = true;
+          return 1;
+        }
+        return next;
+      });
+      if (hitEnd) {
+        setIsPreviewingStoryboardShot(false);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    isPreviewingStoryboardShot,
+    loopStoryboardShotPreview,
+    activeStoryboardShot?.id,
+    activeStoryboardShot?.durationSec,
+  ]);
+
   const handleSelectStoryboardShot = useCallback(
     (shotId: string) => {
       setSelectedStoryboardShotId(shotId);
       setIsPreviewingStoryboardShot(false);
+      setPreviewShotProgress(0);
+      setViewportPreviewSource('shot');
       setModifyContext({ kind: 'storyboardShot', shotId });
       const shot = (sceneState.storyboardDraft?.shots ?? []).find((s) => s.id === shotId);
       if (shot) {
@@ -205,6 +460,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     const shots = sceneState.storyboardDraft?.shots ?? [];
     if (shots.length === 0) return;
     setIsPreviewingStoryboardShot(false);
+    setViewportPreviewSource('main');
     updateStoryScene(
       (prev) =>
         compileStoryboardToScene(shots, prev, {
@@ -218,6 +474,31 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setPlayhead(0);
     setIsPlaying(true);
   }, [sceneState.storyboardDraft, updateStoryScene]);
+
+  const handleAddStoryboardShotToTimeline = useCallback(
+    (shotId: string) => {
+      const shots = sceneState.storyboardDraft?.shots ?? [];
+      if (shots.length === 0) return;
+      setIsPreviewingStoryboardShot(false);
+      setViewportPreviewSource('main');
+      let startNorm = 0;
+      updateStoryScene(
+        (prev) => {
+          const res = bakeSingleStoryboardShotToScene(shotId, shots, prev, {
+            measureItemBounds: (id) =>
+              viewportActionsRef.current?.measureItemBounds(id) ?? null,
+            sampleGroundY: (x, z, excludePropId) =>
+              viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, excludePropId) ?? 0,
+          });
+          startNorm = res.shotStartNorm;
+          return res.nextScene;
+        },
+        { label: 'Add Shot to Timeline' }
+      );
+      setPlayhead(startNorm);
+    },
+    [sceneState.storyboardDraft, updateStoryScene]
+  );
   const [headPuppet, setHeadPuppet] = useState<HeadPuppetSettings>({
     mode: 'off',
     smoothing: 0.16,
@@ -279,7 +560,6 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     browRaiseMod: number;
   } | null>(null);
 
-  const viewportActionsRef = useRef<StoryViewportActions | null>(null);
   const draggingAssetRef = useRef<StoryAssetPreviewTarget | null>(null);
   const activeAudioNodesRef = useRef<AudioBufferSourceNode[]>([]);
   const triggeredAudioThisLoopRef = useRef<Set<string>>(new Set());
@@ -4092,12 +4372,37 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               selectedStoryboardShotId={selectedStoryboardShotId}
               onUpdateStoryboardDraft={(nextDraft) =>
                 updateStoryScene(
-                  (prev) => ({ ...prev, storyboardDraft: nextDraft }),
+                  (prev) => {
+                    const prevFirstId = prev.storyboardDraft?.shots?.[0]?.id ?? null;
+                    const nextFirst = nextDraft.shots[0] ?? null;
+                    let updated: StorySceneState = { ...prev, storyboardDraft: nextDraft };
+                    if (nextFirst && nextFirst.id !== prevFirstId) {
+                      updated = stageCharacterForFirstStoryboardShot(nextFirst, updated, {
+                        measureItemBounds: (id) =>
+                          viewportActionsRef.current?.measureItemBounds(id) ?? null,
+                        sampleGroundY: (x, z, excludePropId) =>
+                          viewportActionsRef.current?.getSurfaceHeightBelow(
+                            x,
+                            z,
+                            20,
+                            excludePropId
+                          ) ?? 0,
+                      });
+                    }
+                    return updated;
+                  },
                   { label: 'Edit Storyboard', coalesceKey: 'story:storyboard', coalesceWindowMs: 500 }
                 )
               }
               onSelectStoryboardShot={handleSelectStoryboardShot}
               onAndActionStoryboard={handleAndActionStoryboard}
+              springBoneDrawMode={springBoneDrawMode}
+              springBoneDrawSegments={springBoneDrawSegments}
+              onChangeSpringBoneDrawSegments={setSpringBoneDrawSegments}
+              onToggleSpringBoneDrawMode={() => setSpringBoneDrawMode((m) => !m)}
+              onSelectSpringBoneChain={handleSelectSpringBoneChain}
+              onToggleSpringBoneVisibility={handleToggleSpringBoneVisibility}
+              onDeleteSpringBoneChain={handleDeleteSpringBoneChain}
             />
           )}
 
@@ -4139,8 +4444,26 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onFinishPinClickMode={() => setPinClickMode('none')}
             headPuppet={headPuppet}
             headPuppetCharId={activeCharacter?.id ?? null}
-            previewStoryboardShot={activeStoryboardShot}
-            isPreviewingStoryboardShot={isPreviewingStoryboardShot}
+            previewStoryboardShot={
+              viewportPreviewSource === 'shot' ? activeStoryboardShot : null
+            }
+            isPreviewingStoryboardShot={
+              viewportPreviewSource === 'shot' && isPreviewingStoryboardShot
+            }
+            previewShotProgress={previewShotProgress}
+            previewCompiledScene={compiledShotPreview?.previewScene ?? null}
+            previewShotStartNorm={compiledShotPreview?.shotStartNorm ?? 0}
+            previewShotEndNorm={compiledShotPreview?.shotEndNorm ?? 1}
+            springBoneDrawMode={springBoneDrawMode}
+            springBoneDrawSegments={springBoneDrawSegments}
+            selectedSpringChainId={
+              modifyContext?.kind === 'springBoneChain' ? modifyContext.chainId : null
+            }
+            springResetNonce={springResetNonce}
+            onCreateSpringBoneChain={handleCreateSpringBoneChain}
+            onSelectSpringBoneChain={handleSelectSpringBoneChain}
+            onUpdateSpringBoneJoint={handleUpdateSpringBoneJoint}
+            onCancelSpringBoneDrawMode={() => setSpringBoneDrawMode(false)}
             onHeadPuppetViewportClick={(action) => {
               if (action === 'start') {
                 setHeadPuppet((prev) => ({ ...prev, mode: 'record' }));
@@ -4390,9 +4713,28 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               }
               storyboardShots={storyboardDraft.shots}
               isPreviewingStoryboardShot={isPreviewingStoryboardShot}
-              onTogglePreviewStoryboardShot={() =>
-                setIsPreviewingStoryboardShot((p) => !p)
-              }
+              loopStoryboardShotPreview={loopStoryboardShotPreview}
+              onToggleLoopStoryboardShotPreview={setLoopStoryboardShotPreview}
+              previewShotProgress={previewShotProgress}
+              onPreviewShotProgressChange={(t) => {
+                setViewportPreviewSource('shot');
+                setPreviewShotProgress(t);
+              }}
+              onAddStoryboardShotToTimeline={handleAddStoryboardShotToTimeline}
+              transformTool={transformTool}
+              onChangeTransformTool={setTransformTool}
+              onUpdateSpringBoneChain={handleUpdateSpringBoneChain}
+              onResetSpringBoneChain={handleResetSpringBoneChain}
+              onDeleteSpringBoneChain={handleDeleteSpringBoneChain}
+              onTogglePreviewStoryboardShot={() => {
+                setViewportPreviewSource('shot');
+                setIsPreviewingStoryboardShot((p) => {
+                  if (!p && previewShotProgress >= 0.99) {
+                    setPreviewShotProgress(0);
+                  }
+                  return !p;
+                });
+              }}
               onCaptureStoryboardShotThumb={(shotId) => {
                 const thumb = viewportActionsRef.current?.captureThumbnail();
                 if (!thumb) return;
@@ -4451,15 +4793,21 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onUndo={store.undo}
             onRedo={store.redo}
             onTogglePlay={() => {
+              setIsPreviewingStoryboardShot(false);
+              setViewportPreviewSource('main');
               if (!isPlaying && playhead >= 0.99) setPlayhead(0);
               setIsPlaying((p) => !p);
             }}
             onStop={() => {
+              setIsPreviewingStoryboardShot(false);
+              setViewportPreviewSource('main');
               setIsPlaying(false);
               setIsRecording(false);
               setPlayhead(0);
             }}
             onScrub={(t) => {
+              setIsPreviewingStoryboardShot(false);
+              setViewportPreviewSource('main');
               setIsPlaying(false);
               setPlayhead(t);
             }}

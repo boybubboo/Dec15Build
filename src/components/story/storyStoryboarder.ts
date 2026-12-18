@@ -44,9 +44,9 @@ function inferMotionAndEmotionFromBeat(beat: string): {
   let walkStyle: string | undefined;
   let cameraFollow = false;
   const hasSitVerb = /\b(sit|sits|sitting|sat|seat|seats|seated)\b/.test(lower);
-  const hasStandUpVerb = /\b(gets? up|got up|stands? up|stood up|rises?|rising|steps? off)\b/.test(lower);
+  const hasStandUpVerb = /\b(gets? up|got up|stands? up|standing up|stood up|rises?|rising|steps? off)\b/.test(lower);
   const hasWalkVerb =
-    /\b(walk|walks|walking|walked|stroll|strolls|strolling|step|steps|stepping|enter|enters|approach|approaches|wander|wanders|march|marches|creep|creeps|sneak|sneaks|sneaking|come|comes|coming|pace|paces|pacing)\b/.test(
+    /\b(walk|walks|walking|walked|stroll|strolls|strolling|step|steps|stepping|enter|enters|approach|approaches|wander|wanders|march|marches|creep|creeps|sneak|sneaks|sneaking|pace|paces|pacing|comes? back|comes? over)\b/.test(
       lower
     );
 
@@ -70,18 +70,12 @@ function inferMotionAndEmotionFromBeat(beat: string): {
     motionPresetId = 'mot_talk';
   }
 
-  let propSide: StoryStoryboardShot['propSide'] = 'front';
+  let propSide: StoryStoryboardShot['propSide'] | undefined = undefined;
   if (motionPresetId === 'mot_sit') propSide = 'onTop';
   else if (/\b(in front of|front of)\b/.test(lower)) propSide = 'front';
   else if (/\b(behind|back of|rear of|around the back)\b/.test(lower)) propSide = 'behind';
   else if (/\b(left of|to the left)\b/.test(lower)) propSide = 'left';
   else if (/\b(right of|to the right)\b/.test(lower)) propSide = 'right';
-
-  // If the character gets up to inspect/check another side of a prop, walk there instead of idling in place
-  if (motionPresetId === 'mot_idle' && (hasStandUpVerb || propSide !== 'front')) {
-    motionPresetId = 'mot_walk';
-    cameraFollow = false;
-  }
 
   let expressionId = 'neutral';
   let headTiltLRDeg = 0;
@@ -173,9 +167,9 @@ function applyStoryboardContinuity(
     const prev = charState.get(key);
     const lowerBeat = shot.beatSummary.toLowerCase();
     const standsUp =
-      /\b(gets? up|got up|stands? up|stood up|rises?|rising|steps? off|inspects?|checks?|leaves?)\b/.test(
+      /\b(gets? up|got up|stands? up|standing up|stood up|rises?|rising|steps? off)\b/.test(
         lowerBeat
-      ) || Boolean(shot.propSide && shot.propSide !== 'onTop' && shot.motionPresetId !== 'mot_sit');
+      );
     const isLoco =
       shot.motionPresetId === 'mot_walk' ||
       shot.motionPresetId === 'mot_walk_brisk' ||
@@ -187,23 +181,44 @@ function applyStoryboardContinuity(
     let nextMotion = shot.motionPresetId;
     let nextTargetPropId = shot.targetPropId ?? prev?.propId ?? null;
     let nextTargetPropName = shot.targetPropName ?? prev?.propName ?? null;
-    let nextPropSide = shot.propSide ?? prev?.propSide ?? 'front';
+    const explicitSide = shot.propSide;
+    let nextPropSide = explicitSide ?? prev?.propSide ?? (nextMotion === 'mot_sit' ? 'onTop' : 'front');
 
-    // Context-aware pose continuity: if already seated and not getting up or walking, stay seated!
-    if (prev?.seated && !standsUp && !isLoco && (nextMotion === 'mot_idle' || nextMotion === 'mot_talk')) {
+    // Only treat as a side change when the beat EXPLICITLY names a different side (e.g. 'behind' after 'onTop'/'front')
+    const explicitSideChanged = Boolean(
+      prev && explicitSide && nextTargetPropId && explicitSide !== prev.propSide
+    );
+
+    // Context-aware pose continuity: if already seated and not getting up, not moving to a new side, and not walking, STAY SEATED!
+    if (
+      prev?.seated &&
+      !standsUp &&
+      !isLoco &&
+      !explicitSideChanged &&
+      (nextMotion === 'mot_idle' || nextMotion === 'mot_talk')
+    ) {
       nextMotion = 'mot_sit';
       nextPropSide = 'onTop';
     }
 
-    // If standing up / moving to a different side of the prop from previous beat, walk there
-    const sideChanged = Boolean(prev && nextTargetPropId && nextPropSide !== prev.propSide);
+    // If explicitly moving to a different side of the prop (e.g. behind/left/right) without a walk verb, walk there
     if (
-      (standsUp || sideChanged) &&
+      explicitSideChanged &&
+      explicitSide !== 'onTop' &&
       nextMotion !== 'mot_sit' &&
       !isLoco &&
       nextTargetPropId
     ) {
       nextMotion = 'mot_walk';
+    }
+
+    let sitBlendStart = shot.sitBlendStart;
+    let sitBlendEnd = shot.sitBlendEnd;
+    if (prev?.seated && standsUp && nextMotion === 'mot_idle') {
+      // Smoothly stand up in place instead of walking!
+      sitBlendStart = 1;
+      sitBlendEnd = 0;
+      nextPropSide = 'front';
     }
 
     if (nextMotion === 'mot_sit') {
@@ -222,10 +237,10 @@ function applyStoryboardContinuity(
       nextTargetPropId === prev?.propId &&
       nextPropSide === prev?.propSide &&
       !isLoco &&
-      !sideChanged;
+      !explicitSideChanged;
     const hasStrongReaction = shot.expressionId !== 'neutral' || Boolean(shot.dialogueText);
     const nextCameraSide =
-      idx > 0 && prev && !sideChanged ? prev.cameraSide : shot.cameraSide;
+      idx > 0 && prev && !explicitSideChanged ? prev.cameraSide : shot.cameraSide;
     const nextCameraFraming =
       sameSpotAsPrev && prev && !hasStrongReaction
         ? prev.cameraFraming
@@ -240,12 +255,21 @@ function applyStoryboardContinuity(
       cameraSide: nextCameraSide,
     });
 
+    const motionLabel =
+      STORY_MOTION_PRESETS.find((m) => m.id === nextMotion)?.label ?? 'Beat';
+    const syncedTitle = /^Shot \d+ · /.test(shot.title)
+      ? `Shot ${idx + 1} · ${motionLabel}`
+      : shot.title;
+
     return {
       ...shot,
+      title: syncedTitle,
       motionPresetId: nextMotion,
       targetPropId: nextTargetPropId,
       targetPropName: nextTargetPropName,
       propSide: nextPropSide,
+      sitBlendStart,
+      sitBlendEnd,
       cameraFraming: nextCameraFraming,
       cameraSide: nextCameraSide,
       cameraFollow: false,
@@ -253,7 +277,7 @@ function applyStoryboardContinuity(
   });
 }
 
-function buildHeuristicStoryboard(
+export function buildHeuristicStoryboard(
   scriptText: string,
   sceneState: StorySceneState
 ): StoryStoryboardShot[] {
@@ -381,7 +405,7 @@ function sanitizeShotFromAi(
       ? raw.propSide
       : motionPresetId === 'mot_sit'
       ? 'onTop'
-      : 'front') as StoryStoryboardShot['propSide'],
+      : undefined) as StoryStoryboardShot['propSide'],
     propOffset: [0, 0, 0],
     motionPresetId,
     walkStyle: typeof raw.walkStyle === 'string' ? raw.walkStyle : undefined,

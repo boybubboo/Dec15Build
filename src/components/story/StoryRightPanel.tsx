@@ -11,6 +11,7 @@ import {
   type HeadPuppetSettings,
 } from './rightPanel/StoryRightFaceStudio';
 import { StoryRightStoryboardShotSection } from './rightPanel/StoryRightStoryboardShotSection';
+import { SpringBoneModifyInspector } from './springBones/SpringBoneModifyInspector';
 import type {
   StoryAnimationLayer,
   StoryBeatMarker,
@@ -26,7 +27,9 @@ import type {
   StorySceneItem,
   StorySceneKeyframe,
   StorySceneState,
+  StorySpringBoneChain,
   StoryStoryboardShot,
+  StoryTransformTool,
 } from '../../types/maker';
 import { useAudioLibrary } from '../../utils/audio/useAudioLibrary';
 import { EMBOSSED_PANEL_CLASS } from '../world/DrawnWorldIcons';
@@ -144,9 +147,19 @@ interface StoryRightPanelProps {
   inspectItemPbrMaterials?: (itemId: string) => StoryPbrMaterialSlot[];
   storyboardShots?: StoryStoryboardShot[];
   isPreviewingStoryboardShot?: boolean;
+  loopStoryboardShotPreview?: boolean;
+  onToggleLoopStoryboardShotPreview?: (loop: boolean) => void;
   onTogglePreviewStoryboardShot?: () => void;
   onCaptureStoryboardShotThumb?: (shotId: string) => void;
   onUpdateStoryboardShot?: (shotId: string, patch: Partial<StoryStoryboardShot>) => void;
+  onAddStoryboardShotToTimeline?: (shotId: string) => void;
+  previewShotProgress?: number;
+  onPreviewShotProgressChange?: (t: number) => void;
+  transformTool?: StoryTransformTool;
+  onChangeTransformTool?: (tool: StoryTransformTool) => void;
+  onUpdateSpringBoneChain?: (charId: string, chainId: string, patch: Partial<StorySpringBoneChain>) => void;
+  onResetSpringBoneChain?: (charId: string, chainId: string) => void;
+  onDeleteSpringBoneChain?: (charId: string, chainId: string) => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -210,9 +223,19 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   inspectItemPbrMaterials,
   storyboardShots = [],
   isPreviewingStoryboardShot = false,
+  loopStoryboardShotPreview = false,
+  onToggleLoopStoryboardShotPreview,
   onTogglePreviewStoryboardShot,
   onCaptureStoryboardShotThumb,
   onUpdateStoryboardShot,
+  onAddStoryboardShotToTimeline,
+  previewShotProgress = 0,
+  onPreviewShotProgressChange,
+  transformTool = 'move',
+  onChangeTransformTool,
+  onUpdateSpringBoneChain,
+  onResetSpringBoneChain,
+  onDeleteSpringBoneChain,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [smoothStrength, setSmoothStrength] = useState(
@@ -560,9 +583,33 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
               shot={shot}
               characters={characters}
               isPreviewingShot={isPreviewingStoryboardShot}
+              loopPreviewShot={loopStoryboardShotPreview}
+              onToggleLoopPreviewShot={onToggleLoopStoryboardShotPreview}
               onTogglePreviewShot={onTogglePreviewStoryboardShot}
               onCaptureShotThumb={onCaptureStoryboardShotThumb}
               onUpdateShot={onUpdateStoryboardShot}
+              onAddShotToTimeline={onAddStoryboardShotToTimeline}
+              previewShotProgress={previewShotProgress}
+              onPreviewShotProgressChange={onPreviewShotProgressChange}
+              transformTool={transformTool}
+              onChangeTransformTool={onChangeTransformTool}
+              onOpenPinPathPlanner={onOpenPinPathPlanner}
+            />
+          );
+        })()}
+        {!faceStudioActive && resolvedContext?.kind === 'springBoneChain' && (() => {
+          const targetChar = sceneState.items.find((i) => i.id === resolvedContext.itemId);
+          const chain = targetChar?.springBoneChains?.find((c) => c.id === resolvedContext.chainId);
+          if (!targetChar || !chain || !onUpdateSpringBoneChain || !onDeleteSpringBoneChain) {
+            return null;
+          }
+          return (
+            <SpringBoneModifyInspector
+              characterName={targetChar.name}
+              chain={chain}
+              onUpdateChain={(patch) => onUpdateSpringBoneChain(targetChar.id, chain.id, patch)}
+              onResetRestPose={() => onResetSpringBoneChain?.(targetChar.id, chain.id)}
+              onDeleteChain={() => onDeleteSpringBoneChain(targetChar.id, chain.id)}
             />
           );
         })()}

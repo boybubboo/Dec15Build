@@ -431,6 +431,7 @@ export interface StorySceneItem {
   activeLayerId?: string;
   /** Lightweight Cascadeur-style physics & triggers */
   secondaryMotion?: StorySecondaryMotionSettings;
+  springBoneChains?: StorySpringBoneChain[];
   propPhysics?: StoryPropPhysicsSettings;
   collisionRules?: StoryCollisionTriggerRule[];
   clipStart: number; // normalized 0..1
@@ -438,6 +439,35 @@ export interface StorySceneItem {
   loop: boolean;
   volume: number; // 0..1 for audio items
   keyframes: StorySceneKeyframe[];
+}
+
+export type StorySpringFalloffCurve = 'linear' | 'easeIn' | 'tipWhip';
+
+export type StorySpringPresetId = 'bouncyEars' | 'flowingTail' | 'softHair' | 'heavyCape';
+
+export interface StorySpringBoneChain {
+  id: string;
+  name: string;
+  visible: boolean;
+  /** Number of bone segments (2..12); jointsLocal has segments + 1 points */
+  segments: number;
+  /** Joint rest positions in character-root local space (root index 0 .. tip index N) */
+  jointsLocal: [number, number, number][];
+  /** Optional procedural rig bone role nearest the root joint for riding animations */
+  anchorBoneRole?: string | null;
+  /** Radial volume distance (meters) around each bone segment that deforms mesh vertices */
+  influenceRadius: number;
+  /** 0..1 restorative spring stiffness toward rest pose */
+  stiffness: number;
+  /** 0..1 velocity damping / friction */
+  damping: number;
+  /** -1..1 downward gravity pull */
+  gravity: number;
+  /** 0..1 subtle wind / directional drag sway */
+  windDrag: number;
+  /** Root-to-tip stiffness falloff profile */
+  falloffCurve: StorySpringFalloffCurve;
+  presetId?: StorySpringPresetId;
 }
 
 export type StoryPinAnchorPart = 'butt' | 'hips' | 'feet';
@@ -457,6 +487,47 @@ export type StoryPinLocomotionStyle =
 
 export type StoryPinEndAction = 'sit' | 'stand';
 
+export type StoryShotKeyCategory = 'camera' | 'movement' | 'body';
+export type StoryShotCameraMode = 'static' | 'manual' | 'autoFollow';
+
+export interface StoryShotActionCapsule {
+  id: string;
+  motionPresetId: string;
+  durationSec: number;
+  speed: number;
+  walkDirection?: 'forward' | 'backward';
+  walkStyle?: string;
+  walkGait?: Partial<StoryWalkGaitSettings>;
+  stepOverLeft?: number;
+  stepOverRight?: number;
+  autoSyncWalkPace?: boolean;
+  /** Enables the A -> B draggable yellow Pin Path & Green/Red pins for this walk capsule */
+  usePinPath?: boolean;
+  sitBlendStart?: number;
+  sitBlendEnd?: number;
+  headTurnLRDeg?: number;
+  headTiltLRDeg?: number;
+  expressionId?: string;
+}
+
+export interface StoryStoryboardShotKey {
+  id: string;
+  /** Normalized 0..1 position inside this shot */
+  t: number;
+  /** Color-coded track category: camera (cyan), movement (green), body (amber) */
+  category?: StoryShotKeyCategory;
+  /** 0 = standing, 1 = seated */
+  sitBlend?: number;
+  headTurnLRDeg?: number;
+  headTiltLRDeg?: number;
+  stepOverLeft?: number;
+  stepOverRight?: number;
+  position?: [number, number, number];
+  rotationDeg?: [number, number, number];
+  cameraPos?: [number, number, number];
+  cameraTarget?: [number, number, number];
+}
+
 export interface StoryStoryboardShot {
   id: string;
   title: string;
@@ -469,13 +540,28 @@ export interface StoryStoryboardShot {
   propSide?: 'onTop' | 'front' | 'behind' | 'left' | 'right';
   propOffset?: [number, number, number];
   motionPresetId: string;
+  /** Optional compartmentalized sequence of actions inside this single shot */
+  actions?: StoryShotActionCapsule[];
   walkStyle?: string;
+  walkDirection?: 'forward' | 'backward';
+  walkGait?: Partial<StoryWalkGaitSettings>;
+  stepOverLeft?: number;
+  stepOverRight?: number;
+  autoSyncWalkPace?: boolean;
+  /** Optional smooth Stand (0) <-> Sit (1) blend across this shot */
+  sitBlendStart?: number;
+  sitBlendEnd?: number;
+  /** Color-coded micro-keyframes captured via the per-shot scrubber */
+  shotKeys?: StoryStoryboardShotKey[];
   motionSpeed: number;
   expressionId: string;
   headTiltLRDeg?: number;
   headTiltFBDeg?: number;
   headTurnLRDeg?: number;
   dialogueText?: string;
+  /** Explicit single camera assigned to this shot */
+  cameraId?: string | null;
+  cameraMode?: StoryShotCameraMode;
   cameraFraming: 'wide' | 'medium' | 'closeup' | 'lowAngle';
   cameraSide: 'front' | 'threeQuarter' | 'side' | 'behind';
   cameraFollow: boolean;

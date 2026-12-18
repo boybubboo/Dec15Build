@@ -2,10 +2,15 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
   FlipHorizontal2,
   GripVertical,
   Hand,
   Mic,
+  PenTool,
   Play,
   RotateCcw,
   Route,
@@ -14,6 +19,7 @@ import {
   Trash2,
   Upload,
   User,
+  Wind,
 } from 'lucide-react';
 import type {
   AudioClipMeta,
@@ -103,6 +109,13 @@ export interface StoryLeftAnimateTabProps {
   measureCharacterPinMetrics?: (charId: string) => CharacterPinMetrics;
   measureItemBounds?: (itemId: string) => TargetPropBounds | null;
   getSurfaceHeightBelow?: (x: number, z: number, startY?: number, excludeId?: string) => number;
+  springBoneDrawMode?: boolean;
+  springBoneDrawSegments?: number;
+  onChangeSpringBoneDrawSegments?: (segments: number) => void;
+  onToggleSpringBoneDrawMode?: () => void;
+  onSelectSpringBoneChain?: (charId: string, chainId: string) => void;
+  onToggleSpringBoneVisibility?: (charId: string, chainId: string) => void;
+  onDeleteSpringBoneChain?: (charId: string, chainId: string) => void;
 }
 
 export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
@@ -150,8 +163,16 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
   measureCharacterPinMetrics,
   measureItemBounds,
   getSurfaceHeightBelow,
+  springBoneDrawMode = false,
+  springBoneDrawSegments = 4,
+  onChangeSpringBoneDrawSegments,
+  onToggleSpringBoneDrawMode,
+  onSelectSpringBoneChain,
+  onToggleSpringBoneVisibility,
+  onDeleteSpringBoneChain,
 }) => {
   const [localSubTab, setLocalSubTab] = useState<StoryAnimateSubTab>('mannequin');
+  const [springAccordionOpen, setSpringAccordionOpen] = useState<boolean>(false);
   const animateSubTab = controlledSubTab ?? localSubTab;
   const setAnimateSubTab = (sub: StoryAnimateSubTab) => {
     setLocalSubTab(sub);
@@ -674,6 +695,144 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Collapsible Spring Bones Accordion (inside existing ANIMATE panel — no extra tab) */}
+      <div className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setSpringAccordionOpen((o) => !o)}
+          className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-[#1E3527]/40 transition"
+        >
+          <div className="flex items-center gap-1.5">
+            {springAccordionOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <Wind size={12} className="text-[#38BDF8]" />
+            <span className="text-[11px] font-black uppercase tracking-wider text-slate-900 dark:text-[#DCE8DC]">
+              Spring Bones
+            </span>
+          </div>
+          <span className="px-1.5 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-[9px] font-black text-[#38BDF8]">
+            {(activeCharacter?.springBoneChains ?? []).length}
+          </span>
+        </button>
+
+        {springAccordionOpen && (
+          <div className="px-2.5 pb-2.5 pt-1.5 border-t border-[#365B43]/60 space-y-2">
+            {/* Segments Stepper (2..12, default 4) */}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold text-slate-700 dark:text-[#9CB0A3]">
+                Segments
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={springBoneDrawSegments <= 2}
+                  onClick={() =>
+                    onChangeSpringBoneDrawSegments?.(Math.max(2, springBoneDrawSegments - 1))
+                  }
+                  className="px-2 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-xs font-black text-[#9CB0A3] hover:text-white disabled:opacity-30"
+                >
+                  -
+                </button>
+                <span className="w-6 text-center text-xs font-mono font-black text-[#F3C454]">
+                  {springBoneDrawSegments}
+                </span>
+                <button
+                  type="button"
+                  disabled={springBoneDrawSegments >= 12}
+                  onClick={() =>
+                    onChangeSpringBoneDrawSegments?.(Math.min(12, springBoneDrawSegments + 1))
+                  }
+                  className="px-2 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-xs font-black text-[#9CB0A3] hover:text-white disabled:opacity-30"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            {/* Draw Spring Bone Toggle */}
+            <button
+              type="button"
+              disabled={!activeCharacter}
+              onClick={() => onToggleSpringBoneDrawMode?.()}
+              className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${
+                springBoneDrawMode ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
+              }`}
+            >
+              <PenTool size={12} />
+              <span>{springBoneDrawMode ? 'Drawing... (Drag Root → Tip · Esc)' : 'Draw Spring Bone'}</span>
+            </button>
+
+            {springBoneDrawMode && (
+              <p className="text-[9px] text-[#F3C454] leading-snug">
+                Click and drag from root to tip across {activeCharacter?.name ?? 'the character'} in the 3D viewport. Auto-centers inside mesh volume. Press Esc to cancel.
+              </p>
+            )}
+
+            {/* Existing Chains List */}
+            {(activeCharacter?.springBoneChains ?? []).length > 0 ? (
+              <div className="space-y-1 pt-1">
+                {(activeCharacter?.springBoneChains ?? []).map((chain) => {
+                  const isSel =
+                    modifyContext?.kind === 'springBoneChain' &&
+                    modifyContext.chainId === chain.id;
+                  return (
+                    <div
+                      key={chain.id}
+                      onClick={() =>
+                        activeCharacter && onSelectSpringBoneChain?.(activeCharacter.id, chain.id)
+                      }
+                      className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 cursor-pointer transition ${
+                        isSel
+                          ? 'bg-[#0C4A6E]/50 border-[#38BDF8] text-white'
+                          : 'bg-[#E6F0E4]/70 dark:bg-[#15251B] border-[#365B43] text-slate-800 dark:text-[#DCE8DC] hover:border-[#38BDF8]/60'
+                      }`}
+                    >
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#38BDF8] shrink-0" />
+                        <span className="text-[11px] font-bold truncate">{chain.name}</span>
+                        <span className="text-[9px] font-mono text-[#9CB0A3] shrink-0">
+                          {chain.segments}s
+                        </span>
+                      </div>
+                      <div
+                        className="flex items-center gap-0.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            activeCharacter &&
+                            onToggleSpringBoneVisibility?.(activeCharacter.id, chain.id)
+                          }
+                          className="p-0.5 text-[#9CB0A3] hover:text-white"
+                          title={chain.visible ? 'Hide overlay' : 'Show overlay'}
+                        >
+                          {chain.visible ? <Eye size={11} /> : <EyeOff size={11} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            activeCharacter &&
+                            onDeleteSpringBoneChain?.(activeCharacter.id, chain.id)
+                          }
+                          className="p-0.5 text-[#9CB0A3] hover:text-[#F2545B]"
+                          title="Delete chain"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[10px] text-slate-600 dark:text-[#9CB0A3]">
+                No spring chains yet. Draw one on a tail, ear, mane, or cape!
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };
