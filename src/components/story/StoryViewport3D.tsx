@@ -5183,7 +5183,20 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               });
             }
 
-            inst.proceduralRig?.setHandTestOverride(evalMotion.handPoses ?? item.handPoses ?? null);
+            const baseMix = evalMotion.mixControl ?? null;
+            const allowHandGrips =
+              baseMix?.allowHandGripOverrides !== false &&
+              !evalMotion.overlayClips.some((ov) => ov.step.mixControl?.allowHandGripOverrides === false);
+            const allowHeadLookAt =
+              baseMix?.allowHeadLookAt !== false &&
+              !evalMotion.overlayClips.some((ov) => ov.step.mixControl?.allowHeadLookAt === false);
+            const allowFaceOverrides =
+              baseMix?.allowFaceOverrides !== false &&
+              !evalMotion.overlayClips.some((ov) => ov.step.mixControl?.allowFaceOverrides === false);
+
+            inst.proceduralRig?.setHandTestOverride(
+              allowHandGrips ? evalMotion.handPoses ?? item.handPoses ?? null : null
+            );
             const activeBlendIn = evalMotion.activeStep?.blendIn ?? 0.28;
             const realStepDt = cur.isPlaying ? dt : 0.016;
             const hasMotionChain = (item.motionChain?.length ?? 0) > 0 && !activeShot;
@@ -5202,9 +5215,13 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 false,
                 true,
                 realStepDt,
-                evalMotion.walkGait
+                evalMotion.walkGait,
+                baseMix
               );
-              inst.applyStoryPostPoseFaceAndLook?.(realStepDt);
+              inst.applyStoryPostPoseFaceAndLook?.(realStepDt, {
+                allowHeadLookAt,
+                allowFaceOverrides,
+              });
             } else if (hasMotionChain && inst.evaluateDeterministicAtTime) {
               // Deterministic evaluation for Motion Chain clips during BOTH Play and Scrub:
               // keeps walk gait, Speed/Loop/Size edits, crossfades, and foot-locked travel in 100% sync
@@ -5218,7 +5235,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 evalMotion.mirror,
                 evalMotion.loop,
                 realStepDt,
-                evalMotion.walkGait
+                evalMotion.walkGait,
+                baseMix
               );
 
               // Smooth base crossfade across adjacent motion steps during BOTH Play and Scrub
@@ -5233,11 +5251,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   Boolean(out.mirror),
                   out.blendAlpha,
                   out.walkGait,
-                  out.loop
+                  out.loop,
+                  out.mixControl ?? null
                 );
               }
 
-              // Layer overlapping masked clips (upperBody / armsOnly / headFace / legsOnly)
+              // Layer overlapping masked clips (upperBody / armsOnly / headFace / legsOnly + per-joint weights)
               if (evalMotion.overlayClips.length > 0) {
                 for (let oi = 0; oi < evalMotion.overlayClips.length; oi++) {
                   const ov = evalMotion.overlayClips[oi];
@@ -5249,14 +5268,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     ov.weight,
                     Boolean(ov.step.mirror),
                     ov.step.holdPose,
-                    ov.step.walkGait ?? null
+                    ov.step.walkGait ?? null,
+                    ov.step.mixControl ?? null
                   );
                 }
               }
 
               // Apply blinks, facial expressions, speech head motion & damped head look-at
               // AFTER base + crossfade + overlays so head transitions never snap or glitch.
-              inst.applyStoryPostPoseFaceAndLook?.(realStepDt);
+              inst.applyStoryPostPoseFaceAndLook?.(realStepDt, {
+                allowHeadLookAt,
+                allowFaceOverrides,
+              });
             } else if (inst.evaluateDeterministicAtTime) {
               // Deterministic live scrubbing & playback on main timeline even without a motionChain
               const clipTimeSec = cur.playhead * Math.max(0.5, cur.sceneState.duration || 8);
@@ -5269,9 +5292,13 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 evalMotion.mirror,
                 evalMotion.loop,
                 realStepDt,
-                evalMotion.walkGait
+                evalMotion.walkGait,
+                baseMix
               );
-              inst.applyStoryPostPoseFaceAndLook?.(realStepDt);
+              inst.applyStoryPostPoseFaceAndLook?.(realStepDt, {
+                allowHeadLookAt,
+                allowFaceOverrides,
+              });
             } else {
               inst.setWalkGaitOverride?.(null);
               if (inst.currentSlot !== evalMotion.slot) {

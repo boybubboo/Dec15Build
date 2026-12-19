@@ -206,6 +206,44 @@ export interface StoryWalkGaitSettings {
   headTilt: number;
 }
 
+export type StoryJointGroupId =
+  | 'hips'
+  | 'spine'
+  | 'chest'
+  | 'neck'
+  | 'head'
+  | 'leftShoulder'
+  | 'leftArm'
+  | 'leftHand'
+  | 'rightShoulder'
+  | 'rightArm'
+  | 'rightHand'
+  | 'leftLeg'
+  | 'rightLeg';
+
+export interface StoryMotionClipControls {
+  /** Per-joint blend weights (0 = locked out, 1 = full clip influence). Omitted keys follow the clip mask. */
+  jointWeights?: Partial<Record<StoryJointGroupId, number>>;
+  /** Lock hip horizontal travel (X/Z) so lunging clips stay planted in place. */
+  lockRootXZ?: boolean;
+  /** Lock hip vertical bob/height (Y) to rest height. */
+  lockRootY?: boolean;
+  /** 0..1 multiplier on hip bone rotation (0 = steady pelvis, 1 = full clip twist/sway). */
+  hipRotationWeight?: number;
+  /** 0..2 intensity multiplier on pose deviations from rest pose (1.0 = normal, 1.5 = exaggerated). */
+  intensity?: number;
+  /** Additive forward/back torso lean offset in degrees (-30..35). */
+  torsoLeanOffsetDeg?: number;
+  /** Additive shoulder/arm spread offset in degrees (-25..35). */
+  shoulderSpreadOffsetDeg?: number;
+  /** Allow Story Head Look-At to override the clip's neck/head (default true). */
+  allowHeadLookAt?: boolean;
+  /** Allow Story speech visemes/expressions/blinks to layer over the clip's face (default true). */
+  allowFaceOverrides?: boolean;
+  /** Allow manual/keyframed hand grip poses to override the clip's fingers (default true). */
+  allowHandGripOverrides?: boolean;
+}
+
 export interface StoryMotionChainStep {
   id: string;
   presetId: string;
@@ -231,6 +269,8 @@ export interface StoryMotionChainStep {
   autoTravel?: boolean;
   /** Expressive walk/run gait customization (bob, sway, posture, shoulders back, step length, mood tilt) */
   walkGait?: StoryWalkGaitSettings;
+  /** Fine-grained per-joint isolation, root-motion/hip locks, exaggeration, offsets, and live override controls */
+  mixControl?: StoryMotionClipControls;
 }
 
 export interface StoryLivingLifeSettings {

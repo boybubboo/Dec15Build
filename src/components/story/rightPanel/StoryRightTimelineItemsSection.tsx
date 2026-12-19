@@ -41,6 +41,7 @@ import {
   LAYER_MASK_OPTIONS,
 } from '../storyLayerCurveHelpers';
 import { isLocomotionSlot } from '../storyWalkGait';
+import { StoryMixamoClipControls } from './StoryMixamoClipControls';
 import { SliderNumericPair } from './StoryRightShared';
 import { StoryWalkGaitControls } from './StoryWalkGaitControls';
 
@@ -200,6 +201,10 @@ export const StoryRightMotionClipSection: React.FC<StoryRightMotionClipSectionPr
           }
         />
       )}
+      <StoryMixamoClipControls
+        step={step}
+        onChange={(patch) => onUpdateMotionStep(item.id, step.id, patch)}
+      />
       <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#365B43]/60">
         <button
           type="button"

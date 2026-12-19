@@ -868,6 +868,7 @@ export interface EvaluatedOutgoingBaseClip {
   holdPose: boolean;
   loop: boolean;
   walkGait?: StoryWalkGaitSettings | null;
+  mixControl?: StoryMotionChainStep['mixControl'] | null;
   localTimeSec: number;
   blendAlpha: number;
 }
@@ -927,6 +928,7 @@ export function evaluateLayeredCharacterMotionAndFace(
           holdPose: Boolean(prevSpan.step.holdPose),
           loop: Boolean(prevSpan.step.loop),
           walkGait: prevSpan.step.walkGait ?? null,
+          mixControl: prevSpan.step.mixControl ?? null,
           localTimeSec: prevLocalSec,
           blendAlpha,
         };
@@ -961,6 +963,7 @@ export function evaluateLayeredCharacterMotionAndFace(
         holdPose: Boolean(prevSpan.step.holdPose),
         loop: Boolean(prevSpan.step.loop),
         walkGait: prevSpan.step.walkGait ?? null,
+        mixControl: prevSpan.step.mixControl ?? null,
         localTimeSec: prevLocalSec,
         blendAlpha: smoothstep01(pastEnd / outNorm),
       };
@@ -1015,6 +1018,7 @@ export function evaluateLayeredCharacterMotionAndFace(
     loop: activeSpan ? Boolean(activeSpan.step.loop) : true,
     holdPose: Boolean(activeSpan?.step.holdPose),
     walkGait: activeSpan?.step.walkGait ?? null,
+    mixControl: activeSpan?.step.mixControl ?? null,
     sourceDurationSec: activeSpan?.step.sourceDurationSec,
     trimStartSec: activeTrimStartSec,
     activeStep: activeSpan?.step ?? null,

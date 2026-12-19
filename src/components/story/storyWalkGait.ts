@@ -336,8 +336,8 @@ export function computeAutoTravelOffsetAtTime(params: {
 
     if (!isLocomotionSlot(step.slot)) continue;
     if (step.holdPose) continue;
-    // Default ON for walk/run clips unless explicitly turned off (`autoTravel: false`)
-    if (step.autoTravel === false) continue;
+    // Default ON for walk/run clips unless explicitly turned off (`autoTravel: false` or `mixControl.lockRootXZ`)
+    if (step.autoTravel === false || step.mixControl?.lockRootXZ) continue;
     if (clampedTime <= startNorm) continue;
     // Yield cleanly if explicit horizontal transform keyframes already move the character across this clip
     if (hasExplicitHorizontalKeyframeMotionInSpan(item, startNorm, endNorm)) continue;

@@ -575,10 +575,10 @@ function createVirtualInstanceWrapper(opts: {
       controller.setSpeechOwnerKey(ownerKey);
     },
     isDrinkPropVisible: () => controller.isDrinkPropVisible(),
-    evaluateMaskedOverlay: (slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride) => {
-      controller.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride);
+    evaluateMaskedOverlay: (slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride, mixControl) => {
+      controller.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride, mixControl);
     },
-    crossfadeScrubFrom: (fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop) => {
+    crossfadeScrubFrom: (fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop, fromMixControl) => {
       controller.crossfadeScrubPoseFrom(
         fromSlot,
         fromTimeSec,
@@ -587,10 +587,11 @@ function createVirtualInstanceWrapper(opts: {
         fromMirror,
         blendAlpha,
         fromWalkGait,
-        fromLoop
+        fromLoop,
+        fromMixControl
       );
     },
-    evaluateDeterministicAtTime: (slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride) => {
+    evaluateDeterministicAtTime: (slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride, mixControl) => {
       controller.evaluateSlotDeterministicAtTime(
         slot,
         scaledTimeSec,
@@ -599,11 +600,12 @@ function createVirtualInstanceWrapper(opts: {
         mirror,
         loop,
         realDt,
-        walkGaitOverride
+        walkGaitOverride,
+        mixControl
       );
     },
-    applyStoryPostPoseFaceAndLook: (realDt) => {
-      controller.applyStoryPostPoseFaceAndLook(realDt);
+    applyStoryPostPoseFaceAndLook: (realDt, opts) => {
+      controller.applyStoryPostPoseFaceAndLook(realDt, opts);
     },
     setWalkGaitOverride: (gait) => {
       controller.setWalkGaitOverride(gait);

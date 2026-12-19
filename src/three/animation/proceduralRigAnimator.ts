@@ -19,6 +19,8 @@ import type {
   RigSwingAxis,
   SlotMotionTuning,
   StoryAnimLayerMask,
+  StoryJointGroupId,
+  StoryMotionClipControls,
   StoryWalkGaitSettings,
 } from '../../types/maker';
 import {
@@ -3231,6 +3233,151 @@ export class ProceduralRigController {
     this.activeWalkGaitOverride = prevGaitOverride;
   }
 
+  private buildBoneJointGroupMap(outMap: Map<THREE.Object3D, StoryJointGroupId>) {
+    outMap.clear();
+    const bindRole = (role: RigBoneRole, group: StoryJointGroupId) => {
+      const cap = this.resolvePresetBoneTarget(role);
+      if (cap) outMap.set(cap.node, group);
+    };
+    const bindSkeletalHand = (side: 'left' | 'right', group: StoryJointGroupId) => {
+      const hand = this.skeletalHands[side];
+      if (!hand) return;
+      (['thumb', 'index', 'middle', 'ring', 'pinky'] as const).forEach((finger) => {
+        const segs = hand[finger];
+        for (let i = 0; i < segs.length; i++) {
+          outMap.set(segs[i].capture.node, group);
+        }
+      });
+    };
+    bindRole('hips', 'hips');
+    bindRole('spine', 'spine');
+    bindRole('chest', 'chest');
+    bindRole('neck', 'neck');
+    bindRole('head', 'head');
+    bindRole('jaw', 'head');
+    bindRole('leftEye', 'head');
+    bindRole('rightEye', 'head');
+    bindRole('leftUpperEyelid', 'head');
+    bindRole('rightUpperEyelid', 'head');
+    bindRole('leftLowerEyelid', 'head');
+    bindRole('rightLowerEyelid', 'head');
+    bindRole('leftBrow', 'head');
+    bindRole('rightBrow', 'head');
+    bindRole('upperTeeth', 'head');
+    bindRole('lowerTeeth', 'head');
+    bindRole('tongue', 'head');
+    bindRole('leftShoulder', 'leftShoulder');
+    bindRole('leftUpperArm', 'leftArm');
+    bindRole('leftLowerArm', 'leftArm');
+    bindRole('leftHand', 'leftHand');
+    bindSkeletalHand('left', 'leftHand');
+    bindRole('rightShoulder', 'rightShoulder');
+    bindRole('rightUpperArm', 'rightArm');
+    bindRole('rightLowerArm', 'rightArm');
+    bindRole('rightHand', 'rightHand');
+    bindSkeletalHand('right', 'rightHand');
+    bindRole('leftUpperLeg', 'leftLeg');
+    bindRole('leftLowerLeg', 'leftLeg');
+    bindRole('leftFoot', 'leftLeg');
+    bindRole('rightUpperLeg', 'rightLeg');
+    bindRole('rightLowerLeg', 'rightLeg');
+    bindRole('rightFoot', 'rightLeg');
+  }
+
+  private scaleBoneQuatFromRest(
+    rest: THREE.Quaternion,
+    target: THREE.Quaternion,
+    intensity: number,
+    out: THREE.Quaternion
+  ) {
+    if (Math.abs(intensity - 1) < 0.005) {
+      out.copy(target);
+      return;
+    }
+    if (intensity <= 0.001) {
+      out.copy(rest);
+      return;
+    }
+    _qStep.copy(rest).invert().multiply(target);
+    if (_qStep.w < 0) {
+      _qStep.set(-_qStep.x, -_qStep.y, -_qStep.z, -_qStep.w);
+    }
+    const clampedW = THREE.MathUtils.clamp(_qStep.w, -1, 1);
+    const halfAngle = Math.acos(clampedW);
+    if (halfAngle < 1e-4) {
+      out.copy(target);
+      return;
+    }
+    const sinH = Math.sin(halfAngle);
+    const newHalf = Math.min(Math.PI * 0.48, halfAngle * intensity);
+    const newSin = Math.sin(newHalf);
+    _qStep.set(
+      (_qStep.x / sinH) * newSin,
+      (_qStep.y / sinH) * newSin,
+      (_qStep.z / sinH) * newSin,
+      Math.cos(newHalf)
+    );
+    out.copy(rest).multiply(_qStep);
+  }
+
+  private applyMixControlModifiersToCurrentPose(
+    mixControl: StoryMotionClipControls | null | undefined,
+    applyJointWeightsToRest: boolean
+  ) {
+    if (!mixControl) return;
+
+    const intensity = THREE.MathUtils.clamp(mixControl.intensity ?? 1, 0, 2);
+    if (Math.abs(intensity - 1) > 0.005) {
+      this.allBones.forEach((b) => {
+        this.scaleBoneQuatFromRest(b.restQuat, b.node.quaternion, intensity, _qPoseA);
+        b.node.quaternion.copy(_qPoseA);
+      });
+    }
+
+    const lean = THREE.MathUtils.clamp(mixControl.torsoLeanOffsetDeg ?? 0, -35, 35);
+    if (Math.abs(lean) > 0.05) {
+      this.applyCharSpaceAdditiveBoneAngles('spine', [lean * 0.55, 0, 0]);
+      this.applyCharSpaceAdditiveBoneAngles('chest', [lean * 0.45, 0, 0]);
+    }
+
+    const spread = THREE.MathUtils.clamp(mixControl.shoulderSpreadOffsetDeg ?? 0, -30, 40);
+    if (Math.abs(spread) > 0.05) {
+      this.applyCharSpaceAdditiveBoneAngles('leftUpperArm', [0, 0, -spread]);
+      this.applyCharSpaceAdditiveBoneAngles('rightUpperArm', [0, 0, spread]);
+    }
+
+    const hipsCap = this.resolvePresetBoneTarget('hips');
+    if (hipsCap) {
+      if (mixControl.lockRootXZ) {
+        hipsCap.node.position.x = hipsCap.restPos.x;
+        hipsCap.node.position.z = hipsCap.restPos.z;
+      }
+      if (mixControl.lockRootY) {
+        hipsCap.node.position.y = hipsCap.restPos.y;
+      }
+      if (mixControl.hipRotationWeight !== undefined && mixControl.hipRotationWeight < 0.999) {
+        const hw = THREE.MathUtils.clamp(mixControl.hipRotationWeight, 0, 1);
+        _qPoseA.copy(hipsCap.restQuat).slerp(hipsCap.node.quaternion, hw);
+        hipsCap.node.quaternion.copy(_qPoseA);
+      }
+    }
+
+    if (applyJointWeightsToRest && mixControl.jointWeights) {
+      const weights = mixControl.jointWeights;
+      const groupMap = new Map<THREE.Object3D, StoryJointGroupId>();
+      this.buildBoneJointGroupMap(groupMap);
+      this.allBones.forEach((b) => {
+        const g = groupMap.get(b.node);
+        if (!g) return;
+        const explicit = weights[g];
+        if (explicit === undefined || explicit >= 0.999) return;
+        const jw = THREE.MathUtils.clamp(explicit, 0, 1);
+        _qPoseA.copy(b.restQuat).slerp(b.node.quaternion, jw);
+        b.node.quaternion.copy(_qPoseA);
+      });
+    }
+  }
+
   /**
    * Deterministically evaluates a Story timeline motion clip at scaled local time `scaledTimeSec`
    * (supporting both procedural locomotion with custom gait overrides and authored presets)
@@ -3244,7 +3391,8 @@ export class ProceduralRigController {
     mirror: boolean,
     loop: boolean,
     realDt: number,
-    walkGaitOverride?: StoryWalkGaitSettings | null
+    walkGaitOverride?: StoryWalkGaitSettings | null,
+    mixControl?: StoryMotionClipControls | null
   ) {
     if (this.allBones.size === 0) return;
     const safeDt = Math.min(0.08, Math.max(0, realDt));
@@ -3259,7 +3407,12 @@ export class ProceduralRigController {
       walkGaitOverride,
       loop
     );
-    this.updateSculptedHandGrips(safeDt, slot);
+    if (mixControl) {
+      this.applyMixControlModifiersToCurrentPose(mixControl, true);
+    }
+    if (mixControl?.allowHandGripOverrides !== false) {
+      this.updateSculptedHandGrips(safeDt, slot);
+    }
     this.allBones.forEach((b) => {
       b.smoothQuat.copy(b.node.quaternion);
       b.hasSmoothQuat = true;
@@ -3277,11 +3430,20 @@ export class ProceduralRigController {
    * Applies eyelid blinks, damped eye-line head look-at, and voice/expression face + head
    * emphasis AFTER clip crossfades and body-mask overlays so transitions never snap the head.
    */
-  public applyStoryPostPoseFaceAndLook(realDt: number) {
+  public applyStoryPostPoseFaceAndLook(
+    realDt: number,
+    opts?: { allowHeadLookAt?: boolean; allowFaceOverrides?: boolean }
+  ) {
     const safeDt = Math.min(0.08, Math.max(0, realDt));
-    this.updateEyelidBlinks(safeDt);
-    this.applyHeadLookOverlay(safeDt, true);
-    this.updateSpeechAnimation(safeDt, true);
+    if (opts?.allowFaceOverrides !== false) {
+      this.updateEyelidBlinks(safeDt);
+    }
+    if (opts?.allowHeadLookAt !== false) {
+      this.applyHeadLookOverlay(safeDt, true);
+    }
+    if (opts?.allowFaceOverrides !== false) {
+      this.updateSpeechAnimation(safeDt, true);
+    }
   }
 
   public evaluateSlotAtTimeForMask(
@@ -3292,7 +3454,8 @@ export class ProceduralRigController {
     weight: number,
     mirror = false,
     holdPose = false,
-    walkGaitOverride?: StoryWalkGaitSettings | null
+    walkGaitOverride?: StoryWalkGaitSettings | null,
+    mixControl?: StoryMotionClipControls | null
   ) {
     const w = THREE.MathUtils.clamp(weight, 0, 1);
     if (w <= 0.001 || this.allBones.size === 0) return;
@@ -3323,30 +3486,59 @@ export class ProceduralRigController {
       true,
       walkGaitOverride
     );
+    if (mixControl) {
+      // Scale intensity, offsets, and root locks before blending with base pose
+      this.applyMixControlModifiersToCurrentPose(mixControl, false);
+    }
     this.collectMaskedBoneNodes(mask, this.overlayMaskNodes);
-    const allowHipsPos = mask === 'fullBody' || mask === 'legsOnly';
+    const hasExplicitJoints = Boolean(
+      mixControl?.jointWeights && Object.keys(mixControl.jointWeights).length > 0
+    );
+    const groupMap = hasExplicitJoints ? new Map<THREE.Object3D, StoryJointGroupId>() : null;
+    if (groupMap) this.buildBoneJointGroupMap(groupMap);
+    const allowHipsPosBase =
+      mask === 'fullBody' ||
+      mask === 'legsOnly' ||
+      ((mixControl?.jointWeights?.hips ?? 0) > 0.05 &&
+        !(mixControl?.lockRootXZ && mixControl?.lockRootY));
+    const hipsCap = this.resolvePresetBoneTarget('hips');
 
     this.allBones.forEach((b, name) => {
       const qBase = this.maskBaseQuats.get(name);
       const pBase = this.maskBasePos.get(name);
       if (!qBase || !pBase) return;
 
-      if (!this.overlayMaskNodes.has(b.node)) {
+      let boneWeight = this.overlayMaskNodes.has(b.node) ? 1 : 0;
+      if (groupMap && mixControl?.jointWeights) {
+        const g = groupMap.get(b.node);
+        if (g && mixControl.jointWeights[g] !== undefined) {
+          boneWeight = THREE.MathUtils.clamp(mixControl.jointWeights[g]!, 0, 1);
+        }
+      }
+      const effW = w * boneWeight;
+      if (effW <= 0.001) {
         b.node.quaternion.copy(qBase);
         b.node.position.copy(pBase);
         return;
       }
 
-      if (w < 0.999) {
-        _qPoseA.copy(qBase).slerp(b.node.quaternion, w);
+      if (effW < 0.999) {
+        _qPoseA.copy(qBase).slerp(b.node.quaternion, effW);
         b.node.quaternion.copy(_qPoseA);
-        if (allowHipsPos) {
-          b.node.position.lerpVectors(pBase, b.node.position, w);
-        } else {
-          b.node.position.copy(pBase);
-        }
-      } else if (!allowHipsPos) {
+      }
+
+      const isHips = hipsCap && b.node === hipsCap.node;
+      if (!allowHipsPosBase || !isHips) {
         b.node.position.copy(pBase);
+      } else {
+        const targetX = mixControl?.lockRootXZ ? pBase.x : b.node.position.x;
+        const targetY = mixControl?.lockRootY ? pBase.y : b.node.position.y;
+        const targetZ = mixControl?.lockRootXZ ? pBase.z : b.node.position.z;
+        b.node.position.set(
+          THREE.MathUtils.lerp(pBase.x, targetX, effW),
+          THREE.MathUtils.lerp(pBase.y, targetY, effW),
+          THREE.MathUtils.lerp(pBase.z, targetZ, effW)
+        );
       }
 
       b.smoothQuat.copy(b.node.quaternion);
@@ -3362,7 +3554,8 @@ export class ProceduralRigController {
     fromMirror: boolean,
     blendAlpha: number,
     fromWalkGait?: StoryWalkGaitSettings | null,
-    fromLoop?: boolean
+    fromLoop?: boolean,
+    fromMixControl?: StoryMotionClipControls | null
   ) {
     const a = smooth01(THREE.MathUtils.clamp(blendAlpha, 0, 1));
     if (a >= 0.999 || this.allBones.size === 0) return;
@@ -3394,6 +3587,9 @@ export class ProceduralRigController {
       fromWalkGait,
       fromLoop
     );
+    if (fromMixControl) {
+      this.applyMixControlModifiersToCurrentPose(fromMixControl, true);
+    }
 
     this.allBones.forEach((b, name) => {
       const qTarget = this.scrubCrossfadeQuats.get(name);

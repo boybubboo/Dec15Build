@@ -110,7 +110,8 @@ export interface CustomModelInstance {
     weight: number,
     mirror?: boolean,
     holdPose?: boolean,
-    walkGaitOverride?: import('../../types/maker').StoryWalkGaitSettings | null
+    walkGaitOverride?: import('../../types/maker').StoryWalkGaitSettings | null,
+    mixControl?: import('../../types/maker').StoryMotionClipControls | null
   ) => void;
   crossfadeScrubFrom?: (
     fromSlot: CustomClipSlot,
@@ -120,7 +121,8 @@ export interface CustomModelInstance {
     fromMirror: boolean,
     blendAlpha: number,
     fromWalkGait?: import('../../types/maker').StoryWalkGaitSettings | null,
-    fromLoop?: boolean
+    fromLoop?: boolean,
+    fromMixControl?: import('../../types/maker').StoryMotionClipControls | null
   ) => void;
   evaluateDeterministicAtTime?: (
     slot: CustomClipSlot,
@@ -130,9 +132,13 @@ export interface CustomModelInstance {
     mirror: boolean,
     loop: boolean,
     realDt: number,
-    walkGaitOverride?: import('../../types/maker').StoryWalkGaitSettings | null
+    walkGaitOverride?: import('../../types/maker').StoryWalkGaitSettings | null,
+    mixControl?: import('../../types/maker').StoryMotionClipControls | null
   ) => void;
-  applyStoryPostPoseFaceAndLook?: (realDt: number) => void;
+  applyStoryPostPoseFaceAndLook?: (
+    realDt: number,
+    opts?: { allowHeadLookAt?: boolean; allowFaceOverrides?: boolean }
+  ) => void;
   setWalkGaitOverride?: (gait: import('../../types/maker').StoryWalkGaitSettings | null) => void;
   getMeasuredLegLengthMeters?: () => number;
   applyBreathing?: (timeSec: number, intensity?: number) => void;
