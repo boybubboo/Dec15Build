@@ -20,6 +20,7 @@ import type { MakerStore } from '../../../store/useMakerStore';
 import {
   MOTION_LIBRARY_CATEGORIES,
   type CustomMotionPreset,
+  type HandPoseState,
   type MotionImportCalibration,
   type MotionLibraryCategory,
   type MotionUpAxisFix,
@@ -36,6 +37,10 @@ import {
 } from '../../world/DrawnWorldIcons';
 import { getFormatBadgeStyle } from '../storyHelpers';
 import { LAYER_MASK_OPTIONS } from '../storyLayerCurveHelpers';
+import {
+  normalizeStoryHandGripValue,
+  StoryHandGripControllerCard,
+} from './StoryHandGripControllerCard';
 import { SliderNumericPair } from './StoryRightShared';
 
 export interface StoryAnimPreviewState {
@@ -731,6 +736,111 @@ export const StoryAnimationImportInspector: React.FC<StoryAnimationImportInspect
           onChange={(pct) => patchCal({ intensity: pct / 100 })}
         />
       </div>
+
+      {/* Hand & Grip Controller */}
+      {(() => {
+        const leftVal = normalizeStoryHandGripValue({
+          ...(cal.handPoses?.left ?? {}),
+          wristBendDeg: cal.leftWristBendDeg ?? 0,
+          wristRotateDeg: cal.leftWristRotateDeg ?? 0,
+        });
+        const rightVal = normalizeStoryHandGripValue({
+          ...(cal.handPoses?.right ?? {}),
+          wristBendDeg: cal.rightWristBendDeg ?? 0,
+          wristRotateDeg: cal.rightWristRotateDeg ?? 0,
+        });
+
+        const toCalHandState = (val: ReturnType<typeof normalizeStoryHandGripValue>): HandPoseState => ({
+          fingerBend: val.fingerBend,
+          thumbBend: val.thumbBend,
+          indexBend: val.indexBend,
+          middleBend: val.middleBend,
+          ringBend: val.ringBend,
+          pinkyBend: val.pinkyBend,
+          preset: val.preset,
+        });
+
+        const hasFingerChange = (patch: Partial<ReturnType<typeof normalizeStoryHandGripValue>>) =>
+          patch.fingerBend !== undefined ||
+          patch.thumbBend !== undefined ||
+          patch.indexBend !== undefined ||
+          patch.middleBend !== undefined ||
+          patch.ringBend !== undefined ||
+          patch.pinkyBend !== undefined;
+
+        return (
+          <StoryHandGripControllerCard
+            left={leftVal}
+            right={rightVal}
+            collapsible
+            defaultOpen
+            subtitle="Wrist bend, twist, grip & fingers"
+            onUpdateSide={(targetSide, patch) => {
+              const nextCal: Partial<MotionImportCalibration> = {};
+              const nextHands = { ...(cal.handPoses ?? {}) };
+              if (targetSide === 'left' || targetSide === 'both') {
+                const merged = normalizeStoryHandGripValue({ ...leftVal, ...patch });
+                if (patch.wristBendDeg !== undefined) {
+                  nextCal.leftWristBendDeg = Math.abs(merged.wristBendDeg) < 0.05 ? undefined : merged.wristBendDeg;
+                }
+                if (patch.wristRotateDeg !== undefined) {
+                  nextCal.leftWristRotateDeg = Math.abs(merged.wristRotateDeg) < 0.05 ? undefined : merged.wristRotateDeg;
+                }
+                if (hasFingerChange(patch) || cal.handPoses?.left) {
+                  nextHands.left = toCalHandState(merged);
+                }
+              }
+              if (targetSide === 'right' || targetSide === 'both') {
+                const merged = normalizeStoryHandGripValue({ ...rightVal, ...patch });
+                if (patch.wristBendDeg !== undefined) {
+                  nextCal.rightWristBendDeg = Math.abs(merged.wristBendDeg) < 0.05 ? undefined : merged.wristBendDeg;
+                }
+                if (patch.wristRotateDeg !== undefined) {
+                  nextCal.rightWristRotateDeg = Math.abs(merged.wristRotateDeg) < 0.05 ? undefined : merged.wristRotateDeg;
+                }
+                if (hasFingerChange(patch) || cal.handPoses?.right) {
+                  nextHands.right = toCalHandState(merged);
+                }
+              }
+              nextCal.handPoses = Object.keys(nextHands).length > 0 ? nextHands : undefined;
+              patchCal(nextCal);
+            }}
+            onCopyToOpposite={(fromSide) => {
+              const src = fromSide === 'left' ? leftVal : rightVal;
+              const opp = fromSide === 'left' ? 'right' : 'left';
+              const nextHands = { ...(cal.handPoses ?? {}), [opp]: toCalHandState(src) };
+              patchCal({
+                ...(opp === 'left'
+                  ? {
+                      leftWristBendDeg: Math.abs(src.wristBendDeg) < 0.05 ? undefined : src.wristBendDeg,
+                      leftWristRotateDeg: Math.abs(src.wristRotateDeg) < 0.05 ? undefined : src.wristRotateDeg,
+                    }
+                  : {
+                      rightWristBendDeg: Math.abs(src.wristBendDeg) < 0.05 ? undefined : src.wristBendDeg,
+                      rightWristRotateDeg: Math.abs(src.wristRotateDeg) < 0.05 ? undefined : src.wristRotateDeg,
+                    }),
+                handPoses: nextHands,
+              });
+            }}
+            onResetSide={(targetSide) => {
+              const nextHands = { ...(cal.handPoses ?? {}) };
+              const nextCal: Partial<MotionImportCalibration> = {};
+              if (targetSide === 'left' || targetSide === 'both') {
+                nextCal.leftWristBendDeg = undefined;
+                nextCal.leftWristRotateDeg = undefined;
+                delete nextHands.left;
+              }
+              if (targetSide === 'right' || targetSide === 'both') {
+                nextCal.rightWristBendDeg = undefined;
+                nextCal.rightWristRotateDeg = undefined;
+                delete nextHands.right;
+              }
+              nextCal.handPoses = Object.keys(nextHands).length > 0 ? nextHands : undefined;
+              patchCal(nextCal);
+            }}
+          />
+        );
+      })()}
 
       {/* Per-Joint Rotation & Positional Push Tweaker */}
       <div className="rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">

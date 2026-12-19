@@ -41,6 +41,10 @@ import {
   LAYER_MASK_OPTIONS,
 } from '../storyLayerCurveHelpers';
 import { isLocomotionSlot } from '../storyWalkGait';
+import {
+  normalizeStoryHandGripValue,
+  StoryHandGripControllerCard,
+} from './StoryHandGripControllerCard';
 import { StoryMixamoClipControls } from './StoryMixamoClipControls';
 import { SliderNumericPair } from './StoryRightShared';
 import { StoryWalkGaitControls } from './StoryWalkGaitControls';
@@ -205,6 +209,56 @@ export const StoryRightMotionClipSection: React.FC<StoryRightMotionClipSectionPr
         step={step}
         onChange={(patch) => onUpdateMotionStep(item.id, step.id, patch)}
       />
+      {(() => {
+        const curHands = step.mixControl?.handPoses;
+        const lVal = normalizeStoryHandGripValue(curHands?.left);
+        const rVal = normalizeStoryHandGripValue(curHands?.right);
+        return (
+          <StoryHandGripControllerCard
+            left={lVal}
+            right={rVal}
+            collapsible
+            defaultOpen={false}
+            subtitle="Per-clip wrist & finger pose"
+            onUpdateSide={(targetSide, patch) => {
+              const nextHands = { ...(curHands ?? {}) };
+              if (targetSide === 'left' || targetSide === 'both') {
+                nextHands.left = { ...lVal, ...patch };
+              }
+              if (targetSide === 'right' || targetSide === 'both') {
+                nextHands.right = { ...rVal, ...patch };
+              }
+              onUpdateMotionStep(item.id, step.id, {
+                mixControl: {
+                  ...(step.mixControl ?? {}),
+                  handPoses: nextHands,
+                },
+              });
+            }}
+            onCopyToOpposite={(fromSide) => {
+              const src = fromSide === 'left' ? lVal : rVal;
+              const opp = fromSide === 'left' ? 'right' : 'left';
+              onUpdateMotionStep(item.id, step.id, {
+                mixControl: {
+                  ...(step.mixControl ?? {}),
+                  handPoses: { ...(curHands ?? {}), [opp]: { ...src } },
+                },
+              });
+            }}
+            onResetSide={(targetSide) => {
+              const nextHands = { ...(curHands ?? {}) };
+              if (targetSide === 'left' || targetSide === 'both') delete nextHands.left;
+              if (targetSide === 'right' || targetSide === 'both') delete nextHands.right;
+              onUpdateMotionStep(item.id, step.id, {
+                mixControl: {
+                  ...(step.mixControl ?? {}),
+                  handPoses: Object.keys(nextHands).length > 0 ? nextHands : undefined,
+                },
+              });
+            }}
+          />
+        );
+      })()}
       <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#365B43]/60">
         <button
           type="button"

@@ -2237,12 +2237,472 @@ test('Mixamo T-pose clip import and legacy v1 presets play on A-pose and T-pose 
   assertCleanPickUpPose(88, false, legacyV1PickingUp, 'legacy v1 Mixamo on 88deg T-pose');
 });
 
+test('Hand/Grip Modify controller bends wrist forward/backward, rotates wrist, opens/closes grip, and poses individual fingers during animation preview', () => {
+  // 1. Sculpted hand rig
+  const doc = createCharacterPresetDoc('standardHumanoid');
+  doc.handStyle = 'fingers5';
+  const built = buildCharacterRigAndMesh(doc, 41, false);
+  const holder = new THREE.Group();
+  holder.add(built.root);
+  const info = inspectModelSkeleton(built.root);
+  const rigSettings = computeCharacterMakerRigSettings(
+    doc,
+    createDefaultRigSettings(info, false),
+    undefined,
+    true
+  );
+  const ctrl = new ProceduralRigController(holder, built.root, rigSettings);
+  const rightHandRoot = built.root.getObjectByName('RightSculptedHand')!;
+  const rightFingers = built.root.getObjectByName('RightHandFingers')!;
 
+  const idlePreset: CustomMotionPreset = {
+    id: 'test-hand-cal-preset',
+    name: 'Test Idle',
+    slot: 'idle',
+    category: 'custom',
+    duration: 1.0,
+    loop: true,
+    easing: 'smooth',
+    sourceType: 'custom',
+    updatedAt: '2026-12-19T00:00:00Z',
+    keyframes: [
+      { id: 'k0', time: 0, bones: {} },
+      { id: 'k1', time: 1, bones: {} },
+    ],
+  };
 
+  // Baseline uncalibrated pose
+  ctrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {});
+  const baseAxes = readHandWorldAxes(rightHandRoot, 1);
 
+  // Bend Forward (+45 deg): distal fingers tilt toward inner palm (+baseAxes.palm)
+  ctrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    rightWristBendDeg: 45,
+  });
+  const fwdAxes = readHandWorldAxes(rightHandRoot, 1);
+  assert.ok(
+    fwdAxes.distal.dot(baseAxes.palm) > 0.5,
+    `Expected +45deg wrist bend to flex fingers toward palm, dot=${fwdAxes.distal.dot(baseAxes.palm).toFixed(3)}`
+  );
 
+  // Bend Backward (-45 deg): distal fingers tilt away from palm (-baseAxes.palm)
+  ctrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    rightWristBendDeg: -45,
+  });
+  const backAxes = readHandWorldAxes(rightHandRoot, 1);
+  assert.ok(
+    backAxes.distal.dot(baseAxes.palm) < -0.5,
+    `Expected -45deg wrist bend to extend fingers toward back of hand, dot=${backAxes.distal.dot(baseAxes.palm).toFixed(3)}`
+  );
 
+  // Pure wrist rotation (+90 deg): turns palm ~90 deg around forearm axis
+  ctrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    rightWristRotateDeg: 90,
+  });
+  const pureRotAxes = readHandWorldAxes(rightHandRoot, 1);
+  const pureRotDeg = THREE.MathUtils.radToDeg(baseAxes.palm.angleTo(pureRotAxes.palm));
+  assert.ok(
+    pureRotDeg > 85 && pureRotDeg < 95,
+    `Expected +90deg pure wrist rotation to turn palm ~90deg, got ${pureRotDeg.toFixed(1)} deg`
+  );
 
+  // Bend Forward (45 deg) + Rotate 90 deg around forearm: acos(cos^2 45) = 60.0 deg 3D palm arc
+  ctrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    rightWristBendDeg: 45,
+    rightWristRotateDeg: 90,
+  });
+  const rotAxes = readHandWorldAxes(rightHandRoot, 1);
+  const rotPalmAngleDeg = THREE.MathUtils.radToDeg(fwdAxes.palm.angleTo(rotAxes.palm));
+  assert.ok(
+    rotPalmAngleDeg > 55 && rotPalmAngleDeg < 65,
+    `Expected 45deg bend + 90deg forearm rotation to turn palm ~60deg in 3D, got ${rotPalmAngleDeg.toFixed(1)} deg`
+  );
 
+  // Sculpted Grip Open (-0.5) vs Grip Closed (1.0) in preview
+  ctrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    handPoses: { right: normalizeHandPoseState(-0.5) },
+  });
+  const openCurl = -rightFingers.rotation.y;
+  ctrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    handPoses: { right: normalizeHandPoseState(1.0) },
+  });
+  const closedCurl = -rightFingers.rotation.y;
+  assert.ok(
+    openCurl < -0.15 && closedCurl > 0.9,
+    `Expected preview grip open (${openCurl.toFixed(3)}) < -0.15 and closed (${closedCurl.toFixed(3)}) > 0.9`
+  );
 
+  // 2. Custom GLB skeletal hand rig (Mixamo-named finger chains + T-pose downward palm)
+  const charRoot = new THREE.Group();
+  const modelRoot = new THREE.Group();
+  charRoot.add(modelRoot);
+  const hips = new THREE.Bone();
+  hips.name = 'mixamorigHips';
+  modelRoot.add(hips);
+  const rightHand = new THREE.Bone();
+  rightHand.name = 'mixamorigRightHand';
+  rightHand.position.set(-0.6, 1.3, 0);
+  hips.add(rightHand);
+
+  const buildChain = (prefix: string, offsetZ: number) => {
+    const b1 = new THREE.Bone();
+    b1.name = `${prefix}1`;
+    b1.position.set(-0.08, 0, offsetZ);
+    const b2 = new THREE.Bone();
+    b2.name = `${prefix}2`;
+    b2.position.set(-0.04, 0, 0);
+    const b3 = new THREE.Bone();
+    b3.name = `${prefix}3`;
+    b3.position.set(-0.03, 0, 0);
+    rightHand.add(b1);
+    b1.add(b2);
+    b2.add(b3);
+    return [b1, b2, b3];
+  };
+  const skThumb = buildChain('mixamorigRightHandThumb', 0.04);
+  const skIndex = buildChain('mixamorigRightHandIndex', 0.03);
+  const skMiddle = buildChain('mixamorigRightHandMiddle', 0.01);
+  buildChain('mixamorigRightHandRing', -0.01);
+  buildChain('mixamorigRightHandPinky', -0.03);
+
+  const skelCtrl = new ProceduralRigController(
+    charRoot,
+    modelRoot,
+    createDefaultRigSettings(inspectModelSkeleton(modelRoot), false)
+  );
+
+  // Baseline GLB finger tip position
+  skelCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {});
+  charRoot.updateMatrixWorld(true);
+  const skBaseMid = skMiddle[2].getWorldPosition(new THREE.Vector3());
+
+  // Wrist Bend Forward (+45 deg): in T-pose (palm downward -Y), index/middle tip drops downward (-Y)
+  skelCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, { rightWristBendDeg: 45 });
+  charRoot.updateMatrixWorld(true);
+  const skFwdMid = skMiddle[2].getWorldPosition(new THREE.Vector3());
+  assert.ok(
+    skFwdMid.y < skBaseMid.y - 0.05,
+    `Expected GLB +45deg wrist bend to flex toward palm (-Y), ${skBaseMid.y.toFixed(3)} -> ${skFwdMid.y.toFixed(3)}`
+  );
+
+  // Wrist Bend Backward (-45 deg): tip lifts upward (+Y)
+  skelCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, { rightWristBendDeg: -45 });
+  charRoot.updateMatrixWorld(true);
+  const skBackMid = skMiddle[2].getWorldPosition(new THREE.Vector3());
+  assert.ok(
+    skBackMid.y > skBaseMid.y + 0.05,
+    `Expected GLB -45deg wrist bend to extend dorsally (+Y), ${skBaseMid.y.toFixed(3)} -> ${skBackMid.y.toFixed(3)}`
+  );
+
+  // Mixed per-finger calibration: index curled (+1.0), middle extended (-0.5), thumb extended (-0.5)
+  skelCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    handPoses: {
+      right: {
+        fingerBend: 0.2,
+        thumbBend: -0.5,
+        indexBend: 1.0,
+        middleBend: -0.5,
+        ringBend: 0.5,
+        pinkyBend: 0.8,
+      },
+    },
+  });
+  charRoot.updateMatrixWorld(true);
+  const mixedIdxTip = skIndex[2].getWorldPosition(new THREE.Vector3());
+  const mixedMidTip = skMiddle[2].getWorldPosition(new THREE.Vector3());
+  const mixedThumbTip = skThumb[2].getWorldPosition(new THREE.Vector3());
+  assert.ok(
+    mixedIdxTip.y < skBaseMid.y - 0.04 && mixedMidTip.y > skBaseMid.y + 0.015,
+    `Expected independent index curl (${mixedIdxTip.y.toFixed(3)}) below rest & middle extend (${mixedMidTip.y.toFixed(3)}) above rest (${skBaseMid.y.toFixed(3)})`
+  );
+  assert.ok(
+    mixedThumbTip.y > skBaseMid.y + 0.01,
+    `Expected extended thumb tip (${mixedThumbTip.y.toFixed(3)}) above rest (${skBaseMid.y.toFixed(3)})`
+  );
+});
+
+test('CC4/CC5 5-finger rig with InHand metacarpals, Mid/Ring bones, arched rest pose, generic Finger_1..5, and mirrored bones curls all fingers cohesively', () => {
+  const idlePreset: CustomMotionPreset = {
+    id: 'test-cc5-fingers',
+    name: 'Test Idle',
+    slot: 'idle',
+    category: 'custom',
+    duration: 1.0,
+    loop: true,
+    easing: 'smooth',
+    sourceType: 'custom',
+    updatedAt: '2026-12-19T00:00:00Z',
+    keyframes: [
+      { id: 'k0', time: 0, bones: {} },
+      { id: 'k1', time: 1, bones: {} },
+    ],
+  };
+
+  // 1. CC_Base right hand hanging -Y with palm facing forward (+Z), thumb on outer -X side,
+  //    InHand metacarpal bridge bones, arched rest-pose phalanges, and one mirrored (-X scale) bone.
+  const charRoot = new THREE.Group();
+  const modelRoot = new THREE.Group();
+  charRoot.add(modelRoot);
+
+  const hips = new THREE.Bone();
+  hips.name = 'CC_Base_Hip';
+  modelRoot.add(hips);
+
+  const forearm = new THREE.Bone();
+  forearm.name = 'CC_Base_R_Forearm';
+  forearm.position.set(-0.22, 1.0, 0);
+  hips.add(forearm);
+
+  const rHand = new THREE.Bone();
+  rHand.name = 'CC_Base_R_Hand';
+  rHand.position.set(-0.02, -0.25, 0);
+  forearm.add(rHand);
+
+  // Thumb positioned on outer -X side, angled slightly forward (+Z) and down (-Y)
+  const makeDigit = (
+    parent: THREE.Bone,
+    prefix: string,
+    startOffset: THREE.Vector3,
+    segVecs: THREE.Vector3[],
+    mirrorX = false
+  ) => {
+    const b1 = new THREE.Bone();
+    b1.name = `${prefix}1`;
+    b1.position.copy(startOffset);
+    if (mirrorX) b1.scale.set(-1, 1, 1);
+    const b2 = new THREE.Bone();
+    b2.name = `${prefix}2`;
+    b2.position.copy(segVecs[0]).multiplyScalar(mirrorX ? -1 : 1);
+    b2.position.set(
+      mirrorX ? -segVecs[0].x : segVecs[0].x,
+      segVecs[0].y,
+      segVecs[0].z
+    );
+    const b3 = new THREE.Bone();
+    b3.name = `${prefix}3`;
+    b3.position.set(
+      mirrorX ? -segVecs[1].x : segVecs[1].x,
+      segVecs[1].y,
+      segVecs[1].z
+    );
+    parent.add(b1);
+    b1.add(b2);
+    b2.add(b3);
+    return [b1, b2, b3];
+  };
+
+  const thumb = makeDigit(
+    rHand,
+    'CC_Base_R_Thumb',
+    new THREE.Vector3(-0.035, -0.02, 0.015),
+    [new THREE.Vector3(-0.015, -0.025, 0.01), new THREE.Vector3(-0.01, -0.022, 0.008)]
+  );
+
+  // Metacarpal InHand bridges -> outer 3 phalanges (some pre-arched toward +Z in rest pose)
+  const inHandIndex = new THREE.Bone();
+  inHandIndex.name = 'CC_Base_R_InHandIndex';
+  inHandIndex.position.set(-0.025, -0.04, 0.005);
+  rHand.add(inHandIndex);
+  const ccIndex = makeDigit(
+    inHandIndex,
+    'CC_Base_R_Index',
+    new THREE.Vector3(-0.004, -0.045, 0.0),
+    [new THREE.Vector3(0, -0.035, 0.005), new THREE.Vector3(0, -0.025, 0.012)]
+  );
+
+  const inHandMid = new THREE.Bone();
+  inHandMid.name = 'CC_Base_R_InHandMid';
+  inHandMid.position.set(-0.008, -0.04, 0.002);
+  rHand.add(inHandMid);
+  const ccMid = makeDigit(
+    inHandMid,
+    'CC_Base_R_Mid',
+    new THREE.Vector3(0, -0.048, 0.0),
+    [new THREE.Vector3(0, -0.03, 0.022), new THREE.Vector3(0, -0.018, 0.022)] // deeply arched rest pose
+  );
+
+  const inHandRing = new THREE.Bone();
+  inHandRing.name = 'CC_Base_R_InHandRing';
+  inHandRing.position.set(0.009, -0.04, 0.0);
+  rHand.add(inHandRing);
+  const ccRing = makeDigit(
+    inHandRing,
+    'CC_Base_R_Ring',
+    new THREE.Vector3(0.002, -0.046, 0.0),
+    [new THREE.Vector3(0, -0.036, 0.004), new THREE.Vector3(0, -0.026, 0.008)],
+    true // reflected local X scale (det < 0)
+  );
+
+  const inHandPinky = new THREE.Bone();
+  inHandPinky.name = 'CC_Base_R_InHandPinky';
+  inHandPinky.position.set(0.025, -0.04, -0.002);
+  rHand.add(inHandPinky);
+  const ccPinky = makeDigit(
+    inHandPinky,
+    'CC_Base_R_Pinky',
+    new THREE.Vector3(0.003, -0.042, 0.0),
+    [new THREE.Vector3(0, -0.03, 0.005), new THREE.Vector3(0, -0.022, 0.01)]
+  );
+
+  const ccInfo = inspectModelSkeleton(modelRoot);
+  const ccSettings = createDefaultRigSettings(ccInfo, false);
+  assert.equal(
+    ccSettings.boneMap.rightHand,
+    'CC_Base_R_Hand',
+    `Expected CC_Base_R_Hand as rightHand (not InHand*), got ${ccSettings.boneMap.rightHand}`
+  );
+
+  const ccCtrl = new ProceduralRigController(
+    charRoot,
+    modelRoot,
+    ccSettings
+  );
+
+  ccCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {});
+  charRoot.updateMatrixWorld(true);
+  const restTips = [ccIndex[2], ccMid[2], ccRing[2], ccPinky[2]].map((b) =>
+    b.getWorldPosition(new THREE.Vector3())
+  );
+
+  // Soft curl (0.35): all 4 fingers project cleanly forward (+Z) into palm with zero sideways split
+  ccCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    handPoses: { right: normalizeHandPoseState(0.35) },
+  });
+  charRoot.updateMatrixWorld(true);
+  const midCurledTips = [ccIndex[2], ccMid[2], ccRing[2], ccPinky[2]].map((b) =>
+    b.getWorldPosition(new THREE.Vector3())
+  );
+  for (let i = 0; i < 4; i++) {
+    const dx = Math.abs(midCurledTips[i].x - restTips[i].x);
+    const dz = midCurledTips[i].z - restTips[i].z;
+    assert.ok(
+      dz > 0.012 && dx < 0.005,
+      `Finger #${i} at soft curl expected forward into palm (+Z) with minimal lateral split, dx=${dx.toFixed(4)}, dz=${dz.toFixed(4)}`
+    );
+  }
+
+  // Tight fist (1.0): all 4 fingers tuck tightly up (+Y) into the palm without diverging sideways
+  ccCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    handPoses: { right: normalizeHandPoseState(1.0) },
+  });
+  charRoot.updateMatrixWorld(true);
+  const curledTips = [ccIndex[2], ccMid[2], ccRing[2], ccPinky[2]].map((b) =>
+    b.getWorldPosition(new THREE.Vector3())
+  );
+  for (let i = 0; i < 4; i++) {
+    const dx = Math.abs(curledTips[i].x - restTips[i].x);
+    const dy = curledTips[i].y - restTips[i].y;
+    assert.ok(
+      dy > 0.03 && dx < 0.012,
+      `Finger #${i} at full fist expected tucked up (+Y) cleanly in palm plane, dx=${dx.toFixed(4)}, dy=${dy.toFixed(4)}`
+    );
+  }
+  // InHand metacarpals must stay unrotated
+  for (const bridge of [inHandIndex, inHandMid, inHandRing, inHandPinky]) {
+    assert.ok(
+      bridge.quaternion.angleTo(new THREE.Quaternion()) < 1e-4,
+      `Expected metacarpal ${bridge.name} to remain stationary, angle=${bridge.quaternion.angleTo(new THREE.Quaternion()).toFixed(4)}`
+    );
+  }
+
+  // Thumb must also respond to independent thumbBend
+  ccCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    handPoses: {
+      right: {
+        fingerBend: 0,
+        thumbBend: 0,
+        indexBend: 0,
+        middleBend: 0,
+        ringBend: 0,
+        pinkyBend: 0,
+      },
+    },
+  });
+  charRoot.updateMatrixWorld(true);
+  const thumbRest = thumb[2].getWorldPosition(new THREE.Vector3());
+  ccCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    handPoses: {
+      right: {
+        fingerBend: 0,
+        thumbBend: 1.0,
+        indexBend: 0,
+        middleBend: 0,
+        ringBend: 0,
+        pinkyBend: 0,
+      },
+    },
+  });
+  charRoot.updateMatrixWorld(true);
+  const thumbCurled = thumb[2].getWorldPosition(new THREE.Vector3());
+  assert.ok(
+    thumbCurled.x > thumbRest.x + 0.015,
+    `Expected CC_Base thumb to curl inward (+X toward palm), ${thumbRest.x.toFixed(4)} -> ${thumbCurled.x.toFixed(4)}`
+  );
+
+  // 2. Generic numbered 5-finger rig (Finger_1..5 under rightHand, no thumb/index/mid/ring/pinky words)
+  const gChar = new THREE.Group();
+  const gModel = new THREE.Group();
+  gChar.add(gModel);
+  const gHips = new THREE.Bone();
+  gHips.name = 'Hips';
+  gModel.add(gHips);
+  const gHand = new THREE.Bone();
+  gHand.name = 'Hand_R';
+  gHand.position.set(-0.25, 0.9, 0);
+  gHips.add(gHand);
+
+  const gDigits = [
+    // Proximal/angled thumb
+    makeDigit(gHand, 'Finger_1_', new THREE.Vector3(-0.03, -0.02, 0.01), [
+      new THREE.Vector3(-0.015, -0.022, 0.008),
+      new THREE.Vector3(-0.01, -0.02, 0.006),
+    ]),
+    makeDigit(gHand, 'Finger_2_', new THREE.Vector3(-0.025, -0.06, 0), [
+      new THREE.Vector3(0, -0.03, 0),
+      new THREE.Vector3(0, -0.025, 0),
+    ]),
+    makeDigit(gHand, 'Finger_3_', new THREE.Vector3(-0.008, -0.06, 0), [
+      new THREE.Vector3(0, -0.035, 0),
+      new THREE.Vector3(0, -0.025, 0),
+    ]),
+    makeDigit(gHand, 'Finger_4_', new THREE.Vector3(0.009, -0.06, 0), [
+      new THREE.Vector3(0, -0.032, 0),
+      new THREE.Vector3(0, -0.024, 0),
+    ]),
+    makeDigit(gHand, 'Finger_5_', new THREE.Vector3(0.025, -0.06, 0), [
+      new THREE.Vector3(0, -0.028, 0),
+      new THREE.Vector3(0, -0.02, 0),
+    ]),
+  ];
+
+  const gCtrl = new ProceduralRigController(
+    gChar,
+    gModel,
+    createDefaultRigSettings(inspectModelSkeleton(gModel), false)
+  );
+  gCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {});
+  gChar.updateMatrixWorld(true);
+  const gRestTips = gDigits.slice(1).map((d) => d[2].getWorldPosition(new THREE.Vector3()));
+
+  // Pose index=+1.0, middle=1.0, ring=1.0, pinky=-0.5 -> radial-to-ulnar geometric order verified
+  gCtrl.evaluatePresetPreviewAtTime(idlePreset, 0.5, {
+    handPoses: {
+      right: {
+        fingerBend: 0.5,
+        thumbBend: 0.8,
+        indexBend: 1.0,
+        middleBend: 1.0,
+        ringBend: 1.0,
+        pinkyBend: -0.5,
+      },
+    },
+  });
+  gChar.updateMatrixWorld(true);
+  const gIdxTip = gDigits[1][2].getWorldPosition(new THREE.Vector3());
+  const gPinkyTip = gDigits[4][2].getWorldPosition(new THREE.Vector3());
+  assert.ok(
+    gIdxTip.z > gRestTips[0].z + 0.02 && gPinkyTip.z < gRestTips[3].z - 0.008,
+    `Expected generic Finger_2 (index) to curl +Z (${gIdxTip.z.toFixed(4)} vs ${gRestTips[0].z.toFixed(4)}) and Finger_5 (pinky) to extend -Z (${gPinkyTip.z.toFixed(4)} vs ${gRestTips[3].z.toFixed(4)})`
+  );
+});
 

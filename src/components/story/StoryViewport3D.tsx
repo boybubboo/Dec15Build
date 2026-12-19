@@ -5328,6 +5328,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               }
               clk.lastPlaying = activeMixPreview.playing;
               inst.setTestOverride(null);
+              inst.proceduralRig?.setHandTestOverride(null);
               inst.evaluateMixedPresetsPreviewAtTime(mc, clk.t);
               inst.applyStoryPostPoseFaceAndLook?.(realStepDt, {
                 allowHeadLookAt: false,
@@ -5365,6 +5366,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               }
               clk.lastPlaying = activeAnimPreview.playing;
               inst.setTestOverride(null);
+              inst.proceduralRig?.setHandTestOverride(null);
               inst.evaluatePresetPreviewAtTime(
                 activeAnimPreview.preset,
                 clk.t,
@@ -5625,6 +5627,25 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 boneNode.position.x += jPose.offsetX;
                 boneNode.position.y += extraY;
                 boneNode.position.z += jPose.offsetZ;
+              }
+            }
+
+            // Apply character/keyframed anatomical wrist bend & rotation additively when not in asset/mix preview
+            if (!activeMixPreview && !activeAnimPreview && allowHandGrips) {
+              const activeHandPoses = evalMotion.handPoses ?? item.handPoses ?? null;
+              if (activeHandPoses?.left) {
+                const lBend = activeHandPoses.left.wristBendDeg ?? 0;
+                const lRot = activeHandPoses.left.wristRotateDeg ?? 0;
+                if (Math.abs(lBend) > 0.05 || Math.abs(lRot) > 0.05) {
+                  rig?.applyAdditiveAnatomicalWristPose('left', lBend, lRot);
+                }
+              }
+              if (activeHandPoses?.right) {
+                const rBend = activeHandPoses.right.wristBendDeg ?? 0;
+                const rRot = activeHandPoses.right.wristRotateDeg ?? 0;
+                if (Math.abs(rBend) > 0.05 || Math.abs(rRot) > 0.05) {
+                  rig?.applyAdditiveAnatomicalWristPose('right', rBend, rRot);
+                }
               }
             }
 

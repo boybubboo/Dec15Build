@@ -26,6 +26,7 @@ import {
   type CustomClipSlot,
   type StoryAttachJoint,
   type StoryCollisionTriggerRule,
+  type StoryHandPose,
   type StoryLivingLifeSettings,
   type StoryMaterialFinish,
   type StoryPbrChannelPreview,
@@ -45,10 +46,16 @@ import {
 } from '../../world/DrawnWorldIcons';
 import {
   clampNum,
+  DEFAULT_HAND_POSE,
   estimateDialogueDurationSec,
   STORY_ATTACH_JOINTS,
   STORY_EXPRESSION_PRESETS,
 } from '../storyHelpers';
+import { getActiveTargetLayer } from '../storyLayerCurveHelpers';
+import {
+  normalizeStoryHandGripValue,
+  StoryHandGripControllerCard,
+} from './StoryHandGripControllerCard';
 import {
   MOTION_SLOTS,
   SliderNumericPair,
@@ -67,6 +74,12 @@ interface StoryRightSceneItemSectionProps {
   onChangeSmoothStrength: (next: number) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
   onSelectPuppetPart: (part: StoryPuppetPartId) => void;
+  onUpdateHandPose?: (
+    charId: string,
+    side: 'left' | 'right',
+    pose: Partial<StoryHandPose>,
+    mirrorOpposite?: boolean
+  ) => void;
   onBakePropPhysics: (itemId: string) => void;
   onSmoothItemPath: (itemId: string, strength: number) => void;
   onDropItemToSurface?: (itemId: string) => void;
@@ -88,6 +101,7 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
   onChangeSmoothStrength,
   onUpdateSceneItem,
   onSelectPuppetPart,
+  onUpdateHandPose,
   onBakePropPhysics,
   onSmoothItemPath,
   onDropItemToSurface,
@@ -627,6 +641,44 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
               </button>
             </div>
           </div>
+
+          {onUpdateHandPose && (() => {
+            const activeLayer = getActiveTargetLayer(sceneItem);
+            const handSource = activeLayer.handPoses ?? sceneItem.handPoses;
+            const lVal = normalizeStoryHandGripValue(handSource?.left);
+            const rVal = normalizeStoryHandGripValue(handSource?.right);
+            return (
+              <StoryHandGripControllerCard
+                left={lVal}
+                right={rVal}
+                collapsible
+                defaultOpen
+                onUpdateSide={(targetSide, patch) => {
+                  if (targetSide === 'both') {
+                    onUpdateHandPose(sceneItem.id, 'left', { ...lVal, ...patch }, false);
+                    onUpdateHandPose(sceneItem.id, 'right', { ...rVal, ...patch }, false);
+                  } else {
+                    const baseVal = targetSide === 'left' ? lVal : rVal;
+                    onUpdateHandPose(sceneItem.id, targetSide, { ...baseVal, ...patch }, false);
+                  }
+                }}
+                onCopyToOpposite={(fromSide) => {
+                  const src = fromSide === 'left' ? lVal : rVal;
+                  const opp = fromSide === 'left' ? 'right' : 'left';
+                  onUpdateHandPose(sceneItem.id, opp, { ...src }, false);
+                }}
+                onResetSide={(targetSide) => {
+                  const resetPose = { ...DEFAULT_HAND_POSE, wristBendDeg: 0, wristRotateDeg: 0 };
+                  if (targetSide === 'both') {
+                    onUpdateHandPose(sceneItem.id, 'left', resetPose, false);
+                    onUpdateHandPose(sceneItem.id, 'right', resetPose, false);
+                  } else {
+                    onUpdateHandPose(sceneItem.id, targetSide, resetPose, false);
+                  }
+                }}
+              />
+            );
+          })()}
 
           {/* Living Life & Eye-Line */}
           {(() => {

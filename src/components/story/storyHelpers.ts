@@ -331,6 +331,8 @@ export const STORY_PUPPET_PARTS: StoryPuppetPartDef[] = [
 
 export const DEFAULT_HAND_POSE: StoryHandPose = {
   preset: 'relaxed',
+  wristBendDeg: 0,
+  wristRotateDeg: 0,
   fingerBend: 0.2,
   thumbBend: 0.22,
   indexBend: 0.2,

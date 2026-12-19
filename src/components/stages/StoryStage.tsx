@@ -2767,6 +2767,59 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       const startTime = isOverlayMask
         ? clampNum(playhead, 0, 0.92)
         : clampNum(lastEnd, 0, 0.92);
+      const hasCalWristL =
+        Math.abs(cal.leftWristBendDeg ?? 0) > 0.05 ||
+        Math.abs(cal.leftWristRotateDeg ?? 0) > 0.05;
+      const hasCalWristR =
+        Math.abs(cal.rightWristBendDeg ?? 0) > 0.05 ||
+        Math.abs(cal.rightWristRotateDeg ?? 0) > 0.05;
+      const hasCalHands = Boolean(
+        cal.handPoses?.left || cal.handPoses?.right || hasCalWristL || hasCalWristR
+      );
+      const mergedHandPoses = hasCalHands
+        ? {
+            ...(cal.handPoses?.left || hasCalWristL
+              ? {
+                  left: {
+                    ...(cal.handPoses?.left ?? {
+                      fingerBend: 0.2,
+                      thumbBend: 0.22,
+                      indexBend: 0.2,
+                      middleBend: 0.2,
+                      ringBend: 0.2,
+                      pinkyBend: 0.2,
+                    }),
+                    indexBend: cal.handPoses?.left?.indexBend ?? cal.handPoses?.left?.fingerBend ?? 0.2,
+                    middleBend: cal.handPoses?.left?.middleBend ?? cal.handPoses?.left?.fingerBend ?? 0.2,
+                    ringBend: cal.handPoses?.left?.ringBend ?? cal.handPoses?.left?.fingerBend ?? 0.2,
+                    pinkyBend: cal.handPoses?.left?.pinkyBend ?? cal.handPoses?.left?.fingerBend ?? 0.2,
+                    wristBendDeg: cal.leftWristBendDeg ?? 0,
+                    wristRotateDeg: cal.leftWristRotateDeg ?? 0,
+                  },
+                }
+              : {}),
+            ...(cal.handPoses?.right || hasCalWristR
+              ? {
+                  right: {
+                    ...(cal.handPoses?.right ?? {
+                      fingerBend: 0.2,
+                      thumbBend: 0.22,
+                      indexBend: 0.2,
+                      middleBend: 0.2,
+                      ringBend: 0.2,
+                      pinkyBend: 0.2,
+                    }),
+                    indexBend: cal.handPoses?.right?.indexBend ?? cal.handPoses?.right?.fingerBend ?? 0.2,
+                    middleBend: cal.handPoses?.right?.middleBend ?? cal.handPoses?.right?.fingerBend ?? 0.2,
+                    ringBend: cal.handPoses?.right?.ringBend ?? cal.handPoses?.right?.fingerBend ?? 0.2,
+                    pinkyBend: cal.handPoses?.right?.pinkyBend ?? cal.handPoses?.right?.fingerBend ?? 0.2,
+                    wristBendDeg: cal.rightWristBendDeg ?? 0,
+                    wristRotateDeg: cal.rightWristRotateDeg ?? 0,
+                  },
+                }
+              : {}),
+          }
+        : undefined;
       const step: StoryMotionChainStep = {
         id: `mstep_${uid()}`,
         slot: preset.slot,
@@ -2785,11 +2838,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         bodyMask: mask,
         autoTravel: isLocomotionSlot(preset.slot) ? !cal.lockRootXZ : undefined,
         mixControl:
-          cal.lockRootXZ || cal.lockRootY || cal.hipRotationWeight !== undefined
+          cal.lockRootXZ ||
+          cal.lockRootY ||
+          cal.hipRotationWeight !== undefined ||
+          mergedHandPoses
             ? {
                 lockRootXZ: cal.lockRootXZ,
                 lockRootY: cal.lockRootY,
                 hipRotationWeight: cal.hipRotationWeight,
+                ...(mergedHandPoses ? { handPoses: mergedHandPoses } : {}),
               }
             : undefined,
       };

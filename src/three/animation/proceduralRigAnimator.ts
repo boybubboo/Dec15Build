@@ -753,13 +753,13 @@ function matchBoneMapByName(nodes: THREE.Object3D[]): Partial<Record<RigBoneRole
       const n = e.norm;
       if (/twist|roll|ik|pole|target|end|nub/.test(n)) return 0;
       if (kind === 'shoulder') {
-        if (/upper_?arm|forearm|elbow|hand|wrist|finger|thumb/.test(n)) return 0;
+        if (/upper_?arm|forearm|elbow|hand|wrist|finger|thumb|index|middle|ring|pinky|digit|in_?hand|metacarpal|carpal/.test(n)) return 0;
         if (/(clavicle|collar)/.test(n)) return 10;
         if (/(^|_)shoulder($|_|\d)/.test(n)) return 9;
         return 0;
       }
       if (kind === 'upperArm') {
-        if (/fore_?arm|lower_?arm|elbow|hand|wrist|finger|thumb|clavicle|collar/.test(n)) return 0;
+        if (/fore_?arm|lower_?arm|elbow|hand|wrist|finger|thumb|index|middle|ring|pinky|digit|in_?hand|metacarpal|carpal|clavicle|collar/.test(n)) return 0;
         if (/(upper_?arm|up_?arm|u_?arm|humerus)/.test(n)) return 10;
         if (/(^|_)arm($|_|\d)|arm_/.test(n)) return 8;
         if (/wing_?(l|r)_?inner/.test(n)) return 6;
@@ -767,14 +767,14 @@ function matchBoneMapByName(nodes: THREE.Object3D[]): Partial<Record<RigBoneRole
         return 0;
       }
       if (kind === 'lowerArm') {
-        if (/hand|wrist|finger|thumb/.test(n)) return 0;
+        if (/hand|wrist|finger|thumb|index|middle|ring|pinky|digit|in_?hand|metacarpal|carpal/.test(n)) return 0;
         if (/(fore_?arm|lower_?arm|low_?arm|elbow|radius|ulna)/.test(n)) return 10;
         if (/wing_?(l|r)_?outer/.test(n)) return 6;
         if (/leg_?0_?(l|r)_?knee/.test(n)) return 4;
         return 0;
       }
       if (kind === 'hand') {
-        if (/finger|thumb|index|middle|ring|pinky/.test(n)) return 0;
+        if (/finger|thumb|index|middle|ring|pinky|digit|in_?hand|inhand|metacarpal|carpal|phalanx|(^|_)mid($|_|\d)/.test(n)) return 0;
         if (/(^|_)(hand|wrist|palm)($|_|\d)/.test(n)) return 10;
         if (/(hand|wrist)/.test(n)) return 7;
         return 0;
@@ -1012,7 +1012,7 @@ export function detectModelFacingOffsetDeg(
   return 0;
 }
 
-const HELPER_BONE_RE = /twist|roll|ik|pole|target|end|nub|leaf|eye|jaw|ear|hair|hat|thumb|index|middle|ring|pinky|toe/i;
+const HELPER_BONE_RE = /twist|roll|ik|pole|target|end|nub|leaf|eye|jaw|ear|hair|hat|finger|thumb|index|middle|ring|pinky|digit|in_?hand|metacarpal|carpal|toe/i;
 
 function computeObjectOrBoneBox(root: THREE.Object3D, nodes: THREE.Object3D[]): THREE.Box3 {
   const box = new THREE.Box3().setFromObject(root);
@@ -1239,7 +1239,7 @@ function fillMissingBonesSpatially(
           const curAc: SpatialBoneInfo = ac;
           const next: SpatialBoneInfo | undefined = curAc.childBones
             .map((c) => infoMap.get(c.name))
-            .filter((ci): ci is SpatialBoneInfo => Boolean(ci && !/finger|thumb|index|middle|ring|pinky|twist|roll|end|nub/i.test(ci.name)))
+            .filter((ci): ci is SpatialBoneInfo => Boolean(ci && !/finger|thumb|index|middle|ring|pinky|digit|in_?hand|metacarpal|carpal|twist|roll|end|nub/i.test(ci.name)))
             .sort((a, b) => countDescendants(b.node) - countDescendants(a.node))[0];
           if (!next) break;
           chain.push(next);
@@ -1832,13 +1832,13 @@ export class ProceduralRigController {
       this.proceduralFaceRig.isEnabled() ? { mode: 'off' } : this.settings.meshJawRig
     );
     invalidateFacePartsCache(this.charRoot);
-    this.handBases = {
-      left: this.captureHandBasis('left'),
-      right: this.captureHandBasis('right'),
-    };
     this.skeletalHands = {
       left: this.collectSkeletalHandSide('left', modelClone),
       right: this.collectSkeletalHandSide('right', modelClone),
+    };
+    this.handBases = {
+      left: this.captureHandBasis('left'),
+      right: this.captureHandBasis('right'),
     };
     const udGrip =
       typeof (modelClone.userData as { defaultHandGrip?: unknown } | undefined)?.defaultHandGrip ===
@@ -1919,26 +1919,9 @@ export class ProceduralRigController {
       return d;
     };
 
-    const classifyFinger = (name: string, underHand: boolean): FingerKey | null => {
-      const lower = name.toLowerCase();
-      if (/metacarpal|carpal|palm|wrist|spine|toe|foot|leg|hair|ear|tail|wing|eye|brow|lip|jaw/.test(lower)) {
-        return null;
-      }
-      if (/thumb|pollex/.test(lower)) return 'thumb';
-      if (/index|pointer|forefinger/.test(lower)) return 'index';
-      if (/middle|mid_?finger|mid\d/.test(lower)) {
-        if (underHand || /hand|finger/.test(lower)) return 'middle';
-        return null;
-      }
-      if (/ring/.test(lower)) {
-        if (underHand || /hand|finger/.test(lower)) return 'ring';
-        return null;
-      }
-      if (/pinky|little|small_?finger/.test(lower)) return 'pinky';
-      return null;
-    };
-
     const matchesSideByName = (name: string): 'left' | 'right' | null => {
+      const fromNorm = getSide(normalizeBoneName(name));
+      if (fromNorm) return fromNorm;
       const lower = name.toLowerCase();
       if (/(left|lefthand|leftfinger|^l_|_l$|\.l$|[^a-z]l[^a-z])/.test(lower) && !/right/.test(lower)) {
         return 'left';
@@ -1946,6 +1929,46 @@ export class ProceduralRigController {
       if (/(right|righthand|rightfinger|^r_|_r$|\.r$|[^a-z]r[^a-z])/.test(lower) && !/left/.test(lower)) {
         return 'right';
       }
+      return null;
+    };
+
+    const isBridgePalmName = (name: string): boolean => {
+      const norm = normalizeBoneName(name);
+      const lower = name.toLowerCase();
+      return (
+        /(in_?hand|inhand|metacarpal|carpal|carpo|palm_?\d*$|(^|_)palm($|_|\d)|hand_?palm)/.test(norm) ||
+        /(in_?hand|inhand|metacarpal|carpal)/.test(lower)
+      );
+    };
+
+    const isNonDigitHelperName = (name: string): boolean => {
+      const norm = normalizeBoneName(name);
+      return /(twist|roll|ik|pole|target|weapon|prop|attach|socket|sleeve|cuff|spine|toe|foot|leg|hair|ear|tail|wing|eye|brow|lip|jaw|cheek|nose|teeth|tongue|head|neck|chest|clavicle|shoulder|forearm|elbow|upper_?arm|hip|pelvis|knee|thigh|shin|ankle)/.test(
+        norm
+      );
+    };
+
+    const classifyFinger = (name: string, underHand: boolean): FingerKey | null => {
+      const norm = normalizeBoneName(name);
+      const lower = name.toLowerCase();
+      if (isBridgePalmName(name) || isNonDigitHelperName(name)) {
+        return null;
+      }
+      if (/(^|_)wrist($|_|\d)/.test(norm)) return null;
+      if (/thumb|pollex/.test(norm) || /thumb|pollex/.test(lower)) return 'thumb';
+      if (/index|pointer|forefinger/.test(norm) || /index|pointer|forefinger/.test(lower)) return 'index';
+      const sideByName = matchesSideByName(name);
+      const hasHandContext =
+        underHand ||
+        sideByName !== null ||
+        /(hand|finger|cc_base|rl_|mixamo|bip)/.test(lower);
+      if (/(^|_)mid(dle)?($|_|\d)|mid_?finger|middle/.test(norm) || /middle|mid_?finger|mid\d/.test(lower)) {
+        return hasHandContext ? 'middle' : null;
+      }
+      if (/(^|_)ring($|_|\d)|ring_?finger/.test(norm) || /(^|[^a-z])ring(\d|_|[^a-z]|$)/.test(lower)) {
+        return hasHandContext ? 'ring' : null;
+      }
+      if (/pinky|little|small_?finger/.test(norm) || /pinky|little|small_?finger/.test(lower)) return 'pinky';
       return null;
     };
 
@@ -1976,8 +1999,31 @@ export class ProceduralRigController {
       rawBuckets[finger].push(cap);
     });
 
+    const trimDigitChain = (chain: CapturedBone[]): CapturedBone[] => {
+      const unique: CapturedBone[] = [];
+      const seen = new Set<THREE.Object3D>();
+      for (const c of chain) {
+        if (!seen.has(c.node)) {
+          seen.add(c.node);
+          unique.push(c);
+        }
+      }
+      // Strip trailing dummy end/tip/nub/leaf/4 bones while keeping active phalanges
+      while (unique.length >= 2) {
+        const last = unique[unique.length - 1];
+        if (last.node.children.length === 0 && /(end|tip|nub|leaf|4)$/i.test(last.node.name)) {
+          unique.pop();
+        } else {
+          break;
+        }
+      }
+      // If more than 3 bones remain (e.g. a leading metacarpal/basal bone slipped in), keep the outer 3 phalanges
+      return unique.length > 3 ? unique.slice(-3) : unique;
+    };
+
     const fingerKeys: FingerKey[] = ['thumb', 'index', 'middle', 'ring', 'pinky'];
     let totalFound = 0;
+    let populatedFingerCount = 0;
     const sortedBuckets: Record<FingerKey, CapturedBone[]> = {
       thumb: [],
       index: [],
@@ -1985,22 +2031,196 @@ export class ProceduralRigController {
       ring: [],
       pinky: [],
     };
+    const assignedNodes = new Set<THREE.Object3D>();
     for (const fk of fingerKeys) {
       const sorted = rawBuckets[fk].sort((a, b) => getDepth(a.node) - getDepth(b.node));
-      // Trim trailing dummy end/tip/nub/leaf bones (like Mixamo *4) while keeping up to 3 active phalanges
-      const filtered = sorted.filter((cap, idx) => {
-        if (idx >= 3) return false;
-        if (
-          idx >= 2 &&
-          cap.node.children.length === 0 &&
-          /(end|tip|nub|leaf|4)$/i.test(cap.node.name)
-        ) {
-          return false;
+      const trimmed = trimDigitChain(sorted);
+      sortedBuckets[fk] = trimmed;
+      totalFound += trimmed.length;
+      if (trimmed.length > 0) populatedFingerCount++;
+      for (const c of trimmed) assignedNodes.add(c.node);
+    }
+
+    // Topological fallback under handNode: discover unnamed / numbered / partially named digit chains
+    // (e.g. Finger_1..5, Digit_01..05, Bone.012.. or CC_Base rigs with missed Mid/Ring)
+    if (handNode && populatedFingerCount < 5) {
+      const discoveredChains: CapturedBone[][] = [];
+      const countBoneSubtreeDepth = (node: THREE.Object3D): number => {
+        let best = 0;
+        for (const ch of node.children) {
+          if (isInsideSculptedHand(ch) || isNonDigitHelperName(ch.name)) continue;
+          if (!this.allBones.has(ch.name) && !(ch as THREE.Bone).isBone) continue;
+          best = Math.max(best, 1 + countBoneSubtreeDepth(ch));
         }
-        return true;
-      });
-      sortedBuckets[fk] = filtered;
-      totalFound += filtered.length;
+        return best;
+      };
+
+      const walkChains = (node: THREE.Object3D, prefix: CapturedBone[]) => {
+        if (isInsideSculptedHand(node) || isNonDigitHelperName(node.name)) return;
+        const cap = this.allBones.get(node.name);
+        const validChildren = node.children.filter(
+          (c) =>
+            !isInsideSculptedHand(c) &&
+            !isNonDigitHelperName(c.name) &&
+            (this.allBones.has(c.name) || (c as THREE.Bone).isBone)
+        );
+        if (!cap || isBridgePalmName(node.name)) {
+          // Bridge/palm node: finish any accumulated prefix if long enough, and descend into children cleanly
+          if (prefix.length >= 2) {
+            discoveredChains.push(prefix);
+          }
+          for (const ch of validChildren) {
+            walkChains(ch, []);
+          }
+          return;
+        }
+        const nextPrefix = [...prefix, cap];
+        if (validChildren.length === 0) {
+          if (nextPrefix.length >= 2) discoveredChains.push(nextPrefix);
+          return;
+        }
+        if (validChildren.length === 1) {
+          walkChains(validChildren[0], nextPrefix);
+          return;
+        }
+        // Multiple children at root of an unnamed palm fork vs distal branching
+        const branchingDigits = validChildren.filter((ch) => countBoneSubtreeDepth(ch) >= 1);
+        if (prefix.length === 0 && branchingDigits.length >= 2) {
+          for (const ch of validChildren) {
+            walkChains(ch, []);
+          }
+          return;
+        }
+        // Follow deepest single digit continuation
+        const primaryChild = [...validChildren].sort(
+          (a, b) => countBoneSubtreeDepth(b) - countBoneSubtreeDepth(a)
+        )[0];
+        walkChains(primaryChild, nextPrefix);
+      };
+
+      for (const ch of handNode.children) {
+        walkChains(ch, []);
+      }
+
+      const unassignedChains = discoveredChains
+        .map((c) => trimDigitChain(c))
+        .filter(
+          (c) =>
+            c.length >= 2 &&
+            c.every((seg) => !assignedNodes.has(seg.node))
+        );
+
+      if (unassignedChains.length > 0) {
+        const wristPos = this.allBones.get(handBoneName ?? '')?.charRestPos;
+        const getSimpleDir = (c: CapturedBone[]): THREE.Vector3 => {
+          const d = c[c.length - 1].charRestPos.clone().sub(c[0].charRestPos);
+          return d.lengthSq() > 1e-6
+            ? d.normalize()
+            : new THREE.Vector3(side === 'left' ? 1 : -1, 0, 0);
+        };
+
+        // Pick thumb geometrically if thumb is still missing and >= 3 total chains exist
+        if (sortedBuckets.thumb.length === 0 && populatedFingerCount + unassignedChains.length >= 3) {
+          const allChainsForThumb = [
+            ...fingerKeys.map((k) => sortedBuckets[k]).filter((c) => c.length > 0),
+            ...unassignedChains,
+          ];
+          const avgAllDir = new THREE.Vector3();
+          for (const c of allChainsForThumb) avgAllDir.add(getSimpleDir(c));
+          if (avgAllDir.lengthSq() > 1e-6) avgAllDir.normalize();
+
+          const wristDists = unassignedChains.map((c) =>
+            wristPos ? c[0].charRestPos.distanceTo(wristPos) : 0
+          );
+          const sortedDists = [...wristDists].sort((a, b) => a - b);
+          const medianDist = sortedDists[Math.floor(sortedDists.length / 2)] || 1;
+
+          let bestThumbIdx = -1;
+          let bestThumbScore = -Infinity;
+          for (let i = 0; i < unassignedChains.length; i++) {
+            const c = unassignedChains[i];
+            const dir = getSimpleDir(c);
+            const diverge = avgAllDir.lengthSq() > 1e-6 ? 1 - dir.dot(avgAllDir) : 0;
+            const proxBonus = wristPos && medianDist > 1e-4 ? (medianDist - wristDists[i]) / medianDist : 0;
+            const score = diverge * 1.4 + proxBonus * 1.8;
+            if (score > bestThumbScore) {
+              bestThumbScore = score;
+              bestThumbIdx = i;
+            }
+          }
+          if (bestThumbIdx >= 0 && bestThumbScore > 0.15) {
+            const [pickedThumb] = unassignedChains.splice(bestThumbIdx, 1);
+            sortedBuckets.thumb = pickedThumb;
+            totalFound += pickedThumb.length;
+            populatedFingerCount++;
+            for (const s of pickedThumb) assignedNodes.add(s.node);
+          }
+        }
+
+        const missingFingerSlots = (['index', 'middle', 'ring', 'pinky'] as FingerKey[]).filter(
+          (k) => sortedBuckets[k].length === 0
+        );
+        if (unassignedChains.length > 0 && missingFingerSlots.length > 0) {
+          const allNonThumb = [
+            ...(['index', 'middle', 'ring', 'pinky'] as FingerKey[])
+              .map((k) => sortedBuckets[k])
+              .filter((c) => c.length > 0),
+            ...unassignedChains,
+          ];
+          const avgAllDir = new THREE.Vector3();
+          const meanKnuckle = new THREE.Vector3();
+          for (const c of allNonThumb) {
+            avgAllDir.add(getSimpleDir(c));
+            meanKnuckle.add(c[0].charRestPos);
+          }
+          if (avgAllDir.lengthSq() > 1e-6) avgAllDir.normalize();
+          meanKnuckle.divideScalar(Math.max(1, allNonThumb.length));
+
+          // Establish radial (+u, thumb/index -> pinky) direction orthogonal to avgAllDir
+          const uHint = new THREE.Vector3();
+          if (sortedBuckets.thumb.length > 0) {
+            uHint.copy(sortedBuckets.thumb[0].charRestPos).sub(meanKnuckle);
+            uHint.addScaledVector(avgAllDir, -uHint.dot(avgAllDir));
+          } else if (sortedBuckets.index.length > 0 && sortedBuckets.pinky.length > 0) {
+            uHint.copy(sortedBuckets.index[0].charRestPos).sub(sortedBuckets.pinky[0].charRestPos);
+            uHint.addScaledVector(avgAllDir, -uHint.dot(avgAllDir));
+          } else if (allNonThumb.length >= 2) {
+            // Pick widest spread chord among knuckles and orient toward +Z (anterior/thumb side) fallback
+            let bestSq = 0;
+            const dTmp = new THREE.Vector3();
+            for (let i = 0; i < allNonThumb.length; i++) {
+              for (let j = i + 1; j < allNonThumb.length; j++) {
+                dTmp.copy(allNonThumb[i][0].charRestPos).sub(allNonThumb[j][0].charRestPos);
+                dTmp.addScaledVector(avgAllDir, -dTmp.dot(avgAllDir));
+                if (dTmp.lengthSq() > bestSq) {
+                  bestSq = dTmp.lengthSq();
+                  uHint.copy(dTmp);
+                }
+              }
+            }
+            if (uHint.z < -1e-4 || (Math.abs(uHint.z) <= 1e-4 && (side === 'left' ? uHint.x < 0 : uHint.x > 0))) {
+              uHint.negate();
+            }
+          }
+          if (uHint.lengthSq() < 1e-6) {
+            uHint.set(0, 0, 1).addScaledVector(avgAllDir, -avgAllDir.z);
+          }
+          if (uHint.lengthSq() > 1e-6) uHint.normalize();
+
+          // Sort radial (highest dot with uHint = index side) -> ulnar (lowest = pinky side)
+          unassignedChains.sort(
+            (a, b) => b[0].charRestPos.dot(uHint) - a[0].charRestPos.dot(uHint)
+          );
+          const count = Math.min(unassignedChains.length, missingFingerSlots.length);
+          for (let i = 0; i < count; i++) {
+            const fk = missingFingerSlots[i];
+            const ch = unassignedChains[i];
+            sortedBuckets[fk] = ch;
+            totalFound += ch.length;
+            populatedFingerCount++;
+          }
+        }
+      }
     }
 
     if (totalFound === 0) return null;
@@ -2048,27 +2268,62 @@ export class ProceduralRigController {
       avgFingerDir.normalize();
     }
 
-    // Transverse vector across knuckles from pinky toward index/thumb (+u = radial / thumb side)
-    const radialPairs: [FingerKey, FingerKey][] = [
-      ['index', 'pinky'],
-      ['index', 'ring'],
-      ['index', 'middle'],
-      ['thumb', 'pinky'],
-      ['thumb', 'ring'],
-      ['thumb', 'middle'],
-      ['middle', 'pinky'],
-      ['thumb', 'index'],
-    ];
+    // Transverse vector across knuckles from pinky toward index/thumb (+u = radial / thumb side).
+    // Fit across all available non-thumb knuckles via weighted regression so arched/cupped poses cannot skew palmNormal.
     const acrossVec = new THREE.Vector3();
-    for (const [radialKey, ulnarKey] of radialPairs) {
-      const a = sortedBuckets[radialKey][0];
-      const b = sortedBuckets[ulnarKey][0];
-      if (a && b) {
-        acrossVec.copy(a.charRestPos).sub(b.charRestPos);
-        acrossVec.addScaledVector(avgFingerDir, -acrossVec.dot(avgFingerDir));
-        if (acrossVec.lengthSq() > 1e-6) {
-          acrossVec.normalize();
-          break;
+    const uWeights: Record<FingerKey, number> = {
+      thumb: 0,
+      index: 1.5,
+      middle: 0.5,
+      ring: -0.5,
+      pinky: -1.5,
+    };
+    const knuckleSamples: { w: number; pos: THREE.Vector3 }[] = [];
+    for (const fk of ['index', 'middle', 'ring', 'pinky'] as FingerKey[]) {
+      const k = sortedBuckets[fk][0];
+      if (k) knuckleSamples.push({ w: uWeights[fk], pos: k.charRestPos });
+    }
+    if (knuckleSamples.length >= 2) {
+      const meanPos = new THREE.Vector3();
+      let meanW = 0;
+      for (const s of knuckleSamples) {
+        meanPos.add(s.pos);
+        meanW += s.w;
+      }
+      meanPos.divideScalar(knuckleSamples.length);
+      meanW /= knuckleSamples.length;
+      for (const s of knuckleSamples) {
+        acrossVec.addScaledVector(s.pos.clone().sub(meanPos), s.w - meanW);
+      }
+      acrossVec.addScaledVector(avgFingerDir, -acrossVec.dot(avgFingerDir));
+      if (acrossVec.lengthSq() > 1e-6) {
+        acrossVec.normalize();
+      } else {
+        acrossVec.set(0, 0, 0);
+      }
+    }
+
+    if (acrossVec.lengthSq() < 1e-6) {
+      const radialPairs: [FingerKey, FingerKey][] = [
+        ['index', 'pinky'],
+        ['index', 'ring'],
+        ['index', 'middle'],
+        ['thumb', 'pinky'],
+        ['thumb', 'ring'],
+        ['thumb', 'middle'],
+        ['middle', 'pinky'],
+        ['thumb', 'index'],
+      ];
+      for (const [radialKey, ulnarKey] of radialPairs) {
+        const a = sortedBuckets[radialKey][0];
+        const b = sortedBuckets[ulnarKey][0];
+        if (a && b) {
+          acrossVec.copy(a.charRestPos).sub(b.charRestPos);
+          acrossVec.addScaledVector(avgFingerDir, -acrossVec.dot(avgFingerDir));
+          if (acrossVec.lengthSq() > 1e-6) {
+            acrossVec.normalize();
+            break;
+          }
         }
       }
     }
@@ -2091,6 +2346,14 @@ export class ProceduralRigController {
       palmNormal.normalize();
     }
 
+    // Shared planar curl axis for the 4 fingers so sibling fingers never diverge/split sideways on cupped rest poses
+    const refFingerCurlAxis = new THREE.Vector3().crossVectors(avgFingerDir, palmNormal);
+    if (refFingerCurlAxis.lengthSq() < 1e-6) {
+      refFingerCurlAxis.copy(acrossVec).multiplyScalar(side === 'left' ? -1 : 1);
+    } else {
+      refFingerCurlAxis.normalize();
+    }
+
     const result: Record<FingerKey, { capture: CapturedBone; localCurlAxis: THREE.Vector3; localSplayAxis: THREE.Vector3; splayRadMax: number; segIndex: number }[]> = {
       thumb: [],
       index: [],
@@ -2107,6 +2370,27 @@ export class ProceduralRigController {
       pinky: radialSign * -0.2,
     };
 
+    const boneCharMat = new THREE.Matrix4();
+    const mapCharAxisToBoneLocal = (cap: CapturedBone, axisChar: THREE.Vector3): THREE.Vector3 => {
+      boneCharMat.multiplyMatrices(rootMatInv, cap.node.matrixWorld);
+      const det = boneCharMat.determinant();
+      if (Math.abs(det) > 1e-10) {
+        const e = boneCharMat.elements;
+        // Local pseudovector axis for positive right-handed rotation in bone space = sign(det) * M^T * axisChar
+        const sgn = det < 0 ? -1 : 1;
+        const local = new THREE.Vector3(
+          (e[0] * axisChar.x + e[1] * axisChar.y + e[2] * axisChar.z) * sgn,
+          (e[4] * axisChar.x + e[5] * axisChar.y + e[6] * axisChar.z) * sgn,
+          (e[8] * axisChar.x + e[9] * axisChar.y + e[10] * axisChar.z) * sgn
+        );
+        if (local.lengthSq() > 1e-10) {
+          return local.normalize();
+        }
+      }
+      const invBoneCharQuat = cap.parentCharQuat.clone().multiply(cap.restQuat).invert();
+      return axisChar.clone().applyQuaternion(invBoneCharQuat).normalize();
+    };
+
     for (const fk of fingerKeys) {
       const chain = sortedBuckets[fk];
       const chainDir = getChainDir(chain);
@@ -2118,30 +2402,52 @@ export class ProceduralRigController {
           if (d.lengthSq() > 1e-6) segDir = d.normalize();
         }
         const curlToward = new THREE.Vector3();
+        let axisChar: THREE.Vector3;
         if (fk === 'thumb') {
           if (seg === 0) {
             curlToward.copy(palmNormal).multiplyScalar(0.58).addScaledVector(acrossVec, -0.81);
           } else {
             curlToward.copy(palmNormal).multiplyScalar(0.82).addScaledVector(acrossVec, -0.57);
           }
+          if (curlToward.lengthSq() < 1e-6) curlToward.copy(palmNormal);
+          curlToward.normalize();
+          axisChar = new THREE.Vector3().crossVectors(segDir, curlToward);
+          if (axisChar.lengthSq() < 1e-6) {
+            axisChar.crossVectors(chainDir, curlToward);
+          }
+          if (axisChar.lengthSq() < 1e-6) {
+            axisChar.copy(refFingerCurlAxis);
+          } else {
+            axisChar.normalize();
+          }
         } else {
-          curlToward.copy(palmNormal);
+          curlToward.copy(palmNormal).normalize();
+          // Project segDir onto the palm plane so pre-curled bind poses keep a consistent inward flexion axis
+          const segFlat = segDir.clone().addScaledVector(palmNormal, -segDir.dot(palmNormal));
+          if (segFlat.lengthSq() < 0.08) {
+            segFlat.copy(chainDir).addScaledVector(palmNormal, -chainDir.dot(palmNormal));
+          }
+          if (segFlat.lengthSq() < 0.08) {
+            segFlat.copy(avgFingerDir);
+          } else {
+            segFlat.normalize();
+          }
+          axisChar = new THREE.Vector3().crossVectors(segFlat, curlToward);
+          if (axisChar.lengthSq() < 1e-6) {
+            axisChar.copy(refFingerCurlAxis);
+          } else {
+            axisChar.normalize();
+            const align = axisChar.dot(refFingerCurlAxis);
+            if (align < 0.1) {
+              axisChar.copy(refFingerCurlAxis);
+            } else if (align < 0.5) {
+              axisChar.lerp(refFingerCurlAxis, 0.65).normalize();
+            }
+          }
         }
-        if (curlToward.lengthSq() < 1e-6) curlToward.copy(palmNormal);
-        curlToward.normalize();
 
-        // Curl axis a = d x t so rotating d by +theta around a moves d toward +t (into palm)
-        const axisChar = new THREE.Vector3().crossVectors(segDir, curlToward);
-        if (axisChar.lengthSq() < 1e-6) {
-          axisChar.copy(acrossVec).multiplyScalar(side === 'left' ? -1 : 1);
-        } else {
-          axisChar.normalize();
-        }
-
-        // Transform character-space curl & splay axes into bone-local space at bind pose
-        const invBoneCharQuat = cap.parentCharQuat.clone().multiply(cap.restQuat).invert();
-        const localCurlAxis = axisChar.clone().applyQuaternion(invBoneCharQuat).normalize();
-        const localSplayAxis = palmNormal.clone().applyQuaternion(invBoneCharQuat).normalize();
+        const localCurlAxis = mapCharAxisToBoneLocal(cap, axisChar);
+        const localSplayAxis = mapCharAxisToBoneLocal(cap, palmNormal);
         result[fk].push({
           capture: cap,
           localCurlAxis,
@@ -2175,37 +2481,135 @@ export class ProceduralRigController {
       };
     }
 
-    // Generic GLB / Mixamo / custom humanoid fallback: derive exact bind-space anatomical frame
+    // Generic GLB / Mixamo / custom humanoid: derive exact bind-space anatomical frame
     this.charRoot.updateWorldMatrix(true, true);
     _matRootInv.copy(this.charRoot.matrixWorld).invert();
-    const lowerRole: RigBoneRole = side === 'right' ? 'rightLowerArm' : 'leftLowerArm';
-    const lowerName = this.settings.boneMap[lowerRole];
-    const lowerCap = lowerName ? this.allBones.get(lowerName) : undefined;
-    if (lowerCap) {
+    const skelHand = this.skeletalHands?.[side];
+    const hasFingerFrame = Boolean(
+      skelHand &&
+        (skelHand.index.length > 0 ||
+          skelHand.middle.length > 0 ||
+          skelHand.ring.length > 0 ||
+          skelHand.pinky.length > 0)
+    );
+
+    let usedFingerBasis = false;
+    if (hasFingerFrame && skelHand) {
       cap.node.getWorldPosition(_vHandWrist).applyMatrix4(_matRootInv);
-      lowerCap.node.getWorldPosition(_vHandElbow).applyMatrix4(_matRootInv);
-      _vHandDistal.copy(_vHandWrist).sub(_vHandElbow);
-      if (_vHandDistal.lengthSq() > 1e-6) {
+      _vHandDistal.set(0, 0, 0);
+      let fSamples = 0;
+      const dBuckets = ['index', 'middle', 'ring', 'pinky'] as const;
+      for (let i = 0; i < dBuckets.length; i++) {
+        const entry = skelHand[dBuckets[i]][0];
+        if (!entry) continue;
+        _vHandDistal.add(entry.capture.charRestPos).sub(_vHandWrist);
+        fSamples++;
+      }
+      if (fSamples > 0 && _vHandDistal.lengthSq() > 1e-6) {
         _vHandDistal.normalize();
+        const uWeights = { index: 1.5, middle: 0.5, ring: -0.5, pinky: -1.5 } as const;
+        const kSamples: { w: number; pos: THREE.Vector3 }[] = [];
+        for (let i = 0; i < dBuckets.length; i++) {
+          const fk = dBuckets[i];
+          const entry = skelHand[fk][0];
+          if (entry) kSamples.push({ w: uWeights[fk], pos: entry.capture.charRestPos });
+        }
+        _vHandThumb.set(0, 0, 0);
+        if (kSamples.length >= 2) {
+          const meanP = new THREE.Vector3();
+          let meanW = 0;
+          for (const s of kSamples) {
+            meanP.add(s.pos);
+            meanW += s.w;
+          }
+          meanP.divideScalar(kSamples.length);
+          meanW /= kSamples.length;
+          for (const s of kSamples) {
+            _vHandThumb.addScaledVector(s.pos.clone().sub(meanP), s.w - meanW);
+          }
+          _vHandThumb.addScaledVector(_vHandDistal, -_vHandThumb.dot(_vHandDistal));
+        }
+
+        if (_vHandThumb.lengthSq() > 1e-6) {
+          _vHandThumb.normalize();
+          if (side === 'left') {
+            _vHandPalm.crossVectors(_vHandDistal, _vHandThumb);
+          } else {
+            _vHandPalm.crossVectors(_vHandThumb, _vHandDistal);
+          }
+          if (_vHandPalm.lengthSq() > 1e-6) {
+            _vHandPalm.normalize();
+            _vHandTrans.crossVectors(_vHandPalm, _vHandDistal).normalize();
+            usedFingerBasis = true;
+          }
+        }
+
+        if (!usedFingerBasis) {
+          const radialPairs: ['thumb' | 'index' | 'middle' | 'ring' | 'pinky', 'thumb' | 'index' | 'middle' | 'ring' | 'pinky'][] = [
+            ['index', 'pinky'],
+            ['index', 'ring'],
+            ['index', 'middle'],
+            ['thumb', 'pinky'],
+            ['thumb', 'ring'],
+            ['thumb', 'middle'],
+            ['middle', 'pinky'],
+            ['thumb', 'index'],
+          ];
+          for (const [rKey, uKey] of radialPairs) {
+            const rEntry = skelHand[rKey][0];
+            const uEntry = skelHand[uKey][0];
+            if (!rEntry || !uEntry) continue;
+            _vHandThumb.copy(rEntry.capture.charRestPos).sub(uEntry.capture.charRestPos);
+            _vHandThumb.addScaledVector(_vHandDistal, -_vHandThumb.dot(_vHandDistal));
+            if (_vHandThumb.lengthSq() > 1e-6) {
+              _vHandThumb.normalize();
+              if (side === 'left') {
+                _vHandPalm.crossVectors(_vHandDistal, _vHandThumb);
+              } else {
+                _vHandPalm.crossVectors(_vHandThumb, _vHandDistal);
+              }
+              if (_vHandPalm.lengthSq() > 1e-6) {
+                _vHandPalm.normalize();
+                _vHandTrans.crossVectors(_vHandPalm, _vHandDistal).normalize();
+                usedFingerBasis = true;
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (!usedFingerBasis) {
+      const lowerRole: RigBoneRole = side === 'right' ? 'rightLowerArm' : 'leftLowerArm';
+      const lowerName = this.settings.boneMap[lowerRole];
+      const lowerCap = lowerName ? this.allBones.get(lowerName) : undefined;
+      if (lowerCap) {
+        cap.node.getWorldPosition(_vHandWrist).applyMatrix4(_matRootInv);
+        lowerCap.node.getWorldPosition(_vHandElbow).applyMatrix4(_matRootInv);
+        _vHandDistal.copy(_vHandWrist).sub(_vHandElbow);
+        if (_vHandDistal.lengthSq() > 1e-6) {
+          _vHandDistal.normalize();
+        } else {
+          _vHandDistal.set(0, -1, 0);
+        }
       } else {
         _vHandDistal.set(0, -1, 0);
       }
-    } else {
-      _vHandDistal.set(0, -1, 0);
-    }
 
-    _vHandThumb.set(0, 0, 1).addScaledVector(_vHandDistal, -_vHandDistal.z);
-    if (_vHandThumb.lengthSq() < 1e-4) {
-      _vHandThumb.set(0, 1, 0).addScaledVector(_vHandDistal, -_vHandDistal.y);
-    }
-    _vHandThumb.normalize();
+      _vHandThumb.set(0, 0, 1).addScaledVector(_vHandDistal, -_vHandDistal.z);
+      if (_vHandThumb.lengthSq() < 1e-4) {
+        _vHandThumb.set(0, 1, 0).addScaledVector(_vHandDistal, -_vHandDistal.y);
+      }
+      _vHandThumb.normalize();
 
-    if (side === 'left') {
-      _vHandPalm.crossVectors(_vHandDistal, _vHandThumb).normalize();
-    } else {
-      _vHandPalm.crossVectors(_vHandThumb, _vHandDistal).normalize();
+      if (side === 'left') {
+        _vHandPalm.crossVectors(_vHandDistal, _vHandThumb).normalize();
+      } else {
+        _vHandPalm.crossVectors(_vHandThumb, _vHandDistal).normalize();
+      }
+      _vHandTrans.crossVectors(_vHandPalm, _vHandDistal).normalize();
     }
-    _vHandTrans.crossVectors(_vHandPalm, _vHandDistal).normalize();
     _mHandBasis.makeBasis(_vHandDistal, _vHandTrans, _vHandPalm);
 
     const basisChar = new THREE.Quaternion().setFromRotationMatrix(_mHandBasis);
@@ -2260,6 +2664,39 @@ export class ProceduralRigController {
     _qHandAnat.setFromEuler(_handBasisEuler);
     _qHandLocalDelta.copy(hb.basisQuat).multiply(_qHandAnat).multiply(hb.basisQuatInv);
     cap.node.quaternion.copy(cap.restQuat).multiply(_qHandLocalDelta);
+  }
+
+  /**
+   * Additively bends the hand forward (+) or backward (-) around the wrist's knuckle hinge
+   * and then rotates it axially (`rotateDeg`) around the forearm/hand centerline.
+   */
+  public applyAdditiveAnatomicalWristPose(
+    side: 'left' | 'right',
+    bendDeg: number,
+    rotateDeg: number
+  ): void {
+    const bRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(bendDeg, -110, 110));
+    const rRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(rotateDeg, -150, 150));
+    if (Math.abs(bRad) < 1e-4 && Math.abs(rRad) < 1e-4) return;
+
+    const hb = this.handBases[side];
+    if (!hb) {
+      const role = side === 'left' ? 'leftHand' : 'rightHand';
+      this.applyCharSpaceAdditiveBoneAngles(role, [
+        -bendDeg,
+        side === 'left' ? rotateDeg : -rotateDeg,
+        0,
+      ]);
+      return;
+    }
+    const cap = this.allBones.get(hb.boneName);
+    if (!cap) return;
+
+    // Euler 'XYZ' applies Y (-bRad = palmar forward bend) first, then X (axial wrist rotation).
+    _handBasisEuler.set(hb.sideSign * rRad, -bRad, 0, 'XYZ');
+    _qHandAnat.setFromEuler(_handBasisEuler);
+    _qHandLocalDelta.copy(hb.basisQuat).multiply(_qHandAnat).multiply(hb.basisQuatInv);
+    cap.node.quaternion.multiply(_qHandLocalDelta);
   }
 
   /**
@@ -3242,6 +3679,12 @@ export class ProceduralRigController {
 
     if (mirror) {
       this.mirrorPoseAcrossX();
+      if (this.activePresetHandPoses) {
+        this.activePresetHandPoses = {
+          left: this.activePresetHandPoses.right,
+          right: this.activePresetHandPoses.left,
+        };
+      }
     }
 
     this.elapsed = prevElapsed;
@@ -3360,6 +3803,34 @@ export class ProceduralRigController {
         }
       }
     }
+
+    if (
+      (cal.leftWristBendDeg !== undefined && Math.abs(cal.leftWristBendDeg) > 0.05) ||
+      (cal.leftWristRotateDeg !== undefined && Math.abs(cal.leftWristRotateDeg) > 0.05)
+    ) {
+      this.applyAdditiveAnatomicalWristPose(
+        'left',
+        cal.leftWristBendDeg ?? 0,
+        cal.leftWristRotateDeg ?? 0
+      );
+    }
+    if (
+      (cal.rightWristBendDeg !== undefined && Math.abs(cal.rightWristBendDeg) > 0.05) ||
+      (cal.rightWristRotateDeg !== undefined && Math.abs(cal.rightWristRotateDeg) > 0.05)
+    ) {
+      this.applyAdditiveAnatomicalWristPose(
+        'right',
+        cal.rightWristBendDeg ?? 0,
+        cal.rightWristRotateDeg ?? 0
+      );
+    }
+
+    if (cal.handPoses && (cal.handPoses.left || cal.handPoses.right)) {
+      this.activePresetHandPoses = {
+        left: cal.handPoses.left ? { ...cal.handPoses.left } : this.activePresetHandPoses?.left,
+        right: cal.handPoses.right ? { ...cal.handPoses.right } : this.activePresetHandPoses?.right,
+      };
+    }
   }
 
   /**
@@ -3385,7 +3856,14 @@ export class ProceduralRigController {
     }
     if (mirrorOverride ?? effCal?.mirror) {
       this.mirrorPoseAcrossX();
+      if (this.activePresetHandPoses) {
+        this.activePresetHandPoses = {
+          left: this.activePresetHandPoses.right,
+          right: this.activePresetHandPoses.left,
+        };
+      }
     }
+    this.updateSculptedHandGrips(0, preset.slot);
     this.allBones.forEach((b) => {
       b.smoothQuat.copy(b.node.quaternion);
       b.hasSmoothQuat = true;
@@ -3684,6 +4162,7 @@ export class ProceduralRigController {
     if (rightHandOwner === 'A' && handsA?.right) outHands.right = handsA.right;
     else if (rightHandOwner === 'B' && handsB?.right) outHands.right = handsB.right;
     this.activePresetHandPoses = Object.keys(outHands).length > 0 ? outHands : null;
+    this.updateSculptedHandGrips(0, mixConfig.slotA.preset.slot);
 
     this.allBones.forEach((b) => {
       b.smoothQuat.copy(b.node.quaternion);
@@ -3962,6 +4441,21 @@ export class ProceduralRigController {
         _qPoseA.copy(hipsCap.restQuat).slerp(hipsCap.node.quaternion, hw);
         hipsCap.node.quaternion.copy(_qPoseA);
       }
+    }
+
+    if (mixControl.allowHandGripOverrides !== false && mixControl.handPoses) {
+      const l = mixControl.handPoses.left;
+      const r = mixControl.handPoses.right;
+      if (l && ((l.wristBendDeg && Math.abs(l.wristBendDeg) > 0.05) || (l.wristRotateDeg && Math.abs(l.wristRotateDeg) > 0.05))) {
+        this.applyAdditiveAnatomicalWristPose('left', l.wristBendDeg ?? 0, l.wristRotateDeg ?? 0);
+      }
+      if (r && ((r.wristBendDeg && Math.abs(r.wristBendDeg) > 0.05) || (r.wristRotateDeg && Math.abs(r.wristRotateDeg) > 0.05))) {
+        this.applyAdditiveAnatomicalWristPose('right', r.wristBendDeg ?? 0, r.wristRotateDeg ?? 0);
+      }
+      this.activePresetHandPoses = {
+        left: l ? { ...l } : this.activePresetHandPoses?.left,
+        right: r ? { ...r } : this.activePresetHandPoses?.right,
+      };
     }
 
     if (applyJointWeightsToRest && mixControl.jointWeights) {

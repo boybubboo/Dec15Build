@@ -154,12 +154,16 @@ export type StoryHandGesturePresetId = 'open' | 'relaxed' | 'grip' | 'fist' | 't
 
 export interface StoryHandPose {
   preset?: StoryHandGesturePresetId;
-  fingerBend: number; // 0..1 (global curl)
-  thumbBend: number;  // 0..1
-  indexBend: number;  // 0..1
-  middleBend: number; // 0..1
-  ringBend: number;   // 0..1
-  pinkyBend: number;  // 0..1
+  /** Wrist bend forward (+ = palmward flexion) or backward (- = dorsal extension) in degrees (-90..90) */
+  wristBendDeg?: number;
+  /** Wrist axial rotation / twist in degrees (-120..120) */
+  wristRotateDeg?: number;
+  fingerBend: number; // -0.5 (extended/open)..1 (curled/closed)
+  thumbBend: number;  // -0.5 (extended/open)..1 (curled/closed)
+  indexBend: number;  // -0.5 (extended/open)..1 (curled/closed)
+  middleBend: number; // -0.5 (extended/open)..1 (curled/closed)
+  ringBend: number;   // -0.5 (extended/open)..1 (curled/closed)
+  pinkyBend: number;  // -0.5 (extended/open)..1 (curled/closed)
   splay?: number;     // -0.5..0.5
 }
 
@@ -242,6 +246,8 @@ export interface StoryMotionClipControls {
   allowFaceOverrides?: boolean;
   /** Allow manual/keyframed hand grip poses to override the clip's fingers (default true). */
   allowHandGripOverrides?: boolean;
+  /** Per-clip hand grip & individual finger overrides (extended -0.5 .. curled 1.0). */
+  handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
 }
 
 export interface StoryMotionChainStep {

@@ -756,6 +756,16 @@ export interface MotionImportCalibration {
   jointOffsets?: Partial<Record<string, [number, number, number]>>;
   /** Per-joint positional push offsets in meters [dx, dy, dz] */
   jointPosOffsets?: Partial<Record<string, [number, number, number]>>;
+  /** Left wrist bend forward (+) / backward (-) in degrees (-90..90) */
+  leftWristBendDeg?: number;
+  /** Left wrist axial rotation in degrees (-120..120) */
+  leftWristRotateDeg?: number;
+  /** Right wrist bend forward (+) / backward (-) in degrees (-90..90) */
+  rightWristBendDeg?: number;
+  /** Right wrist axial rotation in degrees (-120..120) */
+  rightWristRotateDeg?: number;
+  /** Explicit calibrated hand grip & individual finger curl/extension overrides */
+  handPoses?: KeyframeHandPoses;
 }
 
 export interface CustomMotionPreset {

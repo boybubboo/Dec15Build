@@ -622,6 +622,29 @@ function interpolateFaceHeadPose(
   };
 }
 
+function interpolateHandSidePose(
+  a: StoryHandPose | undefined,
+  b: StoryHandPose | undefined,
+  alpha: number
+): StoryHandPose | undefined {
+  if (!a && !b) return undefined;
+  const pa = a ?? b!;
+  const pb = b ?? a!;
+  const lerp = (va: number, vb: number) => va + (vb - va) * alpha;
+  return {
+    preset: alpha < 0.5 ? pa.preset : pb.preset,
+    wristBendDeg: lerp(pa.wristBendDeg ?? 0, pb.wristBendDeg ?? 0),
+    wristRotateDeg: lerp(pa.wristRotateDeg ?? 0, pb.wristRotateDeg ?? 0),
+    fingerBend: lerp(pa.fingerBend, pb.fingerBend),
+    thumbBend: lerp(pa.thumbBend, pb.thumbBend),
+    indexBend: lerp(pa.indexBend, pb.indexBend),
+    middleBend: lerp(pa.middleBend, pb.middleBend),
+    ringBend: lerp(pa.ringBend, pb.ringBend),
+    pinkyBend: lerp(pa.pinkyBend, pb.pinkyBend),
+    splay: lerp(pa.splay ?? 0, pb.splay ?? 0),
+  };
+}
+
 function evaluateSingleLayerFaceAndHands(
   layer: StoryAnimationLayer,
   timeNorm: number
@@ -646,12 +669,36 @@ function evaluateSingleLayerFaceAndHands(
       Boolean(k.faceParams) ||
       Boolean(k.faceHeadPose)
   );
+  const handKfs = sortedKfs.filter((k) => Boolean(k.handPoses));
 
   for (const fk of sortedKfs) {
     if (fk.time <= timeNorm + 1e-4) {
       if (fk.expressionId) expressionId = fk.expressionId;
       if (fk.visemeId) visemeId = fk.visemeId;
       if (fk.handPoses) handPoses = fk.handPoses;
+    }
+  }
+
+  if (handKfs.length === 1) {
+    handPoses = handKfs[0].handPoses ?? layer.handPoses;
+  } else if (handKfs.length >= 2) {
+    let prevIdx = -1;
+    for (let i = 0; i < handKfs.length; i++) {
+      if (handKfs[i].time <= timeNorm + 1e-4) prevIdx = i;
+    }
+    if (prevIdx < 0) {
+      handPoses = handKfs[0].handPoses;
+    } else if (prevIdx >= handKfs.length - 1) {
+      handPoses = handKfs[handKfs.length - 1].handPoses;
+    } else {
+      const prev = handKfs[prevIdx];
+      const next = handKfs[prevIdx + 1];
+      const span = Math.max(1e-5, next.time - prev.time);
+      const u = clampNum((timeNorm - prev.time) / span, 0, 1);
+      const alpha = u * u * (3 - 2 * u);
+      const left = interpolateHandSidePose(prev.handPoses?.left, next.handPoses?.left, alpha);
+      const right = interpolateHandSidePose(prev.handPoses?.right, next.handPoses?.right, alpha);
+      handPoses = left || right ? { left, right } : handPoses;
     }
   }
 

@@ -600,6 +600,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                   onChangeSmoothStrength={setSmoothStrength}
                   onUpdateSceneItem={onUpdateSceneItem}
                   onSelectPuppetPart={onSelectPuppetPart}
+                  onUpdateHandPose={onUpdateHandPose}
                   onBakePropPhysics={onBakePropPhysics}
                   onSmoothItemPath={onSmoothItemPath}
                   onDropItemToSurface={onDropItemToSurface}

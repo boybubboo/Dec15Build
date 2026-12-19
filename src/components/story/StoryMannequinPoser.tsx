@@ -529,7 +529,7 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
                 </div>
                 <input
                   type="range"
-                  min={0}
+                  min={-0.5}
                   max={1}
                   step={0.01}
                   value={handPose.fingerBend}
@@ -646,7 +646,7 @@ export const StoryMannequinPoser: React.FC<StoryMannequinPoserProps> = ({
                     </div>
                     <input
                       type="range"
-                      min={0}
+                      min={-0.5}
                       max={1}
                       step={0.01}
                       value={val}
