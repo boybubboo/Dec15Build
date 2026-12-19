@@ -2990,6 +2990,26 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.worldEditorScope, envType]);
 
+  // Whenever jumping from Story Mode via the Globe icon, always land directly on Shape Your Land
+  useEffect(() => {
+    if (!store.storyWorldBridge?.active) return;
+    if (envType !== 'openWorld') return;
+    setWorldBuildStep('shapeLand');
+    if (store.worldViewMode !== '3d') {
+      store.setWorldViewMode('3d');
+    }
+    setRailPanelMode('inspector');
+    setRightSheetOpen(true);
+    if (
+      store.activeWorldDomain === 'select' ||
+      store.activeWorldDomain === 'buildings' ||
+      store.activeWorldDomain === 'particleFx'
+    ) {
+      selectWorldDomain('mountains');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.storyWorldBridge?.active, store.storyWorldBridge?.cameraSyncNonce, envType]);
+
   // Auto-advance to 3D level populateLand whenever an entity/building/FX domain or FX library dock is opened
   useEffect(() => {
     if (store.showingFxLibrary) {
@@ -3118,6 +3138,19 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setHasCustomizedLandInStep2(false);
     setGuideCollapsed(false);
     activateWorldMapBrush('terrain');
+    setRightSheetOpen(true);
+  };
+
+  const handleLoadMovieSet = () => {
+    skipNextScopeResetRef.current = true;
+    store.loadMovieSetWorld();
+    store.setWorldViewMode('3d');
+    setWorldBuildStep('shapeLand');
+    setHasPaintedInStep1(true);
+    setHasUsedOceanInStep1(false);
+    setHasCustomizedLandInStep2(true);
+    setRailPanelMode('inspector');
+    selectWorldDomain('mountains');
     setRightSheetOpen(true);
   };
 
@@ -4127,7 +4160,29 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                               </button>
                             );
                           })}
-                          <div className="border-t-2 border-[#365B43]/25 dark:border-white/10 pt-1.5">
+                          <div className="border-t-2 border-[#365B43]/25 dark:border-white/10 pt-1.5 space-y-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLandMenuOpen(false);
+                                handleLoadMovieSet();
+                              }}
+                              className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
+                            >
+                              <Film size={13} />
+                              <span>Load Movie Set (Glade)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLandMenuOpen(false);
+                                handleLoadDemoWorld();
+                              }}
+                              className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold text-[#3C5C47] dark:text-[#A4BFA9] hover:bg-[#D5E4D2] dark:hover:bg-white/10 transition-colors`}
+                            >
+                              <DrawnWorldIcon size={12} />
+                              <span>Load Demo Village</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -4261,13 +4316,13 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         extraAction={
           effectiveBuildStep === 'paintWorld'
             ? {
-                label: 'Load Demo World',
-                hoverTitle: 'Load Autumn Medieval Demo Village',
+                label: 'Load Movie Set',
+                hoverTitle: 'Load Movie Set (Forest Glade)',
                 hoverDescription:
-                  'Loads **Maplebrook Hollow** — a peaceful autumn medieval village with two-story walk-in shops, blacksmith forge, tavern, bakery, apothecary, animals, crossroads signposts, and forest glade.',
-                icon: <DrawnWorldIcon size={13} className="opacity-75" />,
+                  'Loads the **Movie Set** — a cozy open-world forest glade pre-assigned to one land so you can jump straight into **Shape Your Land** and stage scenes with Story Mode.',
+                icon: <Film size={13} className="opacity-85" />,
                 variant: 'subtle',
-                onClick: handleLoadDemoWorld,
+                onClick: handleLoadMovieSet,
               }
             : null
         }

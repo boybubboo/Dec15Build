@@ -554,6 +554,7 @@ const NUMERIC_FACE_KEYS: (keyof FaceParams)[] = [
   'eyeSquint',
   'upperLidOpen',
   'lowerLidOpen',
+  'eyelidAngle',
   'browInner',
   'browMid',
   'browOuter',

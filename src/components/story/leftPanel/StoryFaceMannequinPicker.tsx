@@ -19,7 +19,7 @@ export const FACE_REGION_META: Record<
 > = {
   head: { label: 'Head', hint: 'Tilt L/R, Tilt Fwd/Back, Turn, Upright Shift' },
   eyebrows: { label: 'Eyebrows', hint: 'Raise, Tilt, Inner, Mid, Outer' },
-  eyelids: { label: 'Eyelids', hint: 'Upper Lid, Lower Lid, Squint' },
+  eyelids: { label: 'Eyelids', hint: 'Upper Lid, Lower Lid, Angle, Squint' },
   eyes: { label: 'Eyes (Eyeballs)', hint: 'Eye Open, Gaze L/R, Gaze Up/Down' },
   nostrils: { label: 'Nostrils', hint: 'Nostril Flare' },
   cheeks: { label: 'Cheeks', hint: 'Cheek Puff / Hollow' },

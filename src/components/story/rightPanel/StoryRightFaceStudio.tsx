@@ -63,6 +63,7 @@ const ALL_SLIDERS_BY_KEY: Record<string, FaceSliderSpec> = {
   eyeOpen: { key: 'eyeOpen', label: 'Overall Eye Open', min: 0, max: 1.5, step: 0.02 },
   upperLidOpen: { key: 'upperLidOpen', label: 'Upper Eyelid Open', min: 0, max: 1.5, step: 0.02 },
   lowerLidOpen: { key: 'lowerLidOpen', label: 'Lower Eyelid Open', min: 0, max: 1.5, step: 0.02 },
+  eyelidAngle: { key: 'eyelidAngle', label: 'Eyelid Angle (Uncertain ↔ Displeased)', min: -1, max: 1, step: 0.02 },
   eyeSquint: { key: 'eyeSquint', label: 'Eye Squint', min: 0, max: 1, step: 0.02 },
   eyeYaw: { key: 'eyeYaw', label: 'Eyeball Gaze L / R', min: -1, max: 1, step: 0.02 },
   eyePitch: { key: 'eyePitch', label: 'Eyeball Gaze Down / Up', min: -1, max: 1, step: 0.02 },
@@ -93,7 +94,7 @@ const FACE_GROUP_SPECS: { id: string; title: string; keys: (keyof FaceParams)[] 
   {
     id: 'eyes',
     title: 'Eyes, Eyelids & Eyeballs',
-    keys: ['eyeOpen', 'upperLidOpen', 'lowerLidOpen', 'eyeSquint', 'eyeYaw', 'eyePitch'],
+    keys: ['eyeOpen', 'upperLidOpen', 'lowerLidOpen', 'eyelidAngle', 'eyeSquint', 'eyeYaw', 'eyePitch'],
   },
   {
     id: 'brows',
@@ -117,7 +118,7 @@ const FACE_GROUP_SPECS: { id: string; title: string; keys: (keyof FaceParams)[] 
 const REGION_SLIDER_KEYS: Record<StoryFaceRegion, (keyof FaceParams)[]> = {
   head: [],
   eyebrows: ['browRaise', 'browAngle', 'browInner', 'browMid', 'browOuter'],
-  eyelids: ['upperLidOpen', 'lowerLidOpen', 'eyeSquint'],
+  eyelids: ['upperLidOpen', 'lowerLidOpen', 'eyelidAngle', 'eyeSquint'],
   eyes: ['eyeOpen', 'eyeYaw', 'eyePitch'],
   nostrils: ['nostrilFlare'],
   cheeks: ['cheekPuff'],

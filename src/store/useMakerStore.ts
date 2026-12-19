@@ -145,6 +145,7 @@ import {
   WORLD_MAP_GRID_SIZE,
   WORLD_MAP_RADIUS,
   applyWorldMapStroke,
+  buildMovieSetWorldMapAndLevel,
   clampRegionOrigin,
   compactWorldMapForStorage,
   computeRegionBounds,
@@ -155,8 +156,10 @@ import {
   createScratchOceanTerrain,
   ensureWorldMapForProject,
   findNextRegionCode,
+  getInitialOpenWorldLandScope,
   getWorldMapRadius,
   hasManualTerrainEdits,
+  hasOpenWorldLandMass,
   hydrateWorldMapFromStorage,
   landLocalToWorldMap,
   pickNextRegionColor,
@@ -354,13 +357,23 @@ export function useMakerStore() {
 
   const [worldTool, setWorldTool] = useState<ViewportTool>('move');
   const [worldGridSnap, setWorldGridSnap] = useState<0 | 0.5 | 1 | 2>(1);
-  const [worldViewMode, setWorldViewMode] = useState<WorldViewMode>('2d');
-  const [worldEditorScope, setWorldEditorScope] = useState<WorldEditorScope>('worldMap');
-  const [selectedWorldLandCode, setSelectedWorldLandCode] = useState<number | null>(null);
+  const [worldViewMode, setWorldViewMode] = useState<WorldViewMode>(() =>
+    getInitialOpenWorldLandScope(projects[0]).ready ? '3d' : '2d'
+  );
+  const [worldEditorScope, setWorldEditorScope] = useState<WorldEditorScope>(() => {
+    const scope = getInitialOpenWorldLandScope(projects[0]);
+    return scope.ready && scope.levelId ? scope.levelId : 'worldMap';
+  });
+  const [selectedWorldLandCode, setSelectedWorldLandCode] = useState<number | null>(
+    () => getInitialOpenWorldLandScope(projects[0]).regionCode
+  );
   const [worldMapBrushMode, setWorldMapBrushMode] = useState<WorldMapBrushMode>('terrain');
   const [worldMapBrushRadius, setWorldMapBrushRadius] = useState<number>(48);
   const [worldMapAutoLand, setWorldMapAutoLand] = useState<boolean>(false);
-  const [activeWorldDomain, setActiveWorldDomain] = useState<WorldDomainId>('select');
+  const [activeWorldDomain, setActiveWorldDomain] = useState<WorldDomainId>(() => {
+    const scope = getInitialOpenWorldLandScope(projects[0]);
+    return scope.ready && scope.regionCode !== null ? 'mountains' : 'select';
+  });
   const [cameraAngleLocked, setCameraAngleLocked] = useState(false);
   const [cameraFocusRequest, setCameraFocusRequest] = useState<{
     id: string;
@@ -428,6 +441,7 @@ export function useMakerStore() {
   const openWorldFromStory = useCallback(
     (payload: {
       levelId: string;
+      regionCode?: number | null;
       camera: StoryWorldBridgeCamera;
       items: StoryWorldBridgeItem[];
     }) => {
@@ -443,6 +457,9 @@ export function useMakerStore() {
       setSelectedLevelID(payload.levelId);
       setWorldViewMode('3d');
       setWorldEditorScope(payload.levelId);
+      if (payload.regionCode !== undefined) {
+        setSelectedWorldLandCode(payload.regionCode);
+      }
       setSelectedTabRaw('world');
     },
     []
@@ -616,9 +633,15 @@ export function useMakerStore() {
               const resolved = matched ?? migrated[0];
               if (!matched && resolved) {
                 const lvl = resolved.levels[0] ?? null;
+                const initScope = getInitialOpenWorldLandScope(resolved);
                 setSelectedLevelID(lvl?.id ?? null);
                 setSelectedEntityID(lvl?.entities[0]?.id ?? null);
                 setSelectedWidgetID(resolved.hud.widgets[0]?.id ?? null);
+                setWorldViewMode(initScope.ready ? '3d' : '2d');
+                setWorldEditorScope(
+                  initScope.ready && initScope.levelId ? initScope.levelId : 'worldMap'
+                );
+                setSelectedWorldLandCode(initScope.regionCode);
               }
               return resolved?.id ?? null;
             });
@@ -1513,15 +1536,17 @@ export function useMakerStore() {
       userClosedProjectRef.current = false;
       setCurrentProjectID(id);
       const firstLevel = target.levels[0] ?? null;
-      const firstEnv = firstLevel ? getEnvironmentType(firstLevel) : 'openWorld';
+      const initScope = getInitialOpenWorldLandScope(target);
       setSelectedLevelID(firstLevel?.id ?? null);
       setSelectedEntityID(firstLevel?.entities[0]?.id ?? null);
       setSelectedWidgetID(target.hud.widgets[0]?.id ?? null);
-      setWorldViewMode(firstEnv === 'openWorld' ? '2d' : '3d');
-      setWorldEditorScope(firstEnv === 'openWorld' ? 'worldMap' : firstLevel?.id ?? 'worldMap');
-      setSelectedWorldLandCode(null);
+      setWorldViewMode(initScope.ready ? '3d' : '2d');
+      setWorldEditorScope(
+        initScope.ready && initScope.levelId ? initScope.levelId : 'worldMap'
+      );
+      setSelectedWorldLandCode(initScope.regionCode);
       setWorldMapBrushMode('terrain');
-      setActiveWorldDomain('select');
+      setActiveWorldDomain(initScope.ready && initScope.regionCode !== null ? 'mountains' : 'select');
       setPlayerTelemetry(null);
       setSelectedTab('story');
       setPast([]);
@@ -1589,16 +1614,17 @@ export function useMakerStore() {
           }
         : baseNext;
     const firstLevel = next.levels[0] ?? null;
+    const initScope = getInitialOpenWorldLandScope(next);
     setProjects((prev) => [next, ...prev]);
     setCurrentProjectID(next.id);
     setSelectedLevelID(firstLevel?.id ?? null);
     setSelectedEntityID(firstLevel?.entities[0]?.id ?? null);
     setSelectedWidgetID(next.hud.widgets[0]?.id ?? null);
-    setWorldViewMode(firstEnv === 'openWorld' ? '2d' : '3d');
-    setWorldEditorScope(firstEnv === 'openWorld' ? 'worldMap' : firstLevel?.id ?? 'worldMap');
-    setSelectedWorldLandCode(null);
+    setWorldViewMode(initScope.ready ? '3d' : '2d');
+    setWorldEditorScope(initScope.ready && initScope.levelId ? initScope.levelId : 'worldMap');
+    setSelectedWorldLandCode(initScope.regionCode);
     setWorldMapBrushMode('terrain');
-    setActiveWorldDomain('select');
+    setActiveWorldDomain(initScope.ready && initScope.regionCode !== null ? 'mountains' : 'select');
     setPlayFromPoint(null);
     setPlayerTelemetry(null);
     setSelectedTab('story');
@@ -3722,6 +3748,75 @@ export function useMakerStore() {
     setActiveWorldDomain('select');
   }, [currentProject, updateProject]);
 
+  const loadMovieSetWorld = useCallback((): GameLevel | null => {
+    if (!currentProject) return null;
+    const { worldMap: movieWm, level: movieLevel } = buildMovieSetWorldMapAndLevel(uid());
+    clearSavedPlayProgress(currentProject.id);
+    setPlayFromPoint(null);
+    updateProject('load Movie Set forest glade', (proj) => ({
+      ...proj,
+      worldMap: movieWm,
+      levels: [movieLevel],
+    }));
+    setSelectedLevelID(movieLevel.id);
+    setSelectedEntityID(null);
+    setSelectedWaterBodyId(null);
+    setSelectedCaveId(null);
+    setSelectedRoadId(null);
+    setWorldEditorScope(movieLevel.id);
+    setWorldViewMode('3d');
+    setSelectedWorldLandCode(1);
+    setWorldMapBrushMode('terrain');
+    setActiveWorldDomain('mountains');
+    return movieLevel;
+  }, [currentProject, updateProject]);
+
+  const ensureMovieSetWorldForStory = useCallback((): {
+    level: GameLevel | null;
+    regionCode: number | null;
+  } => {
+    if (!currentProject) return { level: null, regionCode: null };
+    const existingLevel = currentLevel ?? currentProject.levels[0] ?? null;
+    const existingWm = currentProject.worldMap;
+    if (existingLevel && hasOpenWorldLandMass(existingLevel, existingWm)) {
+      const matchedRegion = existingWm?.regions.find((r) => r.levelId === existingLevel.id);
+      if (matchedRegion) {
+        return { level: existingLevel, regionCode: matchedRegion.code };
+      }
+      const ensuredWm = ensureWorldMapForProject({
+        ...currentProject,
+        levels: currentProject.levels,
+      });
+      const ensuredCode =
+        ensuredWm.regions.find((r) => r.levelId === existingLevel.id)?.code ??
+        ensuredWm.regions[0]?.code ??
+        1;
+      updateProject('assign single land region for Movie Set', (proj) => ({
+        ...proj,
+        worldMap: ensuredWm,
+      }));
+      return { level: existingLevel, regionCode: ensuredCode };
+    }
+
+    const { worldMap: movieWm, level: movieLevel } = buildMovieSetWorldMapAndLevel(uid());
+    clearSavedPlayProgress(currentProject.id);
+    setPlayFromPoint(null);
+    updateProject('prepare Movie Set forest glade', (proj) => ({
+      ...proj,
+      worldMap: movieWm,
+      levels: [movieLevel],
+    }));
+    setSelectedLevelID(movieLevel.id);
+    setSelectedEntityID(null);
+    setSelectedWaterBodyId(null);
+    setSelectedCaveId(null);
+    setSelectedRoadId(null);
+    setWorldEditorScope(movieLevel.id);
+    setWorldViewMode('3d');
+    setSelectedWorldLandCode(1);
+    return { level: movieLevel, regionCode: 1 };
+  }, [currentProject, currentLevel, updateProject]);
+
   const addEntity = useCallback(
     (
       kind: EntityKind,
@@ -5632,6 +5727,8 @@ export function useMakerStore() {
     applyWorldMapBrushStroke,
     startWorldFromScratch,
     loadDemoFloatingIslandWorld,
+    loadMovieSetWorld,
+    ensureMovieSetWorldForStory,
     activeWorldDomain,
     setActiveWorldDomain,
     cameraAngleLocked,

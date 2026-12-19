@@ -772,6 +772,41 @@ test('ProceduralFaceRigController controls upper and lower eyelids strictly inde
   ctrl.dispose();
 });
 
+test('ProceduralFaceRigController tilts upper and lower eyelids symmetrically via eyelidAngle (uncertain vs displeased)', () => {
+  const { root } = buildSyntheticTripoCharacter();
+  const settings = createDefaultProceduralFaceRigSettings();
+  settings.enabled = true;
+  settings.autoBlink = false;
+  settings.showEyes = true;
+  const ctrl = new ProceduralFaceRigController(root, root);
+  ctrl.applySettings(settings);
+
+  const upperL = root.getObjectByName('Eye_L_UpperLid')!;
+  const upperR = root.getObjectByName('Eye_R_UpperLid')!;
+  const lowerL = root.getObjectByName('Eye_L_LowerLid')!;
+  const lowerR = root.getObjectByName('Eye_R_LowerLid')!;
+  assert.equal(upperL.rotation.order, 'ZXY');
+  assert.equal(lowerL.rotation.order, 'ZXY');
+
+  // Displeased / stern (+0.85): Eye_L (+X) tilts +Z (inner down), Eye_R (-X) tilts -Z (mirrored)
+  for (let i = 0; i < 60; i++) {
+    ctrl.update(1 / 60, null, { ...DEFAULT_FACE, upperLidOpen: 0.75, eyelidAngle: 0.85 });
+  }
+  assert.ok(upperL.rotation.z > 0.5, `Expected positive Z tilt on Eye_L for displeased, got ${upperL.rotation.z}`);
+  assert.ok(Math.abs(upperR.rotation.z + upperL.rotation.z) < 1e-4, 'Eye_R must mirror Eye_L Z tilt');
+  assert.ok(Math.abs(lowerL.rotation.z - upperL.rotation.z) < 1e-4, 'Lower lid must match upper lid Z tilt');
+  assert.ok(Math.abs(lowerR.rotation.z - upperR.rotation.z) < 1e-4, 'Right lower lid must match right upper lid Z tilt');
+
+  // Uncertain / worried (-0.85): Eye_L tilts -Z (inner up), Eye_R tilts +Z (mirrored)
+  for (let i = 0; i < 60; i++) {
+    ctrl.update(1 / 60, null, { ...DEFAULT_FACE, upperLidOpen: 0.75, eyelidAngle: -0.85 });
+  }
+  assert.ok(upperL.rotation.z < -0.5, `Expected negative Z tilt on Eye_L for uncertain, got ${upperL.rotation.z}`);
+  assert.ok(upperR.rotation.z > 0.5, `Expected positive Z tilt on Eye_R for uncertain, got ${upperR.rotation.z}`);
+
+  ctrl.dispose();
+});
+
 test('ProceduralFaceRigController spawns skin-toned eye socket backing fill and seals long muzzles via side-lip pins + M/B/P closure', () => {
   const { root, head, skinnedMesh, upperLipVertIndices, lowerJawVertIndices } =
     buildSyntheticTripoCharacter();

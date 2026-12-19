@@ -1,23 +1,28 @@
-import type {
-  AudioClipMeta,
-  CustomAssetMeta,
-  CustomClipSlot,
-  EntityKind,
-  LevelEntity,
-  MotionActorTarget,
-  RigBoneRole,
-  StoryAttachJoint,
-  StoryFps,
-  StoryHandGesturePresetId,
-  StoryHandPose,
-  StoryLookSettings,
-  StoryMotionChainStep,
-  StoryMotionStretchMode,
-  StoryPropPhysicsSettings,
-  StoryPuppetJointPose,
-  StoryPuppetPartId,
-  StorySceneItem,
-  StorySceneKeyframe,
+import {
+  createDefaultStoryCinemaRender,
+  type AudioClipMeta,
+  type CustomAssetMeta,
+  type CustomClipSlot,
+  type EntityKind,
+  type LevelEntity,
+  type MotionActorTarget,
+  type RigBoneRole,
+  type StoryAspectPresetId,
+  type StoryAttachJoint,
+  type StoryCinemaPresetId,
+  type StoryCinemaRenderSettings,
+  type StoryFps,
+  type StoryHandGesturePresetId,
+  type StoryHandPose,
+  type StoryInstagramAspectVariant,
+  type StoryLookSettings,
+  type StoryMotionChainStep,
+  type StoryMotionStretchMode,
+  type StoryPropPhysicsSettings,
+  type StoryPuppetJointPose,
+  type StoryPuppetPartId,
+  type StorySceneItem,
+  type StorySceneKeyframe,
 } from '../../types/maker';
 import {
   autoTimeWords,
@@ -82,6 +87,7 @@ export type StoryModifyContext =
   | { kind: 'animLayer'; itemId: string; layerId: string }
   | { kind: 'storyboardShot'; shotId: string }
   | { kind: 'springBoneChain'; itemId: string; chainId: string }
+  | { kind: 'renderSettings' }
   | null;
 
 export interface StoryMotionPresetDef {
@@ -596,6 +602,52 @@ export const STORY_LOOK_PRESETS: StoryLookPresetDef[] = [
       godRaysIntensity: 0.78,
       bloomEnabled: true,
       bloomIntensity: 0.48,
+      vignetteEnabled: true,
+    },
+  },
+  {
+    id: 'woodlandMiniature',
+    label: 'Woodland Film',
+    summary: 'Gruffalo-style warm shafts, GI & deep moss shadows',
+    swatchA: '#1B3A26',
+    swatchB: '#F2C166',
+    keyColor: '#FFE0A6',
+    keyIntensity: 2.25,
+    patch: {
+      sunAngleDeg: 28,
+      exposure: 1.05,
+      ambientFill: 0.88,
+      fogDensity: 0.24,
+      fogColor: '#485240',
+      skyColor: '#1E3124',
+      contrast: 1.08,
+      godRaysEnabled: true,
+      godRaysIntensity: 0.88,
+      bloomEnabled: true,
+      bloomIntensity: 0.36,
+      vignetteEnabled: true,
+    },
+  },
+  {
+    id: 'pixarWarmRim',
+    label: 'Pixar Warm Rim',
+    summary: 'Golden silhouette kicker, bounced GI & crisp cinema grade',
+    swatchA: '#1D4ED8',
+    swatchB: '#FBBF24',
+    keyColor: '#FFF0CE',
+    keyIntensity: 2.15,
+    patch: {
+      sunAngleDeg: 38,
+      exposure: 1.06,
+      ambientFill: 1.05,
+      fogDensity: 0.1,
+      fogColor: '#2B4258',
+      skyColor: '#1B314A',
+      contrast: 1.06,
+      godRaysEnabled: false,
+      godRaysIntensity: 0.45,
+      bloomEnabled: true,
+      bloomIntensity: 0.3,
       vignetteEnabled: true,
     },
   },
@@ -1301,4 +1353,477 @@ export function computeMotionClipLoopMarkers(
   return markers;
 }
 
+export interface StoryAspectPresetDef {
+  id: StoryAspectPresetId;
+  label: string;
+  hint: string;
+}
+
+export const STORY_ASPECT_PRESETS: StoryAspectPresetDef[] = [
+  { id: 'free', label: 'Free', hint: 'Full viewport' },
+  { id: '16:9', label: '16:9', hint: 'Widescreen HD' },
+  { id: '4:3', label: '4:3', hint: 'Classic TV' },
+  { id: 'instagram', label: 'Instagram', hint: '4:5 / 1:1 / 9:16' },
+  { id: '2.39:1', label: '2.39:1', hint: 'CinemaScope' },
+  { id: 'custom', label: 'Custom', hint: 'Any W : H' },
+];
+
+export interface StoryInstagramVariantDef {
+  id: StoryInstagramAspectVariant;
+  label: string;
+}
+
+export const STORY_INSTAGRAM_VARIANTS: StoryInstagramVariantDef[] = [
+  { id: '4:5', label: '4:5 Feed' },
+  { id: '1:1', label: '1:1 Square' },
+  { id: '9:16', label: '9:16 Reels' },
+];
+
+export interface StoryResolvedFrameAspect {
+  preset: StoryAspectPresetId;
+  ratio: number | null;
+  label: string;
+}
+
+export function resolveStoryFrameAspect(look: StoryLookSettings): StoryResolvedFrameAspect {
+  const preset: StoryAspectPresetId = look.aspectPreset ?? 'free';
+  switch (preset) {
+    case '16:9':
+      return { preset, ratio: 16 / 9, label: '16:9' };
+    case '4:3':
+      return { preset, ratio: 4 / 3, label: '4:3' };
+    case 'instagram': {
+      const variant = look.instagramVariant ?? '4:5';
+      if (variant === '1:1') return { preset, ratio: 1, label: 'IG 1:1' };
+      if (variant === '9:16') return { preset, ratio: 9 / 16, label: 'IG 9:16' };
+      return { preset, ratio: 4 / 5, label: 'IG 4:5' };
+    }
+    case '2.39:1':
+      return { preset, ratio: 2.39, label: '2.39:1' };
+    case 'custom': {
+      const rawW = Number(look.customAspectWidth);
+      const rawH = Number(look.customAspectHeight);
+      const w = Math.max(0.1, Number.isFinite(rawW) && rawW > 0 ? rawW : 16);
+      const h = Math.max(0.1, Number.isFinite(rawH) && rawH > 0 ? rawH : 9);
+      const cleanW = Number(w.toFixed(2));
+      const cleanH = Number(h.toFixed(2));
+      return { preset, ratio: w / h, label: `${cleanW}:${cleanH}` };
+    }
+    case 'free':
+    default:
+      return { preset: 'free', ratio: null, label: 'Free' };
+  }
+}
+
+export interface StoryFrameRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function computeStoryFrameRect(
+  viewportW: number,
+  viewportH: number,
+  targetRatio: number | null
+): StoryFrameRect | null {
+  if (!targetRatio || targetRatio <= 0 || viewportW <= 0 || viewportH <= 0) return null;
+  const vpRatio = viewportW / viewportH;
+  let width: number;
+  let height: number;
+  if (vpRatio > targetRatio) {
+    height = viewportH;
+    width = height * targetRatio;
+  } else {
+    width = viewportW;
+    height = width / targetRatio;
+  }
+  const left = (viewportW - width) * 0.5;
+  const top = (viewportH - height) * 0.5;
+  return { left, top, width, height };
+}
+
+export interface StoryCinemaPresetDef {
+  id: StoryCinemaPresetId;
+  label: string;
+  tagline: string;
+  swatchA: string;
+  swatchB: string;
+  cinema: StoryCinemaRenderSettings;
+  lookExtras?: Partial<
+    Pick<
+      StoryLookSettings,
+      'bloomEnabled' | 'bloomIntensity' | 'vignetteEnabled' | 'godRaysEnabled' | 'godRaysIntensity'
+    >
+  >;
+}
+
+export const STORY_CINEMA_PRESETS: StoryCinemaPresetDef[] = [
+  {
+    id: 'woodlandMiniature',
+    label: 'Woodland Film',
+    tagline: 'Gruffalo-inspired dappled canopy, mossy bounce, tactile wool & film halation',
+    swatchA: '#1F402A',
+    swatchB: '#F2C166',
+    cinema: {
+      presetId: 'woodlandMiniature',
+      ssgiEnabled: true,
+      ssgiIntensity: 0.72,
+      ssgiRadius: 5.0,
+      gtaoEnabled: true,
+      gtaoIntensity: 0.85,
+      gtaoRadius: 0.85,
+      contactShadowsEnabled: true,
+      contactShadowIntensity: 0.58,
+      ssrEnabled: false,
+      ssrIntensity: 0.3,
+      shadowQuality: 'high',
+      rimLightIntensity: 1.15,
+      rimLightColor: '#FFD68A',
+      traaEnabled: true,
+      sharpenEnabled: true,
+      sharpenStrength: 0.18,
+      toneMapping: 'agx',
+      lutEnabled: true,
+      lutIntensity: 0.55,
+      colorGradingEnabled: true,
+      colorGradingPreset: 'fairyMeadow',
+      saturation: 0.12,
+      temperature: 0.14,
+      highlightsWarmth: 0.22,
+      shadowsCoolness: 0.16,
+      lensFlareEnabled: false,
+      lensFlareIntensity: 0.28,
+      chromaticAberrationEnabled: false,
+      chromaticAberrationIntensity: 0.08,
+      filmGrainEnabled: true,
+      filmGrainIntensity: 0.055,
+      skinSssEnabled: true,
+      skinSssStrength: 0.68,
+      skinSssTint: '#E56743',
+      skinSssWrap: 0.54,
+      velvetSheenEnabled: true,
+      velvetSheenStrength: 0.85,
+      wetEyesEnabled: true,
+      volumetricBeamsEnabled: true,
+      volumetricBeamIntensity: 0.68,
+      volumetricBeamColor: '#FFE5A3',
+      dustMotesEnabled: true,
+      dustMotesDensity: 0.85,
+      cinemaDofEnabled: true,
+      cinemaDofAutoFocus: true,
+      cinemaDofFocusDistance: 4.0,
+      cinemaDofAperture: 2.6,
+      cinemaDofFocusRange: 2.6,
+      iblPreset: 'woodlandGlade',
+      iblIntensity: 1.18,
+      iblRotationDeg: 28,
+      canopyGoboEnabled: true,
+      canopyGoboDensity: 0.52,
+      canopyGoboScale: 1.05,
+      canopyGoboSway: 0.65,
+      tactileGrainEnabled: true,
+      tactileGrainStrength: 0.72,
+      groundBounceEnabled: true,
+      groundBounceStrength: 0.65,
+      groundBounceColor: '#5B7F3B',
+      halationEnabled: true,
+      halationIntensity: 0.42,
+      depthMistEnabled: true,
+      depthMistDensity: 0.36,
+      depthMistColor: '#9AC2AE',
+      cameraBreathEnabled: true,
+      cameraBreathIntensity: 0.42,
+    },
+    lookExtras: {
+      bloomEnabled: true,
+      bloomIntensity: 0.34,
+      vignetteEnabled: true,
+      godRaysEnabled: true,
+      godRaysIntensity: 0.52,
+    },
+  },
+  {
+    id: 'pixarWarmRim',
+    label: 'Pixar Warm Rim',
+    tagline: 'Subsurface skin glow, glossy wet eyes, golden rim & creamy bokeh',
+    swatchA: '#1E40AF',
+    swatchB: '#FBBF24',
+    cinema: {
+      presetId: 'pixarWarmRim',
+      ssgiEnabled: true,
+      ssgiIntensity: 0.82,
+      ssgiRadius: 5.5,
+      gtaoEnabled: true,
+      gtaoIntensity: 0.68,
+      gtaoRadius: 0.72,
+      contactShadowsEnabled: true,
+      contactShadowIntensity: 0.5,
+      ssrEnabled: true,
+      ssrIntensity: 0.35,
+      shadowQuality: 'high',
+      rimLightIntensity: 1.35,
+      rimLightColor: '#FFE4A8',
+      traaEnabled: true,
+      sharpenEnabled: true,
+      sharpenStrength: 0.22,
+      toneMapping: 'agx',
+      lutEnabled: true,
+      lutIntensity: 0.48,
+      colorGradingEnabled: true,
+      colorGradingPreset: 'cinematicTealOrange',
+      saturation: 0.1,
+      temperature: 0.08,
+      highlightsWarmth: 0.24,
+      shadowsCoolness: 0.22,
+      lensFlareEnabled: false,
+      lensFlareIntensity: 0.3,
+      chromaticAberrationEnabled: false,
+      chromaticAberrationIntensity: 0.08,
+      filmGrainEnabled: false,
+      filmGrainIntensity: 0.04,
+      skinSssEnabled: true,
+      skinSssStrength: 0.78,
+      skinSssTint: '#F26B4E',
+      skinSssWrap: 0.52,
+      velvetSheenEnabled: true,
+      velvetSheenStrength: 0.65,
+      wetEyesEnabled: true,
+      volumetricBeamsEnabled: false,
+      volumetricBeamIntensity: 0.38,
+      volumetricBeamColor: '#FFE9B8',
+      dustMotesEnabled: true,
+      dustMotesDensity: 0.45,
+      cinemaDofEnabled: true,
+      cinemaDofAutoFocus: true,
+      cinemaDofFocusDistance: 4.2,
+      cinemaDofAperture: 2.3,
+      cinemaDofFocusRange: 3.4,
+      iblPreset: 'pixarSoftbox',
+      iblIntensity: 1.25,
+      iblRotationDeg: 18,
+      canopyGoboEnabled: false,
+      canopyGoboDensity: 0.45,
+      canopyGoboScale: 1.0,
+      canopyGoboSway: 0.5,
+      tactileGrainEnabled: true,
+      tactileGrainStrength: 0.48,
+      groundBounceEnabled: true,
+      groundBounceStrength: 0.48,
+      groundBounceColor: '#C89B6C',
+      halationEnabled: true,
+      halationIntensity: 0.32,
+      depthMistEnabled: true,
+      depthMistDensity: 0.22,
+      depthMistColor: '#AFC8DC',
+      cameraBreathEnabled: true,
+      cameraBreathIntensity: 0.35,
+    },
+    lookExtras: {
+      bloomEnabled: true,
+      bloomIntensity: 0.28,
+      vignetteEnabled: true,
+    },
+  },
+  {
+    id: 'storybookEvening',
+    label: 'Storybook Dusk',
+    tagline: 'Golden sunbeams, sunlit dust motes, backlit SSS & analog grain',
+    swatchA: '#3B1F32',
+    swatchB: '#F59E0B',
+    cinema: {
+      presetId: 'storybookEvening',
+      ssgiEnabled: true,
+      ssgiIntensity: 0.6,
+      ssgiRadius: 5.0,
+      gtaoEnabled: true,
+      gtaoIntensity: 0.78,
+      gtaoRadius: 0.8,
+      contactShadowsEnabled: true,
+      contactShadowIntensity: 0.55,
+      ssrEnabled: false,
+      ssrIntensity: 0.3,
+      shadowQuality: 'high',
+      rimLightIntensity: 1.3,
+      rimLightColor: '#FF9F5A',
+      traaEnabled: true,
+      sharpenEnabled: false,
+      sharpenStrength: 0.15,
+      toneMapping: 'aces',
+      lutEnabled: true,
+      lutIntensity: 0.65,
+      colorGradingEnabled: true,
+      colorGradingPreset: 'warmSunset',
+      saturation: 0.16,
+      temperature: 0.28,
+      highlightsWarmth: 0.32,
+      shadowsCoolness: 0.24,
+      lensFlareEnabled: true,
+      lensFlareIntensity: 0.42,
+      chromaticAberrationEnabled: true,
+      chromaticAberrationIntensity: 0.12,
+      filmGrainEnabled: true,
+      filmGrainIntensity: 0.075,
+      skinSssEnabled: true,
+      skinSssStrength: 0.85,
+      skinSssTint: '#FF6A3D',
+      skinSssWrap: 0.58,
+      velvetSheenEnabled: true,
+      velvetSheenStrength: 0.78,
+      wetEyesEnabled: true,
+      volumetricBeamsEnabled: true,
+      volumetricBeamIntensity: 0.82,
+      volumetricBeamColor: '#FFB86C',
+      dustMotesEnabled: true,
+      dustMotesDensity: 1.0,
+      cinemaDofEnabled: true,
+      cinemaDofAutoFocus: true,
+      cinemaDofFocusDistance: 4.5,
+      cinemaDofAperture: 2.8,
+      cinemaDofFocusRange: 3.0,
+      iblPreset: 'goldenDusk',
+      iblIntensity: 1.15,
+      iblRotationDeg: 64,
+      canopyGoboEnabled: true,
+      canopyGoboDensity: 0.48,
+      canopyGoboScale: 1.15,
+      canopyGoboSway: 0.72,
+      tactileGrainEnabled: true,
+      tactileGrainStrength: 0.65,
+      groundBounceEnabled: true,
+      groundBounceStrength: 0.62,
+      groundBounceColor: '#8C5B32',
+      halationEnabled: true,
+      halationIntensity: 0.62,
+      depthMistEnabled: true,
+      depthMistDensity: 0.44,
+      depthMistColor: '#D99E72',
+      cameraBreathEnabled: true,
+      cameraBreathIntensity: 0.48,
+    },
+    lookExtras: {
+      bloomEnabled: true,
+      bloomIntensity: 0.42,
+      vignetteEnabled: true,
+      godRaysEnabled: true,
+      godRaysIntensity: 0.78,
+    },
+  },
+  {
+    id: 'studioCrisp',
+    label: 'Studio Crisp',
+    tagline: 'Clean feature-animation skin SSS, wet eyes, TRAA & crisp AO',
+    swatchA: '#334155',
+    swatchB: '#E2E8F0',
+    cinema: {
+      presetId: 'studioCrisp',
+      ssgiEnabled: false,
+      ssgiIntensity: 0.45,
+      ssgiRadius: 4.0,
+      gtaoEnabled: true,
+      gtaoIntensity: 0.62,
+      gtaoRadius: 0.68,
+      contactShadowsEnabled: true,
+      contactShadowIntensity: 0.46,
+      ssrEnabled: true,
+      ssrIntensity: 0.42,
+      shadowQuality: 'high',
+      rimLightIntensity: 0.9,
+      rimLightColor: '#FFF5E0',
+      traaEnabled: true,
+      sharpenEnabled: true,
+      sharpenStrength: 0.26,
+      toneMapping: 'agx',
+      lutEnabled: true,
+      lutIntensity: 0.28,
+      colorGradingEnabled: false,
+      colorGradingPreset: 'neutral',
+      saturation: 0.04,
+      temperature: 0.0,
+      highlightsWarmth: 0.06,
+      shadowsCoolness: 0.06,
+      lensFlareEnabled: false,
+      lensFlareIntensity: 0.2,
+      chromaticAberrationEnabled: false,
+      chromaticAberrationIntensity: 0.06,
+      filmGrainEnabled: false,
+      filmGrainIntensity: 0.04,
+      skinSssEnabled: true,
+      skinSssStrength: 0.45,
+      skinSssTint: '#E86E52',
+      skinSssWrap: 0.42,
+      velvetSheenEnabled: true,
+      velvetSheenStrength: 0.42,
+      wetEyesEnabled: true,
+      volumetricBeamsEnabled: false,
+      volumetricBeamIntensity: 0.35,
+      volumetricBeamColor: '#FFF5DC',
+      dustMotesEnabled: false,
+      dustMotesDensity: 0.35,
+      cinemaDofEnabled: false,
+      cinemaDofAutoFocus: true,
+      cinemaDofFocusDistance: 4.5,
+      cinemaDofAperture: 1.8,
+      cinemaDofFocusRange: 4.5,
+      iblPreset: 'pixarSoftbox',
+      iblIntensity: 1.1,
+      iblRotationDeg: 0,
+      canopyGoboEnabled: false,
+      canopyGoboDensity: 0.45,
+      canopyGoboScale: 1.0,
+      canopyGoboSway: 0.5,
+      tactileGrainEnabled: true,
+      tactileGrainStrength: 0.32,
+      groundBounceEnabled: true,
+      groundBounceStrength: 0.35,
+      groundBounceColor: '#9FB0B8',
+      halationEnabled: false,
+      halationIntensity: 0.25,
+      depthMistEnabled: false,
+      depthMistDensity: 0.18,
+      depthMistColor: '#CBD5E1',
+      cameraBreathEnabled: false,
+      cameraBreathIntensity: 0.3,
+    },
+    lookExtras: {
+      bloomEnabled: true,
+      bloomIntensity: 0.22,
+      vignetteEnabled: false,
+    },
+  },
+  {
+    id: 'standard',
+    label: 'Standard (Fast)',
+    tagline: 'Lightweight real-time editing viewport',
+    swatchA: '#0F2A1A',
+    swatchB: '#365B43',
+    cinema: createDefaultStoryCinemaRender(),
+  },
+];
+
+export function resolveStoryCinemaSettings(look: StoryLookSettings): StoryCinemaRenderSettings {
+  return {
+    ...createDefaultStoryCinemaRender(),
+    ...(look.cinema ?? {}),
+  };
+}
+
+export function hasActiveCinemaPostEffects(cinema: StoryCinemaRenderSettings): boolean {
+  return Boolean(
+    cinema.ssgiEnabled ||
+      cinema.gtaoEnabled ||
+      cinema.contactShadowsEnabled ||
+      cinema.ssrEnabled ||
+      cinema.traaEnabled ||
+      cinema.sharpenEnabled ||
+      cinema.lutEnabled ||
+      cinema.colorGradingEnabled ||
+      cinema.lensFlareEnabled ||
+      cinema.chromaticAberrationEnabled ||
+      cinema.filmGrainEnabled ||
+      cinema.cinemaDofEnabled ||
+      cinema.halationEnabled ||
+      cinema.depthMistEnabled
+  );
+}
 

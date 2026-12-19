@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -20,8 +20,11 @@ import {
 import type { ComputedAtmosphere } from '../../three/island/types';
 import {
   PostProcessingPipeline,
+  type CinemaOpticsRenderConfig,
   type VolumetricFogRenderConfig,
 } from '../../three/rendering/postProcessingPipeline';
+import { StoryCinemaEnvironmentRig } from '../../three/story/storyCinemaEnvironment';
+import { StoryCanopyGoboRig } from '../../three/story/storyCanopyGobo';
 import { VolumetricAtmosphereSystem } from '../../three/world/volumetricAtmosphereSystem';
 import {
   getCachedAssetSync,
@@ -95,10 +98,14 @@ import {
 import {
   buildDialoguePerformanceTrack,
   clampNum,
+  computeStoryFrameRect,
   EMPTY_PUPPET_JOINT_POSE,
   estimateDialogueDurationSec,
   evaluateDialoguePerformanceAtSec,
+  hasActiveCinemaPostEffects,
   makeStoryPreviewLevelEntity,
+  resolveStoryCinemaSettings,
+  resolveStoryFrameAspect,
   STORY_ATTACH_JOINTS,
   STORY_BACKDROPS,
   STORY_EXPRESSION_PRESETS,
@@ -116,6 +123,17 @@ import {
 } from './storyLayerCurveHelpers';
 import { computeAutoTravelOffsetAtTime } from './storyWalkGait';
 import type { HeadPuppetSettings } from './rightPanel/StoryRightFaceStudio';
+import {
+  applyStoryCharacterCinemaPhysicalProps,
+  syncStoryCinemaMaterialUniforms,
+  upgradeStoryCharacterCinemaMaterials,
+} from '../../three/story/storyCinemaMaterials';
+import { StoryVolumetricLightRig } from '../../three/story/storyVolumetricLight';
+import {
+  computeStoryExportDimensions,
+  type StoryRenderExportSettings,
+  type StoryStillPreviewResult,
+} from '../../three/story/storyCinemaExport';
 import {
   computePinPathPlanPreview,
   DEFAULT_CHARACTER_PIN_METRICS,
@@ -153,6 +171,28 @@ export interface StoryViewportActions {
   ) => number;
   measureCharacterPinMetrics: (charId: string) => CharacterPinMetrics;
   captureThumbnail: () => string | null;
+  renderCinemaStill: (
+    settings: StoryRenderExportSettings,
+    playheadNorm: number,
+  ) => Promise<StoryStillPreviewResult | null>;
+  beginOfflineRenderSession: (settings: StoryRenderExportSettings) => {
+    width: number;
+    height: number;
+    internalWidth: number;
+    internalHeight: number;
+    clampedByGpu: boolean;
+    renderFrame: (options: {
+      playheadNorm: number;
+      targetCanvas: HTMLCanvasElement;
+      durationSec: number;
+      dtSec: number;
+      samples?: number;
+      shutterSpanNorm?: number;
+      warmupFrames?: number;
+      allowCameraBreath?: boolean;
+    }) => Promise<void>;
+    dispose: () => void;
+  } | null;
 }
 
 interface StoryViewport3DProps {
@@ -187,6 +227,8 @@ interface StoryViewport3DProps {
   onUpdateCamera: (id: string, patch: Partial<StoryCameraItem>) => void;
   onUserOrbitStart?: () => void;
   onStatsChange?: (stats: StoryViewportStats) => void;
+  viewportStats?: StoryViewportStats;
+  selectedCharacterName?: string;
   selectedPuppetPart?: StoryPuppetPartId | null;
   onSelectPuppetPart?: (part: StoryPuppetPartId | null, itemId?: string) => void;
   onUpdatePuppetJoint?: (
@@ -466,6 +508,24 @@ const _storyPostCfg: import('../../types/maker').PostProcessingConfig = {
   chromaticAberrationEnabled: false,
   chromaticAberrationIntensity: 0.0,
 };
+const _storyRimDir = new THREE.Vector3(-0.6, 0.45, -0.55).normalize();
+const _storyBeamCenter = new THREE.Vector3(0, 1.0, 0);
+const _storyDepthMistColor = new THREE.Color('#A8C7B8');
+const _storyCinemaOptics: CinemaOpticsRenderConfig = {
+  halationEnabled: false,
+  halationIntensity: 0.45,
+  depthMistEnabled: false,
+  depthMistDensity: 0.35,
+  depthMistColor: _storyDepthMistColor,
+  filmGrainEnabled: false,
+  filmGrainIntensity: 0.06,
+};
+const _breathSavedPos = new THREE.Vector3();
+const _breathSavedQuat = new THREE.Quaternion();
+const _breathEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _breathQuat = new THREE.Quaternion();
+const _breathRight = new THREE.Vector3();
+const _breathUp = new THREE.Vector3();
 const _storyAtmoState: ComputedAtmosphere = {
   zenithColor: new THREE.Color('#163526'),
   midColor: new THREE.Color('#224532'),
@@ -1358,6 +1418,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onUpdateCamera,
   onUserOrbitStart,
   onStatsChange,
+  viewportStats,
+  selectedCharacterName,
   selectedPuppetPart,
   onSelectPuppetPart,
   onUpdatePuppetJoint,
@@ -1392,6 +1454,21 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onCommitHeadPuppetFrames,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  useEffect(() => {
+    const el = mountRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setViewportSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const stateRef = useRef({
     project,
@@ -1589,11 +1666,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     camGoalDist: number | null;
     postPipeline: PostProcessingPipeline | null;
     stageVolAtmo: VolumetricAtmosphereSystem | null;
+    volumetricLightRig: StoryVolumetricLightRig | null;
     isSoftwareGl: boolean;
     rendererReady: boolean;
     syncModKeys: (ctrlHeld: boolean) => void;
     activeCameraIdApplied: string;
     controlsDragging: boolean;
+    offlineRenderBusy: boolean;
+    offlinePlayheadNorm: number | null;
+    offlineElapsedSec: number | null;
+    offlineAllowBreath: boolean;
+    springOverlay: SpringBoneOverlayManager | null;
+    executeOfflineFrame: ((dtSec: number, allowBreath: boolean) => void) | null;
   } | null>(null);
 
   const focusObjectOrId = (targetId?: string) => {
@@ -2025,6 +2109,234 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           return null;
         }
       },
+      beginOfflineRenderSession: (settings) => {
+        const refs = stageRef.current;
+        if (!refs || !refs.rendererReady || !refs.executeOfflineFrame) return null;
+        if (refs.offlineRenderBusy) return null;
+
+        const rendererAny = refs.renderer as unknown as {
+          backend?: { device?: { limits?: { maxTextureDimension2D?: number }; queue?: { onSubmittedWorkDone?: () => Promise<void> } } };
+          getContext?: () => WebGL2RenderingContext | WebGLRenderingContext | null;
+        };
+        let maxTex = 3840;
+        const wgpuMax = rendererAny.backend?.device?.limits?.maxTextureDimension2D;
+        if (typeof wgpuMax === 'number' && Number.isFinite(wgpuMax) && wgpuMax > 0) {
+          maxTex = Math.min(4096, wgpuMax);
+        } else {
+          try {
+            const gl = rendererAny.getContext?.();
+            if (gl && typeof gl.getParameter === 'function') {
+              const glMax = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+              if (Number.isFinite(glMax) && glMax > 0) {
+                maxTex = Math.min(4096, glMax);
+              }
+            }
+          } catch {
+            // keep default cap
+          }
+        }
+
+        const prevSize = new THREE.Vector2();
+        refs.renderer.getSize(prevSize);
+        const prevPixelRatio = refs.renderer.getPixelRatio();
+        const prevAspect = refs.camera.aspect;
+        const fallbackAspect =
+          prevSize.x > 0 && prevSize.y > 0 ? prevSize.x / prevSize.y : 16 / 9;
+
+        const targetAspect = resolveStoryFrameAspect(stateRef.current.sceneState.look);
+        const dims = computeStoryExportDimensions(
+          settings.resolution,
+          targetAspect.ratio,
+          fallbackAspect,
+          settings.supersample,
+          maxTex,
+        );
+
+        const prevGridVis = refs.gridHelper.visible;
+        const prevOriginVis = refs.originMarker.visible;
+        const prevSelectionVis = refs.selectionBox.visible;
+        const prevJointVis = refs.jointIndicator.visible;
+        const prevPinVis = refs.pinRig.root.visible;
+        const prevCamContainerVis = refs.camerasContainer.visible;
+        const prevSpringVis = refs.springOverlay?.rootGroup.visible ?? false;
+        const gizmoHelper = refs.transformControls?.getHelper?.();
+        const prevGizmoVis = gizmoHelper?.visible ?? false;
+        const prevFixtureVis = new Map<string, boolean>();
+        refs.lightGroups.forEach((lEntry, id) => {
+          prevFixtureVis.set(id, lEntry.fixtureVisuals.visible);
+        });
+
+        const hideEditorOverlays = () => {
+          refs.gridHelper.visible = false;
+          refs.originMarker.visible = false;
+          refs.selectionBox.visible = false;
+          refs.jointIndicator.visible = false;
+          refs.pinRig.root.visible = false;
+          refs.camerasContainer.visible = false;
+          if (refs.springOverlay) refs.springOverlay.rootGroup.visible = false;
+          if (gizmoHelper) gizmoHelper.visible = false;
+          refs.lightGroups.forEach((lEntry) => {
+            lEntry.fixtureVisuals.visible = false;
+          });
+        };
+
+        const restoreEditorOverlays = () => {
+          refs.gridHelper.visible = prevGridVis;
+          refs.originMarker.visible = prevOriginVis;
+          refs.selectionBox.visible = prevSelectionVis;
+          refs.jointIndicator.visible = prevJointVis;
+          refs.pinRig.root.visible = prevPinVis;
+          refs.camerasContainer.visible = prevCamContainerVis;
+          if (refs.springOverlay) refs.springOverlay.rootGroup.visible = prevSpringVis;
+          if (gizmoHelper) gizmoHelper.visible = prevGizmoVis;
+          refs.lightGroups.forEach((lEntry, id) => {
+            const v = prevFixtureVis.get(id);
+            if (typeof v === 'boolean') lEntry.fixtureVisuals.visible = v;
+          });
+        };
+
+        const waitGpuFlush = async () => {
+          const queueDone = rendererAny.backend?.device?.queue?.onSubmittedWorkDone;
+          if (typeof queueDone === 'function') {
+            try {
+              await queueDone.call(rendererAny.backend?.device?.queue);
+              return;
+            } catch {
+              // fallback to raf yield
+            }
+          }
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        };
+
+        refs.offlineRenderBusy = true;
+        refs.camera.aspect = dims.aspect;
+        refs.camera.updateProjectionMatrix();
+        refs.renderer.setPixelRatio(1);
+        refs.renderer.setSize(dims.internalWidth, dims.internalHeight, false);
+        refs.postPipeline?.setSize(dims.internalWidth, dims.internalHeight);
+
+        let disposed = false;
+
+        return {
+          width: dims.width,
+          height: dims.height,
+          internalWidth: dims.internalWidth,
+          internalHeight: dims.internalHeight,
+          clampedByGpu: dims.clampedByGpu,
+          renderFrame: async ({
+            playheadNorm,
+            targetCanvas,
+            durationSec,
+            dtSec,
+            samples = 1,
+            shutterSpanNorm = 0,
+            warmupFrames = 0,
+            allowCameraBreath = true,
+          }) => {
+            if (disposed || !refs.executeOfflineFrame) return;
+            const ctx2d = targetCanvas.getContext('2d');
+            if (!ctx2d) return;
+            if (targetCanvas.width !== dims.width || targetCanvas.height !== dims.height) {
+              targetCanvas.width = dims.width;
+              targetCanvas.height = dims.height;
+            }
+
+            const safeSamples = Math.max(1, Math.min(4, Math.round(samples)));
+            const safeWarmup = Math.max(0, Math.min(6, Math.round(warmupFrames)));
+            const safeDuration = Math.max(0.25, durationSec);
+            const srcCanvas = refs.renderer.domElement;
+
+            // Warmup passes settle temporal buffers (TRAA / SSGI / GTAO / shadows) before capturing
+            for (let w = 0; w < safeWarmup; w++) {
+              refs.offlinePlayheadNorm = playheadNorm;
+              refs.offlineElapsedSec = playheadNorm * safeDuration;
+              refs.offlineAllowBreath = allowCameraBreath;
+              hideEditorOverlays();
+              refs.executeOfflineFrame(dtSec, allowCameraBreath);
+              await waitGpuFlush();
+            }
+
+            ctx2d.save();
+            ctx2d.imageSmoothingEnabled = true;
+            ctx2d.imageSmoothingQuality = 'high';
+            ctx2d.globalCompositeOperation = 'source-over';
+
+            for (let s = 0; s < safeSamples; s++) {
+              const subOffset =
+                safeSamples > 1 && shutterSpanNorm > 0
+                  ? (s / safeSamples - 0.5) * shutterSpanNorm
+                  : 0;
+              const subPlayhead = Math.max(0, Math.min(1, playheadNorm + subOffset));
+              refs.offlinePlayheadNorm = subPlayhead;
+              refs.offlineElapsedSec = subPlayhead * safeDuration;
+              refs.offlineAllowBreath = allowCameraBreath;
+              hideEditorOverlays();
+              refs.executeOfflineFrame(dtSec / safeSamples, allowCameraBreath);
+              await waitGpuFlush();
+
+              // Running mean accumulation handles both SSAA downsampling and motion blur
+              ctx2d.globalAlpha = s === 0 ? 1 : 1 / (s + 1);
+              ctx2d.drawImage(srcCanvas, 0, 0, dims.width, dims.height);
+            }
+
+            ctx2d.restore();
+          },
+          dispose: () => {
+            if (disposed) return;
+            disposed = true;
+            refs.offlinePlayheadNorm = null;
+            refs.offlineElapsedSec = null;
+            refs.offlineAllowBreath = false;
+            restoreEditorOverlays();
+            const restoreW = Math.max(1, Math.round(prevSize.x));
+            const restoreH = Math.max(1, Math.round(prevSize.y));
+            refs.camera.aspect = prevAspect;
+            refs.camera.updateProjectionMatrix();
+            refs.renderer.setPixelRatio(prevPixelRatio);
+            refs.renderer.setSize(restoreW, restoreH, false);
+            refs.postPipeline?.setSize(restoreW, restoreH);
+            refs.offlineRenderBusy = false;
+          },
+        };
+      },
+      renderCinemaStill: async (settings, playheadNorm) => {
+        const startMs = performance.now();
+        const actions = viewportActionsRef.current;
+        const session = actions?.beginOfflineRenderSession(settings);
+        if (!session) return null;
+
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = session.width;
+        outCanvas.height = session.height;
+        const durationSec = Math.max(0.25, stateRef.current.sceneState.duration || 5);
+        try {
+          await session.renderFrame({
+            playheadNorm: Math.max(0, Math.min(1, playheadNorm)),
+            targetCanvas: outCanvas,
+            durationSec,
+            dtSec: 1 / Math.max(24, settings.fps),
+            samples: 1,
+            shutterSpanNorm: 0,
+            warmupFrames: Math.max(1, settings.stillWarmupFrames ?? 3),
+            allowCameraBreath: false,
+          });
+          const dataUrl = outCanvas.toDataURL('image/png');
+          return {
+            dataUrl,
+            width: session.width,
+            height: session.height,
+            internalWidth: session.internalWidth,
+            internalHeight: session.internalHeight,
+            renderMs: Math.round(performance.now() - startMs),
+            supersample: settings.supersample,
+            samples: 1,
+            capturedAt: Date.now(),
+            playheadSec: Math.max(0, Math.min(1, playheadNorm)) * durationSec,
+          };
+        } finally {
+          session.dispose();
+        }
+      },
     };
     return () => {
       viewportActionsRef.current = null;
@@ -2176,6 +2488,13 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     stageVolAtmo.group.visible = false;
     scene.add(stageVolAtmo.group);
 
+    const volumetricLightRig = new StoryVolumetricLightRig();
+    scene.add(volumetricLightRig.group);
+
+    const cinemaEnvRig = new StoryCinemaEnvironmentRig();
+    const canopyGoboRig = new StoryCanopyGoboRig();
+    scene.add(canopyGoboRig.group);
+
     const refs = {
       renderer,
       scene,
@@ -2244,11 +2563,20 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       camGoalDist: null as number | null,
       postPipeline: null as PostProcessingPipeline | null,
       stageVolAtmo: stageVolAtmo as VolumetricAtmosphereSystem | null,
+      volumetricLightRig: volumetricLightRig as StoryVolumetricLightRig | null,
+      cinemaEnvRig: cinemaEnvRig as StoryCinemaEnvironmentRig | null,
+      canopyGoboRig: canopyGoboRig as StoryCanopyGoboRig | null,
       isSoftwareGl,
       rendererReady: false,
       syncModKeys: (_ctrlHeld: boolean) => {},
       activeCameraIdApplied: 'studio',
       controlsDragging: false,
+      offlineRenderBusy: false,
+      offlinePlayheadNorm: null as number | null,
+      offlineElapsedSec: null as number | null,
+      offlineAllowBreath: false,
+      springOverlay: springOverlay as SpringBoneOverlayManager | null,
+      executeOfflineFrame: null as ((dtSec: number, allowBreath: boolean) => void) | null,
     };
     stageRef.current = refs;
 
@@ -3751,6 +4079,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     bindDomControls(renderer.domElement);
 
     const resizeObserver = new ResizeObserver(() => {
+      if (refs.offlineRenderBusy) return;
       const w = container.clientWidth;
       const h = container.clientHeight;
       if (w <= 0 || h <= 0) return;
@@ -3917,12 +4246,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       });
     };
 
-    const tick = () => {
-      if (!active) return;
-      const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
-
+    const executeFrame = (
+      now: number,
+      dt: number,
+      isOffline: boolean,
+      allowOfflineBreath: boolean,
+    ) => {
+      const effElapsedSec =
+        isOffline && refs.offlineElapsedSec !== null ? refs.offlineElapsedSec : now * 0.001;
       try {
         const cur = stateRef.current;
         const look = cur.sceneState.look;
@@ -3959,9 +4290,28 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           );
         }
 
+        const cinema = resolveStoryCinemaSettings(look);
+        const targetTm =
+          cinema.toneMapping === 'aces'
+            ? THREE.ACESFilmicToneMapping
+            : THREE.AgXToneMapping;
+        if (refs.renderer.toneMapping !== targetTm) {
+          refs.renderer.toneMapping = targetTm;
+        }
         refs.renderer.toneMappingExposure = THREE.MathUtils.clamp(look.exposure, 0.35, 2.2);
         refs.hemiLight.intensity = Math.max(0.05, look.ambientFill / Math.max(0.65, look.contrast));
-        refs.rimLight.intensity = 0.35 * look.contrast;
+        refs.rimLight.intensity = Math.max(0, cinema.rimLightIntensity) * look.contrast;
+        refs.rimLight.color.set(cinema.rimLightColor || '#F3C454');
+
+        const targetShadowRes = refs.isSoftwareGl
+          ? 512
+          : cinema.shadowQuality === 'ultra'
+          ? 4096
+          : cinema.shadowQuality === 'high'
+          ? 2048
+          : cinema.shadowQuality === 'low'
+          ? 512
+          : 1024;
 
         // Sync Lights
         for (const lDef of cur.sceneState.lights) {
@@ -3981,6 +4331,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           if (lEntry.light instanceof THREE.DirectionalLight) {
             lEntry.light.target.position.set(lDef.target[0], lDef.target[1], lDef.target[2]);
             lEntry.light.shadow.radius = 1 + lDef.softness * 5;
+            if (lEntry.light.shadow.mapSize.x !== targetShadowRes) {
+              lEntry.light.shadow.map?.dispose();
+              lEntry.light.shadow.map = null;
+              lEntry.light.shadow.mapSize.set(targetShadowRes, targetShadowRes);
+              lEntry.light.shadow.needsUpdate = true;
+            }
           }
         }
 
@@ -3990,11 +4346,13 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         refs.groundMesh.visible = !cur.sceneState.worldImported;
 
         // Pass 1: Update Characters & Unparented Props
-        const useShotCompiled = Boolean(cur.previewCompiledScene && !cur.isPlaying);
+        const useShotCompiled = Boolean(cur.previewCompiledScene && !cur.isPlaying && !isOffline);
         const evalPlayhead = useShotCompiled
           ? (cur.previewShotStartNorm ?? 0) +
             Math.max(0, Math.min(1, cur.previewShotProgress ?? 0)) *
               Math.max(0.0001, (cur.previewShotEndNorm ?? 1) - (cur.previewShotStartNorm ?? 0))
+          : isOffline && refs.offlinePlayheadNorm !== null
+          ? refs.offlinePlayheadNorm
           : cur.playhead;
         const evalDuration = useShotCompiled
           ? cur.previewCompiledScene!.duration
@@ -4017,6 +4375,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             if (entry.lastMatSig !== matSig) {
               applyMaterialLookOverrides(entry.group, item, look.renderStyle);
               entry.lastMatSig = matSig;
+            }
+          } else if (item.kind === 'character') {
+            const cinemaMatSig = `${cinema.velvetSheenEnabled ? 1 : 0}|${cinema.velvetSheenStrength.toFixed(2)}|${cinema.wetEyesEnabled ? 1 : 0}|${cinema.skinSssTint}`;
+            if (entry.lastMatSig !== cinemaMatSig) {
+              applyStoryCharacterCinemaPhysicalProps(entry.group, cinema);
+              entry.lastMatSig = cinemaMatSig;
             }
           }
 
@@ -5726,8 +6090,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
 
         // Smooth camera goal interpolation (spherical arc orbit so 180-deg switches never stall)
-        const hasCamGoal = Boolean(refs.camGoalPos && refs.camGoalTarget);
-        if (refs.camGoalPos && refs.camGoalTarget) {
+        const hasCamGoal = Boolean(!isOffline && refs.camGoalPos && refs.camGoalTarget);
+        if (!isOffline && refs.camGoalPos && refs.camGoalTarget) {
           const lambda = 12;
           refs.controls.target.x = THREE.MathUtils.damp(
             refs.controls.target.x,
@@ -5820,7 +6184,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           }
         }
 
-        if (hasCamGoal) {
+        if (isOffline) {
+          camera.updateMatrixWorld();
+        } else if (hasCamGoal) {
           const prevDamp = refs.controls.enableDamping;
           refs.controls.enableDamping = false;
           refs.controls.update();
@@ -5866,7 +6232,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               atmosphericDust: 0.7,
             });
             refs.stageVolAtmo.syncAtmosphere(_storyAtmoState, _storyAtmoStubLevel);
-            refs.stageVolAtmo.update(camera, dt, now * 0.001, _storyAtmoState, refs.controls.target);
+            refs.stageVolAtmo.update(camera, dt, effElapsedSec, _storyAtmoState, refs.controls.target);
           }
         }
         if (cur.sceneState.worldImported && refs.worldHandles?.volumetricAtmosphere) {
@@ -5877,80 +6243,291 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             refs.worldHandles.volumetricAtmosphere.update(
               camera,
               dt,
-              now * 0.001,
+              effElapsedSec,
               _storyAtmoState,
               refs.controls.target
             );
           }
         }
 
+        // Phase 2: Sync TSL character subsurface scattering / velvet sheen / wet eye uniforms
+        _storyRimDir.copy(refs.rimLight.position);
+        if (_storyRimDir.lengthSq() < 0.01) _storyRimDir.set(-6, 4.5, -5.5);
+        _storyRimDir.normalize();
+        syncStoryCinemaMaterialUniforms(
+          cinema,
+          _storySunDir,
+          _storySunColor,
+          _storyRimDir,
+          refs.rimLight.color
+        );
+
+        // Locate primary hero character (selected character -> first visible character) for volumetric shafts & auto-focus DoF
+        let heroCharEntry:
+          | { group: THREE.Group; kind: 'character' | 'object' | 'audio'; runtime?: StudioActorRuntime }
+          | undefined;
+        for (const selId of cur.selectedIds) {
+          const e = refs.itemGroups.get(selId);
+          if (e && e.kind === 'character' && e.group.visible) {
+            heroCharEntry = e;
+            break;
+          }
+        }
+        if (!heroCharEntry) {
+          for (const it of cur.sceneState.items) {
+            if (it.kind !== 'character' || !it.visible) continue;
+            const e = refs.itemGroups.get(it.id);
+            if (e && e.group.visible) {
+              heroCharEntry = e;
+              break;
+            }
+          }
+        }
+
+        if (heroCharEntry) {
+          _storyBeamCenter.copy(heroCharEntry.group.position);
+          _storyBeamCenter.y += 1.05;
+        } else {
+          _storyBeamCenter.copy(refs.controls.target);
+        }
+
+        // Phase 2: Update 3D Volumetric Canopy Light Shafts & Sunlit Woodland Dust Motes
+        if (refs.volumetricLightRig && !refs.isSoftwareGl) {
+          refs.volumetricLightRig.update(
+            cinema,
+            camera,
+            _storyBeamCenter,
+            _storySunDir,
+            effElapsedSec
+          );
+        }
+
+        // Phase 3: Dynamic Cinema Studio IBL Dome & Dappled Woodland Canopy Shadow Gobo
+        if (refs.cinemaEnvRig && refs.rendererReady) {
+          refs.cinemaEnvRig.applyToScene(refs.scene, refs.renderer, cinema, envTex);
+        }
+        if (refs.canopyGoboRig && !refs.isSoftwareGl) {
+          refs.canopyGoboRig.update(
+            cinema,
+            dirSunLight ?? null,
+            _storyBeamCenter,
+            _storySunDir,
+            effElapsedSec
+          );
+        }
+
         const activeCamDef =
           cur.sceneState.activeCameraId !== 'studio'
             ? cur.sceneState.cameras.find((c) => c.id === cur.sceneState.activeCameraId)
             : undefined;
-        const dofWanted = Boolean(activeCamDef?.dofEnabled);
+        const cameraDofWanted = Boolean(activeCamDef?.dofEnabled);
+        const cinemaDofWanted = Boolean(cinema.cinemaDofEnabled);
+        const dofWanted = cameraDofWanted || cinemaDofWanted;
         const bloomWanted = Boolean(look.bloomEnabled && (look.bloomIntensity ?? 0.35) > 0.02);
         const vignetteWanted = Boolean(look.vignetteEnabled);
+        const cinemaPostWanted = hasActiveCinemaPostEffects(cinema);
         const usePost =
           !refs.isSoftwareGl &&
           Boolean(refs.postPipeline) &&
-          (dofWanted || raysOn || bloomWanted || vignetteWanted);
+          (dofWanted || raysOn || bloomWanted || vignetteWanted || cinemaPostWanted);
 
-        if (usePost && refs.postPipeline) {
-          let focusDist = activeCamDef?.dofFocusDistance ?? 0;
-          if (dofWanted && (!focusDist || focusDist <= 0.15)) {
-            if (activeCamDef?.lookAtItemId) {
-              const tgtEntry = refs.itemGroups.get(activeCamDef.lookAtItemId);
-              if (tgtEntry) {
-                const tgtHead = resolveCharacterBoneNode(tgtEntry, 'head');
+        // Phase 3: Subtle zero-drift handheld Steadicam breathing during Playback / Show Preview / Video Export
+        const breathOn =
+          Boolean(cinema.cameraBreathEnabled) &&
+          (cinema.cameraBreathIntensity ?? 0.45) > 0.01 &&
+          (isOffline ? allowOfflineBreath : cur.isPlaying || cur.isPreviewMode) &&
+          !refs.controlsDragging &&
+          !refs.gizmoDragging;
+        if (breathOn) {
+          _breathSavedPos.copy(camera.position);
+          _breathSavedQuat.copy(camera.quaternion);
+          const bt = effElapsedSec;
+          const amp = THREE.MathUtils.clamp(cinema.cameraBreathIntensity ?? 0.45, 0.05, 1.5);
+          const swayX = (Math.sin(bt * 0.83) * 0.62 + Math.sin(bt * 1.91 + 1.1) * 0.38) * 0.018 * amp;
+          const swayY = (Math.cos(bt * 1.14) * 0.68 + Math.sin(bt * 2.37 + 0.5) * 0.32) * 0.015 * amp;
+          const pitch = (Math.sin(bt * 0.72 + 0.4) * 0.65 + Math.cos(bt * 1.63) * 0.35) * 0.0032 * amp;
+          const yaw = (Math.cos(bt * 0.61 + 1.3) * 0.65 + Math.sin(bt * 1.47) * 0.35) * 0.0036 * amp;
+          const roll = Math.sin(bt * 0.54 + 2.1) * 0.0028 * amp;
+          _breathRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+          _breathUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+          camera.position.addScaledVector(_breathRight, swayX).addScaledVector(_breathUp, swayY);
+          _breathEuler.set(pitch, yaw, roll, 'YXZ');
+          _breathQuat.setFromEuler(_breathEuler);
+          camera.quaternion.multiply(_breathQuat);
+          camera.updateMatrixWorld();
+        }
+
+        // Guarantee editor overlays are strictly hidden on offline cinema renders
+        let restoreOfflineOverlays: (() => void) | null = null;
+        if (isOffline) {
+          const prevG = refs.gridHelper.visible;
+          const prevO = refs.originMarker.visible;
+          const prevS = refs.selectionBox.visible;
+          const prevJ = refs.jointIndicator.visible;
+          const prevP = refs.pinRig.root.visible;
+          const prevC = refs.camerasContainer.visible;
+          const prevSp = refs.springOverlay?.rootGroup.visible ?? false;
+          const gh = refs.transformControls?.getHelper?.();
+          const prevGh = gh?.visible ?? false;
+          const prevFx: Array<[THREE.Group, boolean]> = [];
+          refs.lightGroups.forEach((lEntry) => {
+            prevFx.push([lEntry.fixtureVisuals, lEntry.fixtureVisuals.visible]);
+            lEntry.fixtureVisuals.visible = false;
+          });
+          refs.gridHelper.visible = false;
+          refs.originMarker.visible = false;
+          refs.selectionBox.visible = false;
+          refs.jointIndicator.visible = false;
+          refs.pinRig.root.visible = false;
+          refs.camerasContainer.visible = false;
+          if (refs.springOverlay) refs.springOverlay.rootGroup.visible = false;
+          if (gh) gh.visible = false;
+          restoreOfflineOverlays = () => {
+            refs.gridHelper.visible = prevG;
+            refs.originMarker.visible = prevO;
+            refs.selectionBox.visible = prevS;
+            refs.jointIndicator.visible = prevJ;
+            refs.pinRig.root.visible = prevP;
+            refs.camerasContainer.visible = prevC;
+            if (refs.springOverlay) refs.springOverlay.rootGroup.visible = prevSp;
+            if (gh) gh.visible = prevGh;
+            for (const [fx, vis] of prevFx) fx.visible = vis;
+          };
+        }
+
+        try {
+          if (usePost && refs.postPipeline) {
+            let focusDist = cameraDofWanted
+              ? activeCamDef?.dofFocusDistance ?? 0
+              : cinema.cinemaDofAutoFocus
+              ? 0
+              : cinema.cinemaDofFocusDistance;
+
+            if (dofWanted && (!focusDist || focusDist <= 0.15)) {
+              const focusEntry =
+                (activeCamDef?.lookAtItemId ? refs.itemGroups.get(activeCamDef.lookAtItemId) : undefined) ??
+                heroCharEntry;
+              if (focusEntry) {
+                const tgtHead = resolveCharacterBoneNode(focusEntry, 'head');
                 if (tgtHead) {
                   tgtHead.getWorldPosition(_storyFocusPos);
                 } else {
-                  _storyFocusPos.copy(tgtEntry.group.position);
-                  if (tgtEntry.kind === 'character') _storyFocusPos.y += 1.1;
+                  _storyFocusPos.copy(focusEntry.group.position);
+                  if (focusEntry.kind === 'character') _storyFocusPos.y += 1.15;
                 }
                 focusDist = camera.position.distanceTo(_storyFocusPos);
               }
+              if (!focusDist || focusDist <= 0.15) {
+                focusDist = camera.position.distanceTo(refs.controls.target);
+              }
             }
-            if (!focusDist || focusDist <= 0.15) {
-              focusDist = camera.position.distanceTo(refs.controls.target);
-            }
+
+            _storyPostCfg.dofEnabled = dofWanted;
+            _storyPostCfg.dofFocalLength = cameraDofWanted
+              ? THREE.MathUtils.clamp(120 / Math.max(12, activeCamDef?.dofFocalLength ?? 28), 1.2, 12.0)
+              : THREE.MathUtils.clamp(cinema.cinemaDofFocusRange ?? 3.4, 0.8, 12.0);
+            _storyPostCfg.dofBokehScale = cameraDofWanted
+              ? activeCamDef?.dofBokehScale ?? 3.0
+              : THREE.MathUtils.clamp(cinema.cinemaDofAperture ?? 2.4, 0.4, 5.5);
+            _storyPostCfg.godRaysEnabled = raysOn;
+            _storyPostCfg.godRaysIntensity = raysStrength;
+            _storyPostCfg.bloomEnabled = bloomWanted;
+            _storyPostCfg.bloomIntensity = look.bloomIntensity ?? 0.35;
+            _storyPostCfg.vignetteEnabled = vignetteWanted;
+            _storyPostCfg.vignette = vignetteWanted ? 0.24 : 0;
+
+            // Phase 1 Cinema Pipeline settings
+            _storyPostCfg.toneMapping = cinema.toneMapping;
+            _storyPostCfg.ssgiEnabled = cinema.ssgiEnabled;
+            _storyPostCfg.ssgiIntensity = cinema.ssgiIntensity;
+            _storyPostCfg.ssgiRadius = cinema.ssgiRadius;
+            _storyPostCfg.gtaoEnabled = cinema.gtaoEnabled;
+            _storyPostCfg.gtaoIntensity = cinema.gtaoIntensity;
+            _storyPostCfg.gtaoRadius = cinema.gtaoRadius;
+            _storyPostCfg.contactShadowsEnabled = cinema.contactShadowsEnabled;
+            _storyPostCfg.contactShadowIntensity = cinema.contactShadowIntensity;
+            _storyPostCfg.ssrEnabled = cinema.ssrEnabled;
+            _storyPostCfg.ssrIntensity = cinema.ssrIntensity;
+            _storyPostCfg.traaEnabled = cinema.traaEnabled;
+            _storyPostCfg.sharpenEnabled = cinema.sharpenEnabled;
+            _storyPostCfg.sharpenStrength = cinema.sharpenStrength;
+            _storyPostCfg.lutEnabled = cinema.lutEnabled;
+            _storyPostCfg.lutIntensity = cinema.lutIntensity;
+            _storyPostCfg.colorGradingEnabled = cinema.colorGradingEnabled;
+            _storyPostCfg.colorGradingPreset = cinema.colorGradingPreset;
+            _storyPostCfg.exposure = THREE.MathUtils.clamp(look.exposure, 0.5, 1.8);
+            _storyPostCfg.contrast = THREE.MathUtils.clamp((look.contrast - 1.0) * 0.45, -0.4, 0.5);
+            _storyPostCfg.saturation = cinema.saturation;
+            _storyPostCfg.temperature = cinema.temperature;
+            _storyPostCfg.highlightsWarmth = cinema.highlightsWarmth;
+            _storyPostCfg.shadowsCoolness = cinema.shadowsCoolness;
+            _storyPostCfg.lensFlareEnabled = cinema.lensFlareEnabled;
+            _storyPostCfg.lensFlareIntensity = cinema.lensFlareIntensity;
+            _storyPostCfg.chromaticAberrationEnabled = cinema.chromaticAberrationEnabled;
+            _storyPostCfg.chromaticAberrationIntensity = cinema.chromaticAberrationIntensity;
+
+            _storyVolFogColor.set(look.fogColor || look.skyColor || '#264430');
+            _storyVolInscatter.copy(_storyVolFogColor).lerp(_storySunColor, 0.6);
+            _storyVolFogCfg.enabled = raysOn && look.fogDensity > 0.05;
+            _storyVolFogCfg.density = THREE.MathUtils.clamp(look.fogDensity * 2.2, 0.15, 1.8);
+
+            // Phase 3 Cinema Optics: Film Halation/Pro-Mist, Atmospheric Depth Mist & 35mm Film Grain
+            _storyDepthMistColor.set(cinema.depthMistColor || '#A8C7B8');
+            _storyCinemaOptics.halationEnabled = Boolean(cinema.halationEnabled);
+            _storyCinemaOptics.halationIntensity = cinema.halationIntensity ?? 0.45;
+            _storyCinemaOptics.depthMistEnabled = Boolean(cinema.depthMistEnabled);
+            _storyCinemaOptics.depthMistDensity = cinema.depthMistDensity ?? 0.35;
+            _storyCinemaOptics.filmGrainEnabled = Boolean(cinema.filmGrainEnabled);
+            _storyCinemaOptics.filmGrainIntensity = cinema.filmGrainIntensity ?? 0.06;
+
+            refs.postPipeline.render({
+              config: _storyPostCfg,
+              volumetricFog: _storyVolFogCfg,
+              cinemaOptics: _storyCinemaOptics,
+              sunLight: dirSunLight,
+              dofFocusOverride: dofWanted ? Math.max(1.0, focusDist) : undefined,
+              sunPosition: _storySunDir,
+              sunColor: _storySunColor,
+              sunIntensity: keyLightDef?.intensity ?? 1.8,
+              isDungeon: false,
+              dt,
+              elapsedTime: effElapsedSec,
+            });
+          } else {
+            refs.renderer.render(scene, camera);
           }
-
-          _storyPostCfg.dofEnabled = dofWanted;
-          _storyPostCfg.dofFocalLength = activeCamDef?.dofFocalLength ?? 28;
-          _storyPostCfg.dofBokehScale = activeCamDef?.dofBokehScale ?? 3.0;
-          _storyPostCfg.godRaysEnabled = raysOn;
-          _storyPostCfg.godRaysIntensity = raysStrength;
-          _storyPostCfg.bloomEnabled = bloomWanted;
-          _storyPostCfg.bloomIntensity = look.bloomIntensity ?? 0.35;
-          _storyPostCfg.vignetteEnabled = vignetteWanted;
-          _storyPostCfg.vignette = vignetteWanted ? 0.24 : 0;
-
-          _storyVolFogColor.set(look.fogColor || look.skyColor || '#264430');
-          _storyVolInscatter.copy(_storyVolFogColor).lerp(_storySunColor, 0.6);
-          _storyVolFogCfg.enabled = raysOn && look.fogDensity > 0.05;
-          _storyVolFogCfg.density = THREE.MathUtils.clamp(look.fogDensity * 2.2, 0.15, 1.8);
-
-          refs.postPipeline.render({
-            config: _storyPostCfg,
-            volumetricFog: _storyVolFogCfg,
-            sunLight: dirSunLight,
-            dofFocusOverride: dofWanted ? Math.max(1.0, focusDist) : undefined,
-            sunPosition: _storySunDir,
-            sunColor: _storySunColor,
-            sunIntensity: keyLightDef?.intensity ?? 1.8,
-            isDungeon: false,
-            dt,
-            elapsedTime: now * 0.001,
-          });
-        } else {
-          refs.renderer.render(scene, camera);
+        } finally {
+          if (restoreOfflineOverlays) {
+            restoreOfflineOverlays();
+          }
+          if (breathOn) {
+            camera.position.copy(_breathSavedPos);
+            camera.quaternion.copy(_breathSavedQuat);
+            camera.updateMatrixWorld();
+          }
         }
-        cpuWorkAccMs += performance.now() - now;
-        emitTelemetryIfDue(cur, now);
+        if (!isOffline) {
+          cpuWorkAccMs += performance.now() - now;
+          emitTelemetryIfDue(cur, now);
+        }
       } catch {
         // keep animation loop alive
+      }
+    };
+
+    refs.executeOfflineFrame = (dtSec: number, allowBreath: boolean) => {
+      executeFrame(performance.now(), dtSec, true, allowBreath);
+    };
+
+    const tick = () => {
+      if (!active) return;
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      try {
+        if (!refs.offlineRenderBusy) {
+          executeFrame(now, dt, false, true);
+        }
       } finally {
         if (active) {
           if (isSoftwareGl) afterDraw(tick);
@@ -6050,6 +6627,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
     return () => {
       active = false;
+      refs.executeOfflineFrame = null;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('keydown', onKeyDown);
@@ -6061,6 +6639,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       refs.postPipeline = null;
       refs.stageVolAtmo?.dispose();
       refs.stageVolAtmo = null;
+      refs.volumetricLightRig?.dispose();
+      refs.volumetricLightRig = null;
+      refs.cinemaEnvRig?.dispose();
+      refs.cinemaEnvRig = null;
+      refs.canopyGoboRig?.dispose();
+      refs.canopyGoboRig = null;
       refs.worldHandles?.chunkedTerrain?.dispose();
       refs.worldHandles?.grassSystem?.dispose();
       refs.worldHandles?.volumetricAtmosphere?.dispose();
@@ -6259,6 +6843,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               standingHipsLocalY = (built.boundsSize?.y ?? 1.72) * 0.48;
             }
             built.instance.setAction(item.animSlot, 0);
+            upgradeStoryCharacterCinemaMaterials(built.instance.group);
             root.add(built.instance.group);
           }
         } else if (item.kind === 'object') {
@@ -6523,6 +7108,29 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onDropAssetAt(asset, dropPos);
   };
 
+  const formatHudTriCount = (n: number): string => {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+    if (n >= 100_000) return `${(n / 1_000).toFixed(1)}k`;
+    return n.toLocaleString();
+  };
+
+  const activeHudCameraLabel =
+    sceneState.activeCameraId === 'studio'
+      ? 'Studio Orbit'
+      : sceneState.cameras.find((c) => c.id === sceneState.activeCameraId)?.name ?? 'Camera';
+  const currentHudSec = playhead * sceneState.duration;
+  const hudFps = sceneState.fps ?? 30;
+  const resolvedFrameAspect = resolveStoryFrameAspect(sceneState.look);
+  const frameRect = computeStoryFrameRect(
+    viewportSize.w,
+    viewportSize.h,
+    resolvedFrameAspect.ratio
+  );
+  const frameMatteOpacity = isPreviewMode
+    ? 1
+    : clampNum(sceneState.look.framingMatteOpacity ?? 0.72, 0.25, 1);
+  const cinemaSettings = resolveStoryCinemaSettings(sceneState.look);
+
   return (
     <div
       onDragOver={handleDragOver}
@@ -6531,8 +7139,155 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       className="relative flex-1 min-w-0 min-h-0 rounded-2xl border-[3px] border-[#365B43] bg-[#0A1F13] overflow-hidden select-none"
     >
       <div ref={mountRef} className="w-full h-full" />
+      {cinemaSettings.filmGrainEnabled &&
+        cinemaSettings.filmGrainIntensity > 0.005 &&
+        viewportSize.w > 0 &&
+        viewportSize.h > 0 && (
+          <svg
+            aria-hidden="true"
+            viewBox={`0 0 ${viewportSize.w} ${viewportSize.h}`}
+            className="pointer-events-none absolute inset-0 w-full h-full z-[7] mix-blend-overlay"
+          >
+            <defs>
+              <filter id="story-cinema-film-grain">
+                <feTurbulence
+                  type="fractalNoise"
+                  baseFrequency="0.82"
+                  numOctaves="2"
+                  stitchTiles="stitch"
+                />
+                <feColorMatrix type="saturate" values="0" />
+              </filter>
+            </defs>
+            <rect
+              x={frameRect ? frameRect.left : 0}
+              y={frameRect ? frameRect.top : 0}
+              width={frameRect ? frameRect.width : viewportSize.w}
+              height={frameRect ? frameRect.height : viewportSize.h}
+              filter="url(#story-cinema-film-grain)"
+              opacity={clampNum(cinemaSettings.filmGrainIntensity, 0.02, 0.24)}
+            />
+          </svg>
+        )}
+      {frameRect && viewportSize.w > 0 && viewportSize.h > 0 && (
+        <svg
+          aria-label={`Framing Guide ${resolvedFrameAspect.label}`}
+          viewBox={`0 0 ${viewportSize.w} ${viewportSize.h}`}
+          className="pointer-events-none absolute inset-0 w-full h-full z-[8]"
+        >
+          <path
+            fill="#000000"
+            fillOpacity={frameMatteOpacity}
+            fillRule="evenodd"
+            d={`M0,0 H${viewportSize.w} V${viewportSize.h} H0 Z M${frameRect.left},${frameRect.top} H${frameRect.left + frameRect.width} V${frameRect.top + frameRect.height} H${frameRect.left} Z`}
+          />
+          {!isPreviewMode && (
+            <>
+              <rect
+                x={frameRect.left + 0.75}
+                y={frameRect.top + 0.75}
+                width={Math.max(0, frameRect.width - 1.5)}
+                height={Math.max(0, frameRect.height - 1.5)}
+                fill="none"
+                stroke="#F3C454"
+                strokeOpacity={0.85}
+                strokeWidth={1.5}
+              />
+              {sceneState.look.framingRuleOfThirds && (
+                <g stroke="#FFFFFF" strokeOpacity={0.34} strokeWidth={1} strokeDasharray="4 4">
+                  <line
+                    x1={frameRect.left + frameRect.width / 3}
+                    y1={frameRect.top}
+                    x2={frameRect.left + frameRect.width / 3}
+                    y2={frameRect.top + frameRect.height}
+                  />
+                  <line
+                    x1={frameRect.left + (frameRect.width * 2) / 3}
+                    y1={frameRect.top}
+                    x2={frameRect.left + (frameRect.width * 2) / 3}
+                    y2={frameRect.top + frameRect.height}
+                  />
+                  <line
+                    x1={frameRect.left}
+                    y1={frameRect.top + frameRect.height / 3}
+                    x2={frameRect.left + frameRect.width}
+                    y2={frameRect.top + frameRect.height / 3}
+                  />
+                  <line
+                    x1={frameRect.left}
+                    y1={frameRect.top + (frameRect.height * 2) / 3}
+                    x2={frameRect.left + frameRect.width}
+                    y2={frameRect.top + (frameRect.height * 2) / 3}
+                  />
+                </g>
+              )}
+              <text
+                x={frameRect.left + frameRect.width - 8}
+                y={frameRect.top + frameRect.height - 8}
+                textAnchor="end"
+                fill="#F3C454"
+                fillOpacity={0.92}
+                stroke="#000000"
+                strokeOpacity={0.85}
+                strokeWidth={2.5}
+                paintOrder="stroke"
+                fontSize={11}
+                fontWeight={800}
+                fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+              >
+                {resolvedFrameAspect.label}
+              </text>
+            </>
+          )}
+        </svg>
+      )}
+      {!isPreviewMode && viewportStats && (
+        <div
+          aria-label="Viewport Info"
+          className="pointer-events-none absolute top-1.5 left-3 right-3 z-10 flex items-center justify-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] font-extrabold whitespace-nowrap tabular-nums [text-shadow:0_1px_2px_rgba(0,0,0,0.9),0_0_6px_rgba(0,0,0,0.55)]"
+        >
+          <span>
+            <span className="text-[#B8CEBF] font-bold mr-1">Char:</span>
+            <span className="text-[#F3C454] font-black max-w-[110px] inline-block align-bottom truncate">
+              {selectedCharacterName || 'None'}
+            </span>
+          </span>
+          <span className="text-white/35" aria-hidden="true">|</span>
+          <span>
+            <span className="text-[#B8CEBF] font-bold mr-1">Cam:</span>
+            <span className="text-[#38BDF8] font-black max-w-[115px] inline-block align-bottom truncate">
+              {activeHudCameraLabel}
+            </span>
+          </span>
+          <span className="text-white/35" aria-hidden="true">|</span>
+          <span>
+            <span className="text-[#B8CEBF] font-bold mr-1">Tris:</span>
+            <span className="text-white font-black">{formatHudTriCount(viewportStats.totalTriangles)}</span>
+          </span>
+          <span className="text-white/35" aria-hidden="true">|</span>
+          <span>
+            <span className="text-[#B8CEBF] font-bold mr-1">Sel:</span>
+            <span className="text-[#34D399] font-black">{formatHudTriCount(viewportStats.selectedTriangles)}</span>
+          </span>
+          <span className="text-white/35" aria-hidden="true">|</span>
+          <span>
+            <span className="text-[#B8CEBF] font-bold mr-1">VRAM:</span>
+            <span className="text-[#F3C454] font-black">{viewportStats.vramMb.toFixed(1)} MB</span>
+          </span>
+          <span className="text-white/35" aria-hidden="true">|</span>
+          <span>
+            <span className="text-[#B8CEBF] font-bold mr-1">CPU:</span>
+            <span className="text-white font-black">{viewportStats.cpuPct}%</span>
+          </span>
+          <span className="text-white/35" aria-hidden="true">|</span>
+          <span title={`Playhead Time: ${currentHudSec.toFixed(2)}s / ${sceneState.duration.toFixed(1)}s @ ${hudFps}fps`}>
+            <span className="text-[#B8CEBF] font-bold mr-1">Time:</span>
+            <span className="text-[#34D399] font-black">{currentHudSec.toFixed(2)}s</span>
+          </span>
+        </div>
+      )}
       {springBoneDrawMode && !isPreviewMode && (
-        <div className="pointer-events-auto absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#0D1A12]/95 border-2 border-[#F3C454] shadow-lg text-[#F3F5FA]">
+        <div className="pointer-events-auto absolute top-7 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#0D1A12]/95 border-2 border-[#F3C454] shadow-lg text-[#F3F5FA]">
           <span className="text-[11px] font-black tracking-wide text-[#F3C454] uppercase">
             Draw Spring Bone
           </span>

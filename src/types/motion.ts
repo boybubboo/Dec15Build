@@ -493,6 +493,8 @@ export interface FaceRigTestPose {
   upperLidOpen?: number;
   /** Independent lower eyelid open amount (0 = raised/closed, 1 = normal, 1.5 = dropped wide) */
   lowerLidOpen?: number;
+  /** Eyelid tilt/rotation angle (-1 = uncertain/worried, 0 = level, +1 = displeased/stern) */
+  eyelidAngle?: number;
   eyeYaw: number; // -1..1
   eyePitch: number; // -1..1
   tongueTip: number; // -1..1

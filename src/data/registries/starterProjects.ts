@@ -51,6 +51,7 @@ import {
   buildRiverhavenStarterObjective,
   createFloatingIslandVillageEntities,
 } from '../floatingIslandVillageBlueprint';
+import { buildMovieSetWorldMapAndLevel } from '../../utils/world/worldMap';
 
 function makeCard(
   whenKey: string,
@@ -3746,6 +3747,8 @@ export function projectFromTemplate(name: string, template: GameTemplate): GameP
         'Ninja',
         'castle'
       );
+    case 'movieSet':
+      return buildMovieSetProject(cleanName);
     default: {
       const level = createBlankLevel('Level 1', 'meadow', 'openWorld');
       level.hasPortal = false;
@@ -3772,8 +3775,32 @@ export function projectFromTemplate(name: string, template: GameTemplate): GameP
   }
 }
 
+export function buildMovieSetProject(name = 'Movie Set'): GameProject {
+  const { worldMap, level } = buildMovieSetWorldMapAndLevel();
+  return {
+    id: uid(),
+    name,
+    tagline: 'A cozy sunlit forest glade ready to sculpt, plant & film.',
+    symbol: 'film.fill',
+    colorHex: '#20B46A',
+    updatedAt: new Date().toISOString(),
+    levels: [level],
+    worldMap,
+    heroName: 'Pip',
+    heroBody: 'StandardHumanoid',
+    heroColors: { tunic: '#2D6A4F', cloak: '#D4A373', hair: '#5A3825', skin: '#F4C7A1' },
+    enabledActions: [...StarterActions],
+    hud: defaultHUDProfile(),
+    currencies: ['Coins', 'Gems', 'Keys'],
+    coverTagline: 'A cozy forest glade movie set.',
+    difficulty: 'Easy',
+    published: false,
+  };
+}
+
 export function starterProjects(): GameProject[] {
   return [
+    buildMovieSetProject('Movie Set'),
     buildCastleProject('Castle Adventure'),
     buildThemedProject(
       'Island Explorer',

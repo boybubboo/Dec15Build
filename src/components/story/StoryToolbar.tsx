@@ -3,6 +3,8 @@ import {
   Camera,
   CameraOff,
   ChevronDown,
+  Clapperboard,
+  EyeOff,
   Globe,
   Grid3X3,
   Hand,
@@ -10,7 +12,6 @@ import {
   Maximize2,
   MousePointer2,
   Move,
-  Pencil,
   Play,
   Plus,
   Redo2,
@@ -25,10 +26,8 @@ import {
 } from 'lucide-react';
 import type {
   StoryCameraItem,
-  StoryFps,
   StoryTransformTool,
   StoryViewAngle,
-  StoryViewportStats,
 } from '../../types/story';
 
 interface StoryToolbarProps {
@@ -55,11 +54,6 @@ interface StoryToolbarProps {
   onTogglePanMode: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
-  selectedCharacterName: string;
-  viewportStats: StoryViewportStats;
-  playhead: number;
-  duration: number;
-  fps: StoryFps;
   canUndo: boolean;
   canRedo: boolean;
   undoLabel?: string;
@@ -67,14 +61,11 @@ interface StoryToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
   onOpenAiDirector?: () => void;
+  isRenderPanelOpen?: boolean;
+  cinemaActive?: boolean;
+  onToggleRenderPanel?: () => void;
   isPreviewMode: boolean;
   onTogglePreviewMode: () => void;
-}
-
-function formatTriCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 100_000) return `${(n / 1_000).toFixed(1)}k`;
-  return n.toLocaleString();
 }
 
 const SymbolButton: React.FC<{
@@ -178,11 +169,6 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   onTogglePanMode,
   onZoomIn,
   onZoomOut,
-  selectedCharacterName,
-  viewportStats,
-  playhead,
-  duration,
-  fps,
   canUndo,
   canRedo,
   undoLabel,
@@ -190,6 +176,9 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   onUndo,
   onRedo,
   onOpenAiDirector,
+  isRenderPanelOpen = false,
+  cinemaActive = false,
+  onToggleRenderPanel,
   isPreviewMode,
   onTogglePreviewMode,
 }) => {
@@ -204,8 +193,6 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
     activeCameraId === 'studio'
       ? 'Studio Orbit'
       : cameras.find((c) => c.id === activeCameraId)?.name ?? 'Camera';
-
-  const currentSec = playhead * duration;
 
   return (
     <div
@@ -357,35 +344,28 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         <ThickDivider />
 
-        {/* World Globe Import + Live Edit World Bridge + Grid Toggle + Zoom / Pan */}
+        {/* World Globe -> Open Movie Set (Shape Your Land) with Cast & Exact Camera + Hide World toggle */}
         <SymbolButton
-          label={worldImported ? 'Hide World in Viewfinder' : 'Bring World into Viewfinder'}
+          label={
+            worldImported
+              ? 'Open Movie Set in Shape Your Land (Story Cast & Camera)'
+              : 'Take Cast to Movie Set (Shape Your Land) with Current Framing'
+          }
           active={worldImported}
           accent="green"
-          onClick={onToggleWorldImport}
+          onClick={onEditWorldFromStory ?? onToggleWorldImport}
         >
           <Globe size={14} strokeWidth={2.3} />
         </SymbolButton>
 
-        {worldImported && onEditWorldFromStory && (
-          <div className="relative group shrink-0">
-            <button
-              type="button"
-              onClick={onEditWorldFromStory}
-              title="Open World Mode with your Story cast & exact camera framing to sculpt terrain, flora & weather"
-              aria-label="Edit World with Story Cast"
-              className="h-7 px-2 rounded-lg border-2 border-[#86EFAC] bg-[#22C55E] hover:bg-[#16A34A] text-[#052010] font-extrabold text-[11px] tracking-tight flex items-center gap-1 transition-all shadow-[0_0_12px_rgba(34,197,94,0.45),inset_0_1px_0_rgba(255,255,255,0.4)] cursor-pointer whitespace-nowrap"
-            >
-              <Pencil size={12} strokeWidth={2.6} />
-              <span>Edit World</span>
-            </button>
-            <span
-              role="tooltip"
-              className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 px-2 py-0.5 rounded-md bg-[#0B1710] border border-[#22C55E]/80 text-[#F4EFE4] text-[10px] font-extrabold whitespace-nowrap shadow-lg"
-            >
-              Edit World with Story Cast &amp; Camera
-            </span>
-          </div>
+        {worldImported && (
+          <SymbolButton
+            label="Hide World Stage in Story"
+            active={false}
+            onClick={onToggleWorldImport}
+          >
+            <EyeOff size={13} strokeWidth={2.3} />
+          </SymbolButton>
         )}
 
         <SymbolButton
@@ -447,52 +427,26 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
         )}
       </div>
 
-      {/* Right-aligned Bold Telemetry HUD + One-Click Fullscreen Play Show Preview Button */}
-      <div className="shrink-0 flex items-center gap-2">
-        <div
-          aria-label="Viewport Telemetry HUD"
-          className="hidden md:flex items-center gap-2 h-7 px-2.5 rounded-lg bg-[#0B1710] border-2 border-[#365B43] text-[11px] font-extrabold text-[#F4EFE4] whitespace-nowrap tabular-nums shadow-inner"
-        >
-          <span title={`Selected Character: ${selectedCharacterName}`}>
-            <span className="text-[#9CB0A3] font-bold mr-1">Char:</span>
-            <span className="text-[#F3C454] font-black max-w-[88px] inline-block align-bottom truncate">
-              {selectedCharacterName}
-            </span>
-          </span>
-          <span className="text-[#365B43]" aria-hidden="true">|</span>
-          <span title={`Current Camera: ${activeCameraLabel}`}>
-            <span className="text-[#9CB0A3] font-bold mr-1">Cam:</span>
-            <span className="text-[#38BDF8] font-black max-w-[92px] inline-block align-bottom truncate">
-              {activeCameraLabel}
-            </span>
-          </span>
-          <span className="text-[#365B43]" aria-hidden="true">|</span>
-          <span title={`Overall Scene Triangles: ${viewportStats.totalTriangles.toLocaleString()}`}>
-            <span className="text-[#9CB0A3] font-bold mr-1">Tris:</span>
-            <span className="text-white font-black">{formatTriCount(viewportStats.totalTriangles)}</span>
-          </span>
-          <span className="text-[#365B43]" aria-hidden="true">|</span>
-          <span title={`Selected Object Triangles: ${viewportStats.selectedTriangles.toLocaleString()}`}>
-            <span className="text-[#9CB0A3] font-bold mr-1">Sel:</span>
-            <span className="text-[#2BB673] font-black">{formatTriCount(viewportStats.selectedTriangles)}</span>
-          </span>
-          <span className="text-[#365B43]" aria-hidden="true">|</span>
-          <span title="Estimated GPU / VRAM Usage">
-            <span className="text-[#9CB0A3] font-bold mr-1">VRAM:</span>
-            <span className="text-[#F3C454] font-black">{viewportStats.vramMb.toFixed(1)} MB</span>
-          </span>
-          <span className="text-[#365B43]" aria-hidden="true">|</span>
-          <span title="Render Loop Main-Thread CPU Utilization">
-            <span className="text-[#9CB0A3] font-bold mr-1">CPU:</span>
-            <span className="text-white font-black">{viewportStats.cpuPct}%</span>
-          </span>
-          <span className="text-[#365B43]" aria-hidden="true">|</span>
-          <span title={`Playhead Time: ${currentSec.toFixed(2)}s / ${duration.toFixed(1)}s @ ${fps}fps`}>
-            <span className="text-[#9CB0A3] font-bold mr-1">Time:</span>
-            <span className="text-[#2BB673] font-black">{currentSec.toFixed(2)}s</span>
-          </span>
-        </div>
-
+      {/* Right-aligned Render Settings & Play Show Preview Buttons */}
+      <div className="shrink-0 flex items-center gap-1.5">
+        {onToggleRenderPanel && (
+          <button
+            type="button"
+            onClick={onToggleRenderPanel}
+            aria-pressed={isRenderPanelOpen}
+            title="Cinema Render Settings — GI, Ambient Occlusion, Contact Shadows, LUT & Color Grade"
+            className={`shrink-0 h-7 px-2.5 rounded-lg border-2 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide transition-colors ${
+              isRenderPanelOpen
+                ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+                : cinemaActive
+                ? 'bg-[#1A3323] text-[#F3C454] border-[#F3C454]/80 hover:bg-[#234430]'
+                : 'bg-[#122218] text-[#DCE8DC] border-[#2E503B] hover:bg-[#1E3628] hover:border-[#F3C454]/70 hover:text-[#F3C454]'
+            }`}
+          >
+            <Clapperboard size={12} strokeWidth={2.4} />
+            <span>Render</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onTogglePreviewMode}

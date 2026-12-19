@@ -2373,6 +2373,7 @@ export class ProceduralFaceRigController {
   private smoothEyePitch = 0;
   private smoothUpperLidRad = -0.92;
   private smoothLowerLidRad = 0.72;
+  private smoothEyelidAngleRad = 0;
   private smoothTongueTip = 0;
   private smoothTongueLift = 0;
   private smoothTongueOut = 0;
@@ -2638,6 +2639,7 @@ export class ProceduralFaceRigController {
     const prevJawForward = this.smoothJawForward;
     const prevUpperLidRad = this.smoothUpperLidRad;
     const prevLowerLidRad = this.smoothLowerLidRad;
+    const prevEyelidAngleRad = this.smoothEyelidAngleRad;
     const prevEyeYaw = this.smoothEyeYaw;
     const prevEyePitch = this.smoothEyePitch;
     const prevElapsed = this.elapsed;
@@ -2733,6 +2735,7 @@ export class ProceduralFaceRigController {
       this.smoothJawForward = prevJawForward;
       this.smoothUpperLidRad = prevUpperLidRad;
       this.smoothLowerLidRad = prevLowerLidRad;
+      this.smoothEyelidAngleRad = prevEyelidAngleRad;
       this.smoothEyeYaw = prevEyeYaw;
       this.smoothEyePitch = prevEyePitch;
       this.elapsed = prevElapsed;
@@ -3589,6 +3592,7 @@ export class ProceduralFaceRigController {
     const restLowerAngle = computeLowerLidAngle(cfg.lowerLidRest ?? 1.0);
     this.smoothUpperLidRad = restUpperAngle;
     this.smoothLowerLidRad = restLowerAngle;
+    this.smoothEyelidAngleRad = 0;
 
     const spawnOne = (
       side: 'L' | 'R',
@@ -3632,6 +3636,7 @@ export class ProceduralFaceRigController {
       const upperLid = new THREE.Mesh(upperLidGeo, this.eyelidMaterial!);
       upperLid.name = side === 'L' ? 'Eye_L_UpperLid' : 'Eye_R_UpperLid';
       upperLid.visible = cfg.showUpperLid !== false;
+      upperLid.rotation.order = 'ZXY';
       upperLid.rotation.x = restUpperAngle;
       upperLid.userData._isProceduralFaceMesh = true;
       group.add(upperLid);
@@ -3639,6 +3644,7 @@ export class ProceduralFaceRigController {
       const lowerLid = new THREE.Mesh(lowerLidGeo, this.eyelidMaterial!);
       lowerLid.name = side === 'L' ? 'Eye_L_LowerLid' : 'Eye_R_LowerLid';
       lowerLid.visible = cfg.showLowerLid !== false;
+      lowerLid.rotation.order = 'ZXY';
       lowerLid.rotation.x = restLowerAngle;
       lowerLid.userData._isProceduralFaceMesh = true;
       group.add(lowerLid);
@@ -5154,6 +5160,7 @@ export class ProceduralFaceRigController {
     let targetJawForward = 0;
     let targetUpperOpen = normalizedFace ? normalizedFace.upperLidOpen : 1;
     let targetLowerOpen = normalizedFace ? normalizedFace.lowerLidOpen : 1;
+    let targetEyelidAngle = normalizedFace ? normalizedFace.eyelidAngle : 0;
     let targetTongueTip = 0;
     let targetTongueLift = 0;
     let targetTongueOut = 0;
@@ -5184,6 +5191,10 @@ export class ProceduralFaceRigController {
         tp.lowerLidOpen !== undefined
           ? THREE.MathUtils.clamp(tp.lowerLidOpen, 0, 1.5)
           : fallbackTest.lowerLidOpen;
+      targetEyelidAngle =
+        tp.eyelidAngle !== undefined
+          ? THREE.MathUtils.clamp(tp.eyelidAngle, -1, 1)
+          : 0;
 
       activeExpressionFace = {
         ...DEFAULT_FACE,
@@ -5191,6 +5202,7 @@ export class ProceduralFaceRigController {
         eyeSquint: tp.eyeSquint ?? 0,
         upperLidOpen: targetUpperOpen,
         lowerLidOpen: targetLowerOpen,
+        eyelidAngle: targetEyelidAngle,
         eyeYaw: tp.eyeYaw,
         eyePitch: tp.eyePitch,
         browInner: tp.browInner ?? 0,
@@ -5569,17 +5581,29 @@ export class ProceduralFaceRigController {
 
     const targetUpperLid = computeUpperLidAngle(effUpperOpen);
     const targetLowerLid = computeLowerLidAngle(effLowerOpen);
+    const targetEyelidAngleRad =
+      THREE.MathUtils.degToRad(42) * THREE.MathUtils.clamp(targetEyelidAngle, -1, 1);
 
     this.smoothUpperLidRad = THREE.MathUtils.damp(this.smoothUpperLidRad, targetUpperLid, 26, safeDt);
     this.smoothLowerLidRad = THREE.MathUtils.damp(this.smoothLowerLidRad, targetLowerLid, 24, safeDt);
+    this.smoothEyelidAngleRad = THREE.MathUtils.damp(
+      this.smoothEyelidAngleRad,
+      targetEyelidAngleRad,
+      20,
+      safeDt
+    );
 
     for (let i = 0; i < this.eyeAssemblies.length; i++) {
       const eye = this.eyeAssemblies[i];
+      const lidSideSign = eye.side === 'L' ? 1 : -1;
+      const lidTiltZ = lidSideSign * this.smoothEyelidAngleRad;
       _qTmp.setFromAxisAngle(_axisY, this.smoothEyeYaw);
       _qAnchorWorld.setFromAxisAngle(_axisX, this.smoothEyePitch);
       eye.eyeball.quaternion.copy(_qTmp).multiply(_qAnchorWorld);
       eye.upperLid.rotation.x = this.smoothUpperLidRad;
+      eye.upperLid.rotation.z = lidTiltZ;
       eye.lowerLid.rotation.x = this.smoothLowerLidRad;
+      eye.lowerLid.rotation.z = lidTiltZ;
     }
 
     // 4. Procedural Tongue Vertex-Wave Deformation & Overall Size

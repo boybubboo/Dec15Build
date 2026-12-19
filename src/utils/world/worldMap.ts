@@ -974,3 +974,226 @@ export function createLandLevelFromTemplate(
     startPoint: { x: 0.5, y: 0.55 },
   };
 }
+
+/** Radius in meters for the cozy Movie Set forest glade island (~68m diameter). */
+export const MOVIE_SET_GLADE_RADIUS = 34;
+
+/**
+ * Builds the default "Movie Set" open-world scene: a cozy, small organic dot of
+ * land sized for staging a forest glade with room to sculpt and plant around it,
+ * pre-assigned to a single Land ("Movie Set") so it opens straight into Shape Your Land.
+ */
+export function buildMovieSetWorldMapAndLevel(levelId?: string): {
+  worldMap: WorldMapData;
+  level: GameLevel;
+} {
+  const resolvedLevelId = levelId ?? uid();
+  const worldMap = createEmptyWorldMap();
+  const wmSize = worldMap.gridSize;
+  const wmWidth = wmSize + 1;
+  const wmRadius = getWorldMapRadius(worldMap);
+  const wmStep = (2 * wmRadius) / wmSize;
+
+  const gladeEdgeRadius = (angle: number) =>
+    MOVIE_SET_GLADE_RADIUS +
+    2.6 * Math.sin(angle * 3 + 0.55) +
+    1.8 * Math.cos(angle * 5 - 0.8);
+
+  for (let row = 0; row <= wmSize; row++) {
+    const wz = -wmRadius + row * wmStep;
+    if (Math.abs(wz) > MOVIE_SET_GLADE_RADIUS + 8) continue;
+    const rowOff = row * wmWidth;
+    for (let col = 0; col <= wmSize; col++) {
+      const wx = -wmRadius + col * wmStep;
+      if (Math.abs(wx) > MOVIE_SET_GLADE_RADIUS + 8) continue;
+      const dist = Math.hypot(wx, wz);
+      const angle = Math.atan2(wz, wx);
+      if (dist <= gladeEdgeRadius(angle)) {
+        const idx = rowOff + col;
+        worldMap.landMask[idx] = 1;
+        worldMap.regionGrid[idx] = 1;
+      }
+    }
+  }
+
+  worldMap.regions = [
+    {
+      id: `region-${resolvedLevelId}`,
+      code: 1,
+      name: 'Movie Set',
+      colorHex: LAND_REGION_PALETTE[0],
+      levelId: resolvedLevelId,
+      origin: [0, 0],
+    },
+  ];
+  worldMap.revision = 2;
+
+  const terrain = syncLevelTerrainWithWorldMap(
+    createScratchOceanTerrain(),
+    worldMap,
+    1,
+    [0, 0]
+  );
+
+  // Sculpt a flat central forest clearing (r <= 13m) surrounded by gentle mossy knolls
+  // so characters stand cleanly at origin while the glade feels organic and ready to dress.
+  const tSize = terrain.size;
+  const tWidth = tSize + 1;
+  const tRadius = getTerrainRadius(terrain);
+  const tStep = (2 * tRadius) / tSize;
+  for (let row = 0; row <= tSize; row++) {
+    const vz = -tRadius + row * tStep;
+    if (Math.abs(vz) > MOVIE_SET_GLADE_RADIUS + 10) continue;
+    const rowOff = row * tWidth;
+    for (let col = 0; col <= tSize; col++) {
+      const vx = -tRadius + col * tStep;
+      if (Math.abs(vx) > MOVIE_SET_GLADE_RADIUS + 10) continue;
+      const idx = rowOff + col;
+      const curH = terrain.heights[idx];
+      if (curH <= IslandTerrain.waterLevel + 0.15) continue;
+
+      const dist = Math.hypot(vx, vz);
+      const angle = Math.atan2(vz, vx);
+      const edgeR = gladeEdgeRadius(angle);
+
+      if (dist <= 13) {
+        terrain.heights[idx] = IslandTerrain.baseTop;
+        terrain.layers[idx] = 0;
+      } else if (dist < edgeR - 2.5) {
+        const innerT = Math.min(1, Math.max(0, (dist - 13) / 9));
+        const outerT = Math.min(1, Math.max(0, (edgeR - 2.5 - dist) / 7));
+        const ringEnv = innerT * innerT * (3 - 2 * innerT) * (outerT * outerT * (3 - 2 * outerT));
+        const knoll =
+          0.32 +
+          0.38 * (0.5 + 0.5 * Math.sin(angle * 2 + 0.4)) +
+          0.24 * (0.5 + 0.5 * Math.cos(angle * 4 - 1.1));
+        terrain.heights[idx] = Number((IslandTerrain.baseTop + ringEnv * knoll).toFixed(3));
+        terrain.layers[idx] = dist > edgeR - 4.5 ? 1 : 0;
+      } else {
+        terrain.layers[idx] = 1;
+      }
+    }
+  }
+  terrain.revision = (terrain.revision ?? 1) + 1;
+
+  const level: GameLevel = {
+    id: resolvedLevelId,
+    name: 'Movie Set',
+    style: 'openWorld',
+    environmentType: 'openWorld',
+    visualStyle: 'painterlyPBR',
+    biome: 'forest',
+    sky: 'golden',
+    sunAngle: 42,
+    timeOfDay: 14.8,
+    autoCycleTime: false,
+    autoCycleSeasons: false,
+    fog: 0.08,
+    cloudDensity: 0.25,
+    cloudOpacity: 0.45,
+    volumetricFogEnabled: false,
+    godRaysEnabled: true,
+    atmosphericDust: 0.18,
+    hasStart: true,
+    hasPortal: false,
+    completeCondition: 'reachPortal',
+    requiredCount: 0,
+    objectives: [],
+    entities: [],
+    promotedVillagePieces: [],
+    terrain,
+    grass: {
+      enabled: true,
+      quality: 'ultra',
+      viewDistance: 68,
+      bladeHeight: 0.28,
+      bladeWidth: 0.028,
+      windWaveStrength: 0.85,
+      tipGlow: 0.55,
+      interactiveParting: true,
+    },
+    audio: {
+      mood: 'adventure',
+      coin: 'coin',
+      hit: 'hit',
+      door: 'creak',
+      portal: 'chime',
+      jump: 'jump',
+      step: 'step',
+    },
+    weather: 'none',
+    vistaPreset: 'none',
+    vistaDensity: 0,
+    vistaTreeDensity: 0,
+    vistaItems: [],
+    canopyEngine: buildCanopyConfigFromUserDefaults(undefined),
+    wind: 0.22,
+    canSwim: true,
+    notes: 'Cozy forest glade movie set.',
+    startPoint: { x: 0.5, y: 0.5 },
+  };
+
+  return { worldMap, level };
+}
+
+/**
+ * Returns true if the level is an open-world level that already has a sculpted/painted landmass.
+ */
+export function hasOpenWorldLandMass(
+  level: GameLevel | null | undefined,
+  worldMap?: WorldMapData | null
+): boolean {
+  if (!level) return false;
+  const env = level.environmentType ?? 'openWorld';
+  if (env !== 'openWorld') return false;
+  if (worldMap && worldMap.regions.length > 0) {
+    let landCount = 0;
+    for (let i = 0; i < worldMap.landMask.length; i++) {
+      if (worldMap.landMask[i] === 1) {
+        landCount++;
+        if (landCount >= 4) return true;
+      }
+    }
+  }
+  const heights = level.terrain?.heights;
+  if (heights && heights.length > 0) {
+    let aboveWater = 0;
+    for (let i = 0; i < heights.length; i++) {
+      if (heights[i] > IslandTerrain.waterLevel + 0.1) {
+        aboveWater++;
+        if (aboveWater >= 4) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a project is ready to open directly into 3D Shape Your Land
+ * (e.g., the single-land Movie Set open-world preset).
+ */
+export function getInitialOpenWorldLandScope(
+  project: GameProject | null | undefined
+): { ready: boolean; levelId: string | null; regionCode: number | null } {
+  const firstLevel = project?.levels?.[0];
+  if (!project || !firstLevel) return { ready: false, levelId: null, regionCode: null };
+  const env = firstLevel.environmentType ?? 'openWorld';
+  if (env !== 'openWorld') {
+    return { ready: true, levelId: firstLevel.id, regionCode: null };
+  }
+  const wm = project.worldMap;
+  if (
+    wm &&
+    wm.regions.length === 1 &&
+    wm.regions[0].levelId === firstLevel.id &&
+    hasOpenWorldLandMass(firstLevel, wm)
+  ) {
+    return {
+      ready: true,
+      levelId: firstLevel.id,
+      regionCode: wm.regions[0].code,
+    };
+  }
+  return { ready: false, levelId: null, regionCode: null };
+}
+

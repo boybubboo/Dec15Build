@@ -621,6 +621,8 @@ export interface FaceParams {
   upperLidOpen?: number;
   /** Independent lower eyelid openness (0 = raised to midline, 1 = relaxed open, 1.5 = wide dropped). */
   lowerLidOpen?: number;
+  /** Eyelid rotation angle around Z (-1 = uncertain/worried / \, 0 = level, +1 = displeased/stern \ /). */
+  eyelidAngle?: number;
   /** Inner eyebrow vertical offset (-1 = furrowed down, +1 = worried/sad lift). */
   browInner?: number;
   /** Middle eyebrow arch offset (-1 = pressed down, +1 = high arch). */
@@ -683,6 +685,7 @@ export const DEFAULT_FACE: Required<FaceParams> = {
   eyeSquint: 0,
   upperLidOpen: 1,
   lowerLidOpen: 1,
+  eyelidAngle: 0,
   browInner: 0,
   browMid: 0,
   browOuter: 0,
@@ -943,6 +946,7 @@ export const FACE_SLIDERS: FaceSliderDef[] = [
   { key: 'browOuter', label: 'Outer Brow', group: 'Brows', min: -1, max: 1, lo: 'Droop', hi: 'Lift' },
   { key: 'upperLidOpen', label: 'Upper Eyelid', group: 'Eyes', min: 0, max: 1.5, lo: 'Closed', hi: 'Wide' },
   { key: 'lowerLidOpen', label: 'Lower Eyelid', group: 'Eyes', min: 0, max: 1.5, lo: 'Raised / Closed', hi: 'Dropped' },
+  { key: 'eyelidAngle', label: 'Eyelid Angle', group: 'Eyes', min: -1, max: 1, lo: 'Uncertain', hi: 'Displeased' },
   { key: 'eyeYaw', label: 'Eye Gaze L / R', group: 'Eyes', min: -1, max: 1, lo: 'Left', hi: 'Right' },
   { key: 'eyePitch', label: 'Eye Gaze U / D', group: 'Eyes', min: -1, max: 1, lo: 'Down', hi: 'Up' },
   { key: 'mouthCornerY', label: 'Mouth Corners', group: 'Mouth', min: -1, max: 1, lo: 'Frown', hi: 'Smile' },
@@ -1025,6 +1029,7 @@ export function normalizeFaceParams(raw: Partial<FaceParams>): Required<FacePara
     eyeSquint: rawSquint,
     upperLidOpen,
     lowerLidOpen,
+    eyelidAngle: THREE.MathUtils.clamp(raw.eyelidAngle ?? DEFAULT_FACE.eyelidAngle, -1, 1),
     browInner,
     browMid,
     browOuter,
@@ -1109,6 +1114,7 @@ export function sampleKeys(keys: DirectorKey[], t: number): { face: FaceParams; 
     eyeSquint: lerp(fa.eyeSquint ?? 0, fb.eyeSquint ?? 0, k),
     upperLidOpen: lerp(fa.upperLidOpen, fb.upperLidOpen, k),
     lowerLidOpen: lerp(fa.lowerLidOpen, fb.lowerLidOpen, k),
+    eyelidAngle: lerp(fa.eyelidAngle ?? 0, fb.eyelidAngle ?? 0, k),
     browInner: lerp(fa.browInner ?? 0, fb.browInner ?? 0, k),
     browMid: lerp(fa.browMid ?? 0, fb.browMid ?? 0, k),
     browOuter: lerp(fa.browOuter ?? 0, fb.browOuter ?? 0, k),
@@ -1442,9 +1448,12 @@ interface ExternalEyeBoneBinding {
 interface ExternalEyelidBoneBinding {
   bone: THREE.Object3D;
   isUpper: boolean;
+  side: 1 | -1; // +1 = left (+X), -1 = right (-X)
   restQuat: THREE.Quaternion;
   /** Character +X axis in bone.parent local space (positive closes upper lid downward). */
   pitchAxisParent: THREE.Vector3;
+  /** Character +Z axis in bone.parent local space (roll axis for eyelid angle tilt). */
+  rollAxisParent: THREE.Vector3;
 }
 
 interface ExternalBrowBoneBinding {
@@ -1487,6 +1496,7 @@ const partCache = new WeakMap<
     sig: string;
     brows: FacePart[];
     eyes: FacePart[];
+    eyelidRotators: FacePart[];
     faceMorphs: ExternalFaceMorphBinding[];
     eyeBones: ExternalEyeBoneBinding[];
     eyelidBones: ExternalEyelidBoneBinding[];
@@ -1507,6 +1517,7 @@ function collectFaceParts(
   if (cached && cached.sig === sig) return cached;
   const brows: FacePart[] = [];
   const eyes: FacePart[] = [];
+  const eyelidRotators: FacePart[] = [];
   const faceMorphs: ExternalFaceMorphBinding[] = [];
   const eyeBones: ExternalEyeBoneBinding[] = [];
   const eyelidBones: ExternalEyelidBoneBinding[] = [];
@@ -1557,7 +1568,7 @@ function collectFaceParts(
     eyeBones.push({ bone, restQuat, yawAxisParent, pitchAxisParent });
   };
 
-  const bindEyelidBone = (bone: THREE.Object3D, isUpper: boolean) => {
+  const bindEyelidBone = (bone: THREE.Object3D, isUpper: boolean, sideOverride?: 1 | -1) => {
     if (seenLidBones.has(bone)) return;
     seenLidBones.add(bone);
     if (!bone.userData._voiceLidRestQuat) {
@@ -1568,7 +1579,14 @@ function collectFaceParts(
     parent.getWorldQuaternion(_eyeTmpParentQ);
     const qParentInv = _eyeTmpParentQ.clone().invert();
     const pitchAxisParent = _eyeCharX.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
-    eyelidBones.push({ bone, isUpper, restQuat, pitchAxisParent });
+    const rollAxisParent = _eyeCharZ.clone().applyQuaternion(_eyeTmpRootQ).applyQuaternion(qParentInv).normalize();
+    let side: 1 | -1 = sideOverride ?? 1;
+    if (!sideOverride) {
+      bone.getWorldPosition(wp);
+      const local = root.worldToLocal(wp.clone());
+      side = local.x >= 0 ? 1 : -1;
+    }
+    eyelidBones.push({ bone, isUpper, side, restQuat, pitchAxisParent, rollAxisParent });
   };
 
   const bindBrowBone = (bone: THREE.Object3D, sideOverride?: 1 | -1) => {
@@ -1614,19 +1632,19 @@ function collectFaceParts(
   }
   if (boneMap?.leftUpperEyelid) {
     const b = nodeByName.get(boneMap.leftUpperEyelid);
-    if (b) bindEyelidBone(b, true);
+    if (b) bindEyelidBone(b, true, 1);
   }
   if (boneMap?.rightUpperEyelid) {
     const b = nodeByName.get(boneMap.rightUpperEyelid);
-    if (b) bindEyelidBone(b, true);
+    if (b) bindEyelidBone(b, true, -1);
   }
   if (boneMap?.leftLowerEyelid) {
     const b = nodeByName.get(boneMap.leftLowerEyelid);
-    if (b) bindEyelidBone(b, false);
+    if (b) bindEyelidBone(b, false, 1);
   }
   if (boneMap?.rightLowerEyelid) {
     const b = nodeByName.get(boneMap.rightLowerEyelid);
-    if (b) bindEyelidBone(b, false);
+    if (b) bindEyelidBone(b, false, -1);
   }
   if (boneMap?.leftBrow) {
     const b = nodeByName.get(boneMap.leftBrow);
@@ -1755,8 +1773,9 @@ function collectFaceParts(
     }
 
     const isEye = /^CharEye_\d+$/.test(o.name);
+    const isEyelidRotate = /^CharEye_\d+_EyelidRotate$/.test(o.name);
     const isBrow = o.name.startsWith('CharEyebrow_');
-    if (!isEye && !isBrow) return;
+    if (!isEye && !isEyelidRotate && !isBrow) return;
     o.getWorldPosition(wp);
     const local = root.worldToLocal(wp.clone());
     const part: FacePart = {
@@ -1767,9 +1786,11 @@ function collectFaceParts(
       restScaleY: o.scale.y,
       unit: unitFor(o),
     };
-    (isEye ? eyes : brows).push(part);
+    if (isEye) eyes.push(part);
+    else if (isEyelidRotate) eyelidRotators.push(part);
+    else brows.push(part);
   });
-  const result = { sig, brows, eyes, faceMorphs, eyeBones, eyelidBones, browBones };
+  const result = { sig, brows, eyes, eyelidRotators, faceMorphs, eyeBones, eyelidBones, browBones };
   partCache.set(root, result);
   return result;
 }
@@ -1784,7 +1805,7 @@ export function applyVoiceFace(
     boneMap?: Partial<Record<RigBoneRole, string>>;
   }
 ): void {
-  const { brows, eyes, faceMorphs, eyeBones, eyelidBones, browBones } = collectFaceParts(
+  const { brows, eyes, eyelidRotators, faceMorphs, eyeBones, eyelidBones, browBones } = collectFaceParts(
     root,
     extra?.boneMap
   );
@@ -1795,6 +1816,7 @@ export function applyVoiceFace(
   const effectiveLowerOpen =
     nf.lowerLidOpen > 0.25 ? nf.lowerLidOpen * (1 - autoBlinkT * 0.96) : nf.lowerLidOpen;
   const effectiveEyeOpen = (effectiveUpperOpen + effectiveLowerOpen) * 0.5;
+  const lidAngleRad = THREE.MathUtils.degToRad(42) * nf.eyelidAngle;
 
   for (const b of brows) {
     b.node.position.y = b.restPosY + face.browRaise * b.unit * 0.55;
@@ -1802,6 +1824,9 @@ export function applyVoiceFace(
   }
   for (const e of eyes) {
     e.node.scale.y = e.restScaleY * THREE.MathUtils.clamp(effectiveEyeOpen, 0.04, 1.5);
+  }
+  for (const lr of eyelidRotators) {
+    lr.node.rotation.z = lr.restRotZ + lr.side * lidAngleRad;
   }
 
   const lookYaw = THREE.MathUtils.clamp((extra?.lookYaw ?? 0) + (face.eyeYaw ?? 0), -1, 1);
@@ -1825,18 +1850,21 @@ export function applyVoiceFace(
     }
   }
 
-  // Bone-driven eyelid blinking & independent upper/lower lid opening (ActorCore / extended facial rigs)
+  // Bone-driven eyelid blinking, independent upper/lower lid opening & eyelid angle tilt (ActorCore / extended facial rigs)
   if (eyelidBones.length > 0) {
     const closeUpperAmt = THREE.MathUtils.clamp(1 - effectiveUpperOpen, -0.45, 1);
     const closeLowerAmt = THREE.MathUtils.clamp(1 - effectiveLowerOpen, -0.45, 1);
+    const rollAmt = nf.eyelidAngle * 0.42;
     for (let i = 0; i < eyelidBones.length; i++) {
       const lid = eyelidBones[i];
       const angle = lid.isUpper ? closeUpperAmt * 0.52 : -closeLowerAmt * 0.26;
-      if (Math.abs(angle) < 1e-4) {
+      const roll = lid.side * rollAmt;
+      if (Math.abs(angle) < 1e-4 && Math.abs(roll) < 1e-4) {
         lid.bone.quaternion.copy(lid.restQuat);
       } else {
         _eyeQuatPitch.setFromAxisAngle(lid.pitchAxisParent, angle);
-        lid.bone.quaternion.copy(_eyeQuatPitch).multiply(lid.restQuat);
+        _eyeQuatDelta.setFromAxisAngle(lid.rollAxisParent, roll);
+        lid.bone.quaternion.copy(_eyeQuatDelta).multiply(_eyeQuatPitch).multiply(lid.restQuat);
       }
     }
   }

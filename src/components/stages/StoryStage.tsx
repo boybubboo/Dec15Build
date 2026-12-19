@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import JSZip from 'jszip';
 import { Pause, Play, X } from 'lucide-react';
 import {
   requestOpenContextualAiModal,
@@ -21,6 +22,7 @@ import {
   type StoryBeatMarker,
   type StoryCameraItem,
   type StoryCameraLookCue,
+  type StoryCinemaPresetId,
   type StoryFps,
   type StoryHandPose,
   type StoryLeftTab,
@@ -87,6 +89,18 @@ import {
   type StoryViewportActions,
 } from '../story/StoryViewport3D';
 import {
+  buildStoryExportFilename,
+  createDefaultStoryRenderExport,
+  downloadBlobUrl,
+  getVideoBitrate,
+  pickSupportedVideoMime,
+  resolveExportRange,
+  type StoryRenderExportSettings,
+  type StoryRenderProgress,
+  type StoryRenderResult,
+  type StoryStillPreviewResult,
+} from '../../three/story/storyCinemaExport';
+import {
   bakePropPhysicsKeyframes,
   buildDialoguePerformanceTrack,
   clampNum,
@@ -95,9 +109,12 @@ import {
   estimateDialogueDurationSec,
   evaluateDialoguePerformanceAtSec,
   formatFrameTimecode,
+  hasActiveCinemaPostEffects,
   resolveMotionChainSpans,
+  resolveStoryCinemaSettings,
   smoothKeyframesPath,
   STORY_BACKDROPS,
+  STORY_CINEMA_PRESETS,
   STORY_LOOK_PRESETS,
   STORY_PUPPET_PARTS,
   type StoryAssetPreviewTarget,
@@ -850,12 +867,18 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             nextWorldImported,
             currentLevel
           );
+          const matchedCinema = STORY_CINEMA_PRESETS.find((c) => c.id === preset.id);
           return {
             ...prev,
             worldImported: nextWorldImported,
             items: nextItems,
             cameras: nextCameras,
-            look: { ...prev.look, ...preset.patch, presetId: preset.id },
+            look: {
+              ...prev.look,
+              ...preset.patch,
+              presetId: preset.id,
+              ...(matchedCinema ? { cinema: { ...matchedCinema.cinema } } : {}),
+            },
             lights: prev.lights.map((l, idx) =>
               idx === 0 || l.id === 'light_key_sun' || l.id === 'key_light'
                 ? {
@@ -873,6 +896,354 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     },
     [currentLevel, updateStoryScene]
   );
+
+  const handleApplyCinemaPreset = useCallback(
+    (presetId: StoryCinemaPresetId) => {
+      const def = STORY_CINEMA_PRESETS.find((p) => p.id === presetId);
+      if (!def) return;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          look: {
+            ...prev.look,
+            ...(def.lookExtras ?? {}),
+            cinema: { ...def.cinema },
+          },
+        }),
+        { label: `Cinema Look: ${def.label}` }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  // Phase 4: Offline Single-Frame Still Preview & Deterministic Cinema Video Export
+  const [renderExportSettings, setRenderExportSettings] = useState<StoryRenderExportSettings>(
+    () => createDefaultStoryRenderExport(),
+  );
+  const [stillPreview, setStillPreview] = useState<StoryStillPreviewResult | null>(null);
+  const [isRenderingStill, setIsRenderingStill] = useState(false);
+  const [renderProgress, setRenderProgress] = useState<StoryRenderProgress | null>(null);
+  const [renderResult, setRenderResult] = useState<StoryRenderResult | null>(null);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const cancelVideoRenderRef = useRef(false);
+  const renderResultUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    renderResultUrlRef.current = renderResult?.url ?? null;
+  }, [renderResult]);
+
+  useEffect(() => {
+    return () => {
+      cancelVideoRenderRef.current = true;
+      if (renderResultUrlRef.current) {
+        URL.revokeObjectURL(renderResultUrlRef.current);
+      }
+    };
+  }, []);
+
+  const handleUpdateRenderExportSettings = useCallback(
+    (patch: Partial<StoryRenderExportSettings>) => {
+      setRenderExportSettings((prev) => ({ ...prev, ...patch }));
+      setRenderError(null);
+    },
+    [],
+  );
+
+  const handleClearRenderResult = useCallback(() => {
+    setRenderResult((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
+
+  const handlePreviewStill = useCallback(async () => {
+    const actions = viewportActionsRef.current;
+    if (!actions || isRenderingStill || renderProgress) return;
+    setIsPlaying(false);
+    setRenderError(null);
+    setIsRenderingStill(true);
+    try {
+      const result = await actions.renderCinemaStill(renderExportSettings, playheadRef.current);
+      if (!result) {
+        setRenderError('Viewport is still warming up. Please try again in a moment.');
+        return;
+      }
+      setStillPreview(result);
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Failed to render still preview.');
+    } finally {
+      setIsRenderingStill(false);
+    }
+  }, [isRenderingStill, renderExportSettings, renderProgress]);
+
+  const handleCancelVideoRender = useCallback(() => {
+    cancelVideoRenderRef.current = true;
+  }, []);
+
+  const handleStartVideoRender = useCallback(async () => {
+    const actions = viewportActionsRef.current;
+    if (!actions || isRenderingStill || renderProgress) return;
+
+    setIsPlaying(false);
+    setRenderError(null);
+    cancelVideoRenderRef.current = false;
+
+    const settings = renderExportSettings;
+    const savedPlayhead = playheadRef.current;
+    const clipDuration = Math.max(0.25, sceneState.duration || 5);
+    const range = resolveExportRange(settings, clipDuration);
+    const fps = settings.fps;
+    const totalFrames = Math.max(1, Math.round(range.durationSec * fps));
+    const dtSec = 1 / fps;
+    const shutterSpanNorm = (dtSec * 0.5) / clipDuration;
+    const startedAt = performance.now();
+
+    const session = actions.beginOfflineRenderSession(settings);
+    if (!session) {
+      setRenderError('Viewport is busy or not ready yet. Please try again in a moment.');
+      return;
+    }
+
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = session.width;
+    exportCanvas.height = session.height;
+
+    const baseTitle = sceneState.activeCameraId && sceneState.activeCameraId !== 'studio'
+      ? sceneState.cameras.find((c) => c.id === sceneState.activeCameraId)?.name ?? 'story-movie'
+      : 'story-movie';
+
+    let stream: MediaStream | null = null;
+    let recorder: MediaRecorder | null = null;
+
+    setRenderProgress({
+      phase: 'preparing',
+      currentFrame: 0,
+      totalFrames,
+      percent: 1,
+      elapsedSec: 0,
+      etaSec: 0,
+      width: session.width,
+      height: session.height,
+    });
+
+    try {
+      if (settings.format === 'pngZip') {
+        const zip = new JSZip();
+        const folder = zip.folder('frames') ?? zip;
+        const padLen = Math.max(4, String(totalFrames).length);
+
+        for (let i = 0; i < totalFrames; i++) {
+          if (cancelVideoRenderRef.current) break;
+          const tSec = range.startSec + i * dtSec;
+          const tNorm = Math.max(0, Math.min(1, tSec / clipDuration));
+
+          await session.renderFrame({
+            playheadNorm: tNorm,
+            targetCanvas: exportCanvas,
+            durationSec: clipDuration,
+            dtSec,
+            samples: settings.motionBlurSamples,
+            shutterSpanNorm,
+            warmupFrames: i === 0 ? 2 : 0,
+            allowCameraBreath: true,
+          });
+
+          const blob = await new Promise<Blob | null>((resolve) =>
+            exportCanvas.toBlob(resolve, 'image/png'),
+          );
+          if (blob) {
+            folder.file(`frame_${String(i + 1).padStart(padLen, '0')}.png`, blob);
+          }
+
+          const elapsedSec = (performance.now() - startedAt) / 1000;
+          const avgPerFrame = elapsedSec / (i + 1);
+          const etaSec = Math.max(0, avgPerFrame * (totalFrames - (i + 1)));
+          setRenderProgress({
+            phase: 'rendering',
+            currentFrame: i + 1,
+            totalFrames,
+            percent: ((i + 1) / totalFrames) * 90,
+            elapsedSec,
+            etaSec,
+            width: session.width,
+            height: session.height,
+          });
+          setPlayhead(tNorm);
+        }
+
+        if (cancelVideoRenderRef.current) return;
+
+        setRenderProgress({
+          phase: 'zipping',
+          currentFrame: totalFrames,
+          totalFrames,
+          percent: 94,
+          elapsedSec: (performance.now() - startedAt) / 1000,
+          etaSec: 0,
+          width: session.width,
+          height: session.height,
+        });
+
+        const zipBlob = await zip.generateAsync({ type: 'blob' });
+        const url = URL.createObjectURL(zipBlob);
+        const filename = buildStoryExportFilename(baseTitle, 'zip');
+        setRenderResult((prev) => {
+          if (prev?.url) URL.revokeObjectURL(prev.url);
+          return {
+            url,
+            filename,
+            format: 'pngZip',
+            mimeType: 'application/zip',
+            width: session.width,
+            height: session.height,
+            fps,
+            frameCount: totalFrames,
+            durationSec: range.durationSec,
+            sizeBytes: zipBlob.size,
+            elapsedSec: (performance.now() - startedAt) / 1000,
+          };
+        });
+        downloadBlobUrl(url, filename);
+      } else {
+        const mimeInfo = pickSupportedVideoMime(settings.format);
+        const bitrate = getVideoBitrate(settings.quality);
+
+        // Zero-frame-drop captureStream(0) + manual requestFrame() per rendered frame
+        stream = exportCanvas.captureStream(0);
+        const videoTrack = stream.getVideoTracks()[0] as MediaStreamTrack & {
+          requestFrame?: () => void;
+        };
+        const supportsManualFrame = typeof videoTrack?.requestFrame === 'function';
+        if (!supportsManualFrame) {
+          stream.getTracks().forEach((t) => t.stop());
+          stream = exportCanvas.captureStream(fps);
+        }
+
+        const chunks: Blob[] = [];
+        try {
+          recorder = new MediaRecorder(stream, {
+            mimeType: mimeInfo.mimeType,
+            videoBitsPerSecond: bitrate,
+          });
+        } catch {
+          recorder = new MediaRecorder(stream);
+        }
+
+        const stoppedPromise = new Promise<void>((resolve) => {
+          if (!recorder) return resolve();
+          recorder.onstop = () => resolve();
+        });
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.start(Math.max(100, Math.round(1000 / Math.max(1, fps))));
+
+        for (let i = 0; i < totalFrames; i++) {
+          if (cancelVideoRenderRef.current) break;
+          const tSec = range.startSec + i * dtSec;
+          const tNorm = Math.max(0, Math.min(1, tSec / clipDuration));
+
+          await session.renderFrame({
+            playheadNorm: tNorm,
+            targetCanvas: exportCanvas,
+            durationSec: clipDuration,
+            dtSec,
+            samples: settings.motionBlurSamples,
+            shutterSpanNorm,
+            warmupFrames: i === 0 ? 2 : 0,
+            allowCameraBreath: true,
+          });
+
+          if (supportsManualFrame) {
+            videoTrack.requestFrame?.();
+            // Brief yield so the encoder consumes each frame cleanly without dropping
+            await new Promise<void>((resolve) => setTimeout(resolve, Math.round(1000 / fps)));
+          } else {
+            await new Promise<void>((resolve) => setTimeout(resolve, Math.round(1000 / fps)));
+          }
+
+          const elapsedSec = (performance.now() - startedAt) / 1000;
+          const avgPerFrame = elapsedSec / (i + 1);
+          const etaSec = Math.max(0, avgPerFrame * (totalFrames - (i + 1)));
+          setRenderProgress({
+            phase: 'rendering',
+            currentFrame: i + 1,
+            totalFrames,
+            percent: ((i + 1) / totalFrames) * 95,
+            elapsedSec,
+            etaSec,
+            width: session.width,
+            height: session.height,
+          });
+          setPlayhead(tNorm);
+        }
+
+        setRenderProgress({
+          phase: 'encoding',
+          currentFrame: totalFrames,
+          totalFrames,
+          percent: 98,
+          elapsedSec: (performance.now() - startedAt) / 1000,
+          etaSec: 0,
+          width: session.width,
+          height: session.height,
+        });
+
+        if (recorder.state !== 'inactive') {
+          recorder.stop();
+        }
+        await stoppedPromise;
+
+        if (cancelVideoRenderRef.current) return;
+
+        const outMime = recorder.mimeType || mimeInfo.mimeType;
+        const blob = new Blob(chunks, { type: outMime });
+        const url = URL.createObjectURL(blob);
+        const filename = buildStoryExportFilename(baseTitle, mimeInfo.extension);
+        setRenderResult((prev) => {
+          if (prev?.url) URL.revokeObjectURL(prev.url);
+          return {
+            url,
+            filename,
+            format: mimeInfo.extension,
+            mimeType: outMime,
+            width: session.width,
+            height: session.height,
+            fps,
+            frameCount: totalFrames,
+            durationSec: range.durationSec,
+            sizeBytes: blob.size,
+            elapsedSec: (performance.now() - startedAt) / 1000,
+            usedFallbackMime: mimeInfo.usedFallback,
+          };
+        });
+        downloadBlobUrl(url, filename);
+      }
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Video export failed.');
+    } finally {
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          // ignore
+        }
+      }
+      stream?.getTracks().forEach((t) => t.stop());
+      session.dispose();
+      setPlayhead(savedPlayhead);
+      setRenderProgress(null);
+      cancelVideoRenderRef.current = false;
+    }
+  }, [
+    isRenderingStill,
+    renderExportSettings,
+    renderProgress,
+    sceneState.activeCameraId,
+    sceneState.cameras,
+    sceneState.duration,
+  ]);
 
   const activeCameraIdRef = useRef(sceneState.activeCameraId);
   activeCameraIdRef.current = sceneState.activeCameraId;
@@ -4220,94 +4591,158 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               true
             )
           }
-          onEditWorldFromStory={
-            currentLevel
-              ? () => {
-                  const livePose = viewportActionsRef.current?.getCameraPose();
-                  const activeCam =
-                    sceneState.activeCameraId !== 'studio'
-                      ? sceneState.cameras.find((c) => c.id === sceneState.activeCameraId)
-                      : undefined;
-                  const camPos: [number, number, number] = livePose?.position ??
-                    activeCam?.position ?? [4.8, 3.2, 6.2];
-                  const camTarget: [number, number, number] = livePose?.target ??
-                    activeCam?.target ?? [0, 1.0, 0];
-                  const camFov = livePose?.fov ?? activeCam?.fov ?? 45;
-                  const refTerrainY = sampleStoryWorldGroundY(
-                    currentLevel,
-                    camTarget[0],
-                    camTarget[2]
-                  );
+          onEditWorldFromStory={() => {
+            const { level: targetLevel, regionCode } = store.ensureMovieSetWorldForStory();
+            if (!targetLevel) return;
 
-                  const bridgeItems: StoryWorldBridgeItem[] = [];
-                  for (const item of sceneState.items) {
-                    if (item.kind === 'audio' || !item.visible || item.parentItemId) continue;
-                    const tr = evaluateLayeredItemTransform(item, playhead, sceneState.duration);
-                    const keepFeetPlanted =
-                      item.kind === 'character' ? item.keepFeetPlanted !== false : true;
-                    const plantedY = resolvePlantedWorldY({
-                      worldImported: true,
-                      level: currentLevel,
-                      baseX: tr.position[0],
-                      baseY: tr.position[1],
-                      baseZ: tr.position[2],
-                      worldX: tr.position[0],
-                      worldZ: tr.position[2],
-                      keepFeetPlanted,
-                    });
-                    const gndY = sampleStoryWorldGroundY(
-                      currentLevel,
-                      tr.position[0],
-                      tr.position[2],
-                      plantedY
-                    );
-                    const elevationAboveTerrain = Math.max(0, plantedY - gndY);
-                    const evalMotion =
-                      item.kind === 'character'
-                        ? evaluateLayeredCharacterMotionAndFace(
-                            item,
-                            playhead,
-                            sceneState.duration
-                          )
-                        : null;
-                    bridgeItems.push({
-                      id: item.id,
-                      name: item.name,
-                      subtitle: item.subtitle,
-                      kind: item.kind,
-                      position: [tr.position[0], plantedY, tr.position[2]],
-                      rotationDeg: [...tr.rotationDeg] as [number, number, number],
-                      scale: [...tr.scale] as [number, number, number],
-                      keepFeetPlanted,
-                      elevationAboveTerrain,
-                      animSlot:
-                        item.kind === 'character'
-                          ? evalMotion?.slot ?? item.animSlot
-                          : undefined,
-                      puppetPose:
-                        item.kind === 'character'
-                          ? evalMotion?.puppetPose ?? item.puppetPose
-                          : undefined,
-                      actorTarget: item.actorTarget,
-                      customAssetId: item.customAssetId,
-                      entityKind: item.entityKind,
-                      styleTint: item.styleTint,
-                    });
-                  }
+            const livePose = viewportActionsRef.current?.getCameraPose();
+            const activeCam =
+              sceneState.activeCameraId !== 'studio'
+                ? sceneState.cameras.find((c) => c.id === sceneState.activeCameraId)
+                : undefined;
+            const rawCamPos: [number, number, number] = livePose?.position ??
+              activeCam?.position ?? [4.8, 3.2, 6.2];
+            const rawCamTarget: [number, number, number] = livePose?.target ??
+              activeCam?.target ?? [0, 1.0, 0];
+            const camFov = livePose?.fov ?? activeCam?.fov ?? 45;
 
-                  store.openWorldFromStory({
-                    levelId: currentLevel.id,
-                    camera: {
-                      position: camPos,
-                      target: camTarget,
-                      fov: camFov,
-                      refTerrainY,
-                    },
-                    items: bridgeItems,
-                  });
-                }
-              : undefined
-          }
+            const refTerrainY = sampleStoryWorldGroundY(
+              targetLevel,
+              rawCamTarget[0],
+              rawCamTarget[2]
+            );
+            const wasWorldImported = sceneState.worldImported;
+            const switchedLevel = Boolean(currentLevel && targetLevel.id !== currentLevel.id);
+            const prevGroundY = wasWorldImported
+              ? sampleStoryWorldGroundY(currentLevel, rawCamTarget[0], rawCamTarget[2])
+              : 0;
+            const verticalShiftY =
+              !wasWorldImported || switchedLevel ? refTerrainY - prevGroundY : 0;
+            const camPos: [number, number, number] = [
+              rawCamPos[0],
+              Math.round((rawCamPos[1] + verticalShiftY) * 1000) / 1000,
+              rawCamPos[2],
+            ];
+            const camTarget: [number, number, number] = [
+              rawCamTarget[0],
+              Math.round((rawCamTarget[1] + verticalShiftY) * 1000) / 1000,
+              rawCamTarget[2],
+            ];
+
+            const normalizeItemsToTargetLevel = (items: typeof sceneState.items) => {
+              if (!wasWorldImported) {
+                return regroundStoryItemsForWorldToggle(items, false, true, targetLevel);
+              }
+              if (switchedLevel) {
+                const flatItems = regroundStoryItemsForWorldToggle(
+                  items,
+                  true,
+                  false,
+                  currentLevel
+                );
+                return regroundStoryItemsForWorldToggle(flatItems, false, true, targetLevel);
+              }
+              return items;
+            };
+
+            const normalizeCamerasToTargetLevel = (cams: typeof sceneState.cameras) => {
+              if (!wasWorldImported) {
+                return shiftStoryCamerasForWorldToggle(cams, false, true, targetLevel);
+              }
+              if (switchedLevel) {
+                const flatCams = shiftStoryCamerasForWorldToggle(
+                  cams,
+                  true,
+                  false,
+                  currentLevel
+                );
+                return shiftStoryCamerasForWorldToggle(flatCams, false, true, targetLevel);
+              }
+              return cams;
+            };
+
+            const effectiveItems = normalizeItemsToTargetLevel(sceneState.items);
+
+            if (!wasWorldImported || switchedLevel) {
+              updateStoryScene(
+                (prev) => ({
+                  ...prev,
+                  worldImported: true,
+                  items: normalizeItemsToTargetLevel(prev.items),
+                  cameras: normalizeCamerasToTargetLevel(prev.cameras),
+                }),
+                true
+              );
+            }
+
+            const bridgeItems: StoryWorldBridgeItem[] = [];
+            for (const item of effectiveItems) {
+              if (item.kind === 'audio' || !item.visible || item.parentItemId) continue;
+              const tr = evaluateLayeredItemTransform(item, playhead, sceneState.duration);
+              const keepFeetPlanted =
+                item.kind === 'character' ? item.keepFeetPlanted !== false : true;
+              const plantedY = resolvePlantedWorldY({
+                worldImported: true,
+                level: targetLevel,
+                baseX: tr.position[0],
+                baseY: tr.position[1],
+                baseZ: tr.position[2],
+                worldX: tr.position[0],
+                worldZ: tr.position[2],
+                keepFeetPlanted,
+              });
+              const gndY = sampleStoryWorldGroundY(
+                targetLevel,
+                tr.position[0],
+                tr.position[2],
+                plantedY
+              );
+              const elevationAboveTerrain = Math.max(0, plantedY - gndY);
+              const evalMotion =
+                item.kind === 'character'
+                  ? evaluateLayeredCharacterMotionAndFace(
+                      item,
+                      playhead,
+                      sceneState.duration
+                    )
+                  : null;
+              bridgeItems.push({
+                id: item.id,
+                name: item.name,
+                subtitle: item.subtitle,
+                kind: item.kind,
+                position: [tr.position[0], plantedY, tr.position[2]],
+                rotationDeg: [...tr.rotationDeg] as [number, number, number],
+                scale: [...tr.scale] as [number, number, number],
+                keepFeetPlanted,
+                elevationAboveTerrain,
+                animSlot:
+                  item.kind === 'character'
+                    ? evalMotion?.slot ?? item.animSlot
+                    : undefined,
+                puppetPose:
+                  item.kind === 'character'
+                    ? evalMotion?.puppetPose ?? item.puppetPose
+                    : undefined,
+                actorTarget: item.actorTarget,
+                customAssetId: item.customAssetId,
+                entityKind: item.entityKind,
+                styleTint: item.styleTint,
+              });
+            }
+
+            store.openWorldFromStory({
+              levelId: targetLevel.id,
+              regionCode,
+              camera: {
+                position: camPos,
+                target: camTarget,
+                fov: camFov,
+                refTerrainY,
+              },
+              items: bridgeItems,
+            });
+          }}
           showGrid={sceneState.showGrid}
           onToggleGrid={() =>
             updateStoryScene((prev) => ({ ...prev, showGrid: !prev.showGrid }))
@@ -4318,11 +4753,6 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           onTogglePanMode={() => setPanMode((p) => !p)}
           onZoomIn={() => viewportActionsRef.current?.zoomBy(0.8)}
           onZoomOut={() => viewportActionsRef.current?.zoomBy(1.25)}
-          selectedCharacterName={selectedCharacterName}
-          viewportStats={viewportStats}
-          playhead={playhead}
-          duration={sceneState.duration}
-          fps={sceneState.fps ?? 30}
           canUndo={store.canUndo}
           canRedo={store.canRedo}
           undoLabel={store.undoLabel}
@@ -4330,6 +4760,13 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           onUndo={store.undo}
           onRedo={store.redo}
           onOpenAiDirector={() => requestOpenContextualAiModal('story')}
+          isRenderPanelOpen={modifyContext?.kind === 'renderSettings'}
+          cinemaActive={hasActiveCinemaPostEffects(resolveStoryCinemaSettings(sceneState.look))}
+          onToggleRenderPanel={() =>
+            setModifyContext((prev) =>
+              prev?.kind === 'renderSettings' ? null : { kind: 'renderSettings' }
+            )
+          }
           isPreviewMode={isPreviewMode}
           onTogglePreviewMode={handleTogglePreviewMode}
         />
@@ -4669,6 +5106,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onUpdateCamera={handleUpdateCamera}
             onUserOrbitStart={() => setActiveViewAngle(null)}
             onStatsChange={setViewportStats}
+            viewportStats={viewportStats}
+            selectedCharacterName={selectedCharacterName}
             selectedPuppetPart={selectedPuppetPart}
             onSelectPuppetPart={handleSelectPuppetPart}
             onUpdatePuppetJoint={handleUpdatePuppetJoint}
@@ -5012,6 +5451,20 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   viewportActionsRef.current?.frameCameraPreset(patch.cameraFraming);
                 }
               }}
+              onUpdateLook={handleUpdateLook}
+              onApplyCinemaPreset={handleApplyCinemaPreset}
+              renderExportSettings={renderExportSettings}
+              stillPreview={stillPreview}
+              isRenderingStill={isRenderingStill}
+              renderProgress={renderProgress}
+              renderResult={renderResult}
+              renderError={renderError}
+              onUpdateRenderExportSettings={handleUpdateRenderExportSettings}
+              onPreviewStill={handlePreviewStill}
+              onClearStillPreview={() => setStillPreview(null)}
+              onStartVideoRender={handleStartVideoRender}
+              onCancelVideoRender={handleCancelVideoRender}
+              onClearRenderResult={handleClearRenderResult}
             />
           )}
         </div>

@@ -933,6 +933,21 @@ export const SoundEffectOptions: { id: SoundEffect; title: string; symbol: strin
 
 export const TemplateLibrary: GameTemplate[] = [
   {
+    id: 'movieSet',
+    name: 'Movie Set',
+    symbol: 'film.fill',
+    colorHex: '#20B46A',
+    blurb: 'Cozy open-world forest glade dot of land, pre-assigned as a single land for staging movie scenes.',
+    category: 'worlds',
+    prototypeType: 'Movie Set Glade',
+    biomeLabel: 'Forest Glade',
+    highlights: [
+      'Intimate ~68m forest glade with flat central stage & mossy perimeter knolls',
+      'Pre-assigned to one single Land so it opens straight in Shape Your Land',
+      'Synced seamlessly with Story Mode cast & camera framing',
+    ],
+  },
+  {
     id: 'floatingIsland',
     name: 'Open World',
     symbol: 'sun.max.fill',

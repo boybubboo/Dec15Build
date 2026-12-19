@@ -17,8 +17,10 @@ import type {
   StoryBeatMarker,
   StoryCameraItem,
   StoryCameraLookCue,
+  StoryCinemaPresetId,
   StoryHandPose,
   StoryLightItem,
+  StoryLookSettings,
   StoryMotionChainStep,
   StoryPbrChannelPreview,
   StoryPbrMaterialSlot,
@@ -51,6 +53,13 @@ import {
   StoryRightVisemeSection,
 } from './rightPanel/StoryRightMediaAndFaceSection';
 import { StoryRightPuppetPartSection } from './rightPanel/StoryRightPuppetPartSection';
+import { StoryRightRenderSection } from './rightPanel/StoryRightRenderSection';
+import type {
+  StoryRenderExportSettings,
+  StoryRenderProgress,
+  StoryRenderResult,
+  StoryStillPreviewResult,
+} from '../../three/story/storyCinemaExport';
 import { StoryRightSceneItemSection } from './rightPanel/StoryRightSceneItemSection';
 import {
   StoryRightAnimLayerSection,
@@ -163,6 +172,20 @@ interface StoryRightPanelProps {
   onResetSpringBoneChain?: (charId: string, chainId: string) => void;
   onDeleteSpringBoneChain?: (charId: string, chainId: string) => void;
   onDoneEditingSpringBone?: () => void;
+  onUpdateLook?: (patch: Partial<StoryLookSettings>) => void;
+  onApplyCinemaPreset?: (presetId: StoryCinemaPresetId) => void;
+  renderExportSettings?: StoryRenderExportSettings;
+  stillPreview?: StoryStillPreviewResult | null;
+  isRenderingStill?: boolean;
+  renderProgress?: StoryRenderProgress | null;
+  renderResult?: StoryRenderResult | null;
+  renderError?: string | null;
+  onUpdateRenderExportSettings?: (patch: Partial<StoryRenderExportSettings>) => void;
+  onPreviewStill?: () => void;
+  onClearStillPreview?: () => void;
+  onStartVideoRender?: () => void;
+  onCancelVideoRender?: () => void;
+  onClearRenderResult?: () => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -242,6 +265,20 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onResetSpringBoneChain,
   onDeleteSpringBoneChain,
   onDoneEditingSpringBone,
+  onUpdateLook,
+  onApplyCinemaPreset,
+  renderExportSettings,
+  stillPreview,
+  isRenderingStill,
+  renderProgress,
+  renderResult,
+  renderError,
+  onUpdateRenderExportSettings,
+  onPreviewStill,
+  onClearStillPreview,
+  onStartVideoRender,
+  onCancelVideoRender,
+  onClearRenderResult,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [smoothStrength, setSmoothStrength] = useState(
@@ -313,7 +350,10 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   }, [activeCharacter]);
 
   const faceStudioActive =
-    isFaceTabActive && Boolean(activeCharacter) && resolvedContext?.kind !== 'viseme';
+    isFaceTabActive &&
+    Boolean(activeCharacter) &&
+    resolvedContext?.kind !== 'viseme' &&
+    resolvedContext?.kind !== 'renderSettings';
 
   const contextHeaderLabel = useMemo((): { name: string; type: string } => {
     if (faceStudioActive) {
@@ -385,6 +425,8 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         const chain = targetChar?.springBoneChains?.find((c) => c.id === resolvedContext.chainId);
         return { name: chain?.name ?? 'Spring Chain', type: 'Spring Bone' };
       }
+      case 'renderSettings':
+        return { name: 'Render Studio', type: 'Cinema Render' };
       default:
         return { name: 'Properties', type: 'Inspector' };
     }
@@ -629,6 +671,28 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             />
           );
         })()}
+        {!faceStudioActive &&
+          resolvedContext?.kind === 'renderSettings' &&
+          onUpdateLook &&
+          onApplyCinemaPreset && (
+            <StoryRightRenderSection
+              sceneState={sceneState}
+              onUpdateLook={onUpdateLook}
+              onApplyCinemaPreset={onApplyCinemaPreset}
+              renderExportSettings={renderExportSettings}
+              stillPreview={stillPreview}
+              isRenderingStill={isRenderingStill}
+              renderProgress={renderProgress}
+              renderResult={renderResult}
+              renderError={renderError}
+              onUpdateRenderExportSettings={onUpdateRenderExportSettings}
+              onPreviewStill={onPreviewStill}
+              onClearStillPreview={onClearStillPreview}
+              onStartVideoRender={onStartVideoRender}
+              onCancelVideoRender={onCancelVideoRender}
+              onClearRenderResult={onClearRenderResult}
+            />
+          )}
       </div>
     </aside>
   );

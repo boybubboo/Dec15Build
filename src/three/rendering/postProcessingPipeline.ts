@@ -58,6 +58,7 @@ import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
 import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
 import { bilateralBlur } from 'three/addons/tsl/display/BilateralBlurNode.js';
 import { boxBlur } from 'three/addons/tsl/display/boxBlur.js';
+import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { resolvePostProcessingConfig } from '../../data/postProcessingPresets';
 import type { PostProcessingConfig } from '../../types/maker';
 import { isIOSDevice } from './webglUtils';
@@ -76,9 +77,20 @@ export interface VolumetricFogRenderConfig {
   inscatterColor?: THREE.Color;
 }
 
+export interface CinemaOpticsRenderConfig {
+  halationEnabled?: boolean;
+  halationIntensity?: number; // 0..1.2
+  depthMistEnabled?: boolean;
+  depthMistDensity?: number; // 0..1.2
+  depthMistColor?: THREE.Color;
+  filmGrainEnabled?: boolean;
+  filmGrainIntensity?: number; // 0..0.22
+}
+
 export interface PostProcessingRenderContext {
   config?: PostProcessingConfig;
   volumetricFog?: VolumetricFogRenderConfig;
+  cinemaOptics?: CinemaOpticsRenderConfig;
   sunLight?: THREE.DirectionalLight;
   waterLevel?: number;
   dofFocusOverride?: number;
@@ -300,6 +312,12 @@ export class PostProcessingPipeline {
   private readonly uVolFogColor = uniform(new THREE.Color('#B8CDE0'));
   private readonly uVolFogInscatterColor = uniform(new THREE.Color('#FFE8BC'));
 
+  // Phase 3 Cinema Optics: 35mm Halation/Pro-Mist, Atmospheric Depth Mist & Film Grain
+  private readonly uHalationIntensity = uniform(0.0);
+  private readonly uDepthMistDensity = uniform(0.0);
+  private readonly uDepthMistColor = uniform(new THREE.Color('#A8C7B8'));
+  private readonly uFilmGrainIntensity = uniform(0.0);
+
   // Reusable zero-GC math scratch vectors
   private readonly _sunDir = new THREE.Vector3();
   private readonly _sunWorld = new THREE.Vector3();
@@ -308,6 +326,7 @@ export class PostProcessingPipeline {
   private readonly _drawingSize = new THREE.Vector2();
   private readonly _defaultFogCol = new THREE.Color('#B8CDE0');
   private readonly _defaultInscatterCol = new THREE.Color('#FFE8BC');
+  private readonly _defaultMistCol = new THREE.Color('#A8C7B8');
 
   constructor(
     renderer: WebGPURenderer,
@@ -418,7 +437,9 @@ export class PostProcessingPipeline {
     // Custom final TSL pass performs AgX / ACES Filmic + linear-to-sRGB + Color Grading cleanly
     pipeline.outputColorTransform = false;
 
-    const scenePass = pass(this.scene, this.camera);
+    // Explicit { samples: 0 } keeps scenePass single-sampled (sampleCount = 1) through PassNode.setup()
+    // and compileAsync(), preventing WebGPU CopyTextureToTexture sample-count (4 vs 1) errors on depth.
+    const scenePass = pass(this.scene, this.camera, { samples: 0 });
     if (renderScale < 0.999) {
       scenePass.setResolutionScale(renderScale);
     }
@@ -503,6 +524,23 @@ export class PostProcessingPipeline {
       const fsrRaw = fsr1(sceneColorTex, this.uSharpenAmount, false) as unknown as ResizablePassLike;
       fsr1Pass = fsrRaw;
       beautyColorTex = (fsrRaw.getTextureNode ? fsrRaw.getTextureNode() : fsrRaw) as unknown as ReturnType<
+        typeof scenePass.getTextureNode
+      >;
+    }
+
+    // Physical Cinema Bokeh Depth of Field (runs in linear HDR before bloom & AgX tone mapping
+    // so out-of-focus specular highlights expand into creamy circular bokeh discs)
+    let dofPass: ResizablePassLike | null = null;
+    if (enableDof) {
+      const rawDof = dof(
+        beautyColorTex,
+        scenePass.getViewZNode(),
+        this.uDofFocus,
+        this.uDofFocalLength,
+        this.uDofBokehScale
+      );
+      dofPass = rawDof as unknown as ResizablePassLike;
+      beautyColorTex = convertToTexture(rawDof) as unknown as ReturnType<
         typeof scenePass.getTextureNode
       >;
     }
@@ -598,6 +636,10 @@ export class PostProcessingPipeline {
     const uSaturation = this.uSaturation;
     const uTemperature = this.uTemperature;
     const uTint = this.uTint;
+    const uHalationIntensity = this.uHalationIntensity;
+    const uDepthMistDensity = this.uDepthMistDensity;
+    const uDepthMistColor = this.uDepthMistColor;
+    const uFilmGrainIntensity = this.uFilmGrainIntensity;
     const uHighlightsWarmth = this.uHighlightsWarmth;
     const uShadowsCoolness = this.uShadowsCoolness;
     const uVignette = this.uVignette;
@@ -895,25 +937,44 @@ export class PostProcessingPipeline {
         col.assign(mix(col, uwCol, clamp(uUnderwaterBlend, 0.0, 1.0)));
       });
 
-      // 0d. Depth-Occluded Volumetric Sun Shafts (6-tap gentle-dithered radial scatter toward sun)
+      // 0c-3. Cinematic Atmospheric Depth Mist (foreground stays crisp while mid/far woodland gains feature-film depth)
+      If(uDepthMistDensity.greaterThan(0.001), () => {
+        const isSkyPixel = isBackgroundDepth(centerDepth);
+        const mistViewPos = getViewPosition(
+          uvCoord,
+          select(isSkyPixel, float(0.996), centerDepth),
+          uCamProjInv
+        );
+        const mistDist = clamp(length(mistViewPos), float(0.0), float(90.0));
+        // Protect hero subject in the first ~3.2m so character faces remain contrast-rich
+        const distBeyondHero = max(float(0.0), mistDist.sub(3.2));
+        const mistFactor = float(1.0).sub(exp(distBeyondHero.mul(uDepthMistDensity).mul(-0.048)));
+        const skySoftCap = select(isSkyPixel, float(0.45), float(0.84));
+        const mistMix = clamp(mistFactor.mul(smoothstep(float(2.4), float(10.5), mistDist)), float(0.0), skySoftCap);
+        const warmMistTone = mix(uDepthMistColor, mix(uSunColor, uDepthMistColor, 0.55), 0.22);
+        col.assign(mix(col, warmMistTone, mistMix));
+      });
+
+      // 0d. Depth-Occluded Volumetric Sun Shafts (12-tap IGN-dithered radial scatter toward sun)
       If(uGodRaysEnabled.greaterThan(0.5).and(uGodRaysIntensity.greaterThan(0.001)).and(uSunVisibility.greaterThan(0.005)), () => {
         const toSun = uSunScreenPos.sub(uvCoord);
         const aspectVec = vec2(uAspect, 1.0);
         const sunDist = length(toSun.mul(aspectVec));
-        const jitter = interleavedGradientNoise(screenCoordinate.xy).mul(0.12);
+        const jitter = interleavedGradientNoise(screenCoordinate.xy).mul(0.085);
         const shaftAccum = float(0.0).toVar();
         const decay = float(1.0).toVar();
-        Loop({ start: int(0), end: int(6), type: 'int', condition: '<' }, ({ i }) => {
-          const t = float(i).add(0.44).add(jitter).div(6.0).mul(0.82);
+        Loop({ start: int(0), end: int(12), type: 'int', condition: '<' }, ({ i }) => {
+          const t = float(i).add(0.45).add(jitter).div(12.0).mul(0.88);
           const sampleUv = clamp(uvCoord.add(toSun.mul(t)), vec2(0.002), vec2(0.998));
           const dSample = sceneDepthTex.sample(sampleUv).r;
-          const skyMask = smoothstep(0.993, 0.9992, dSample);
+          const skyMask = smoothstep(0.992, 0.9992, dSample);
           shaftAccum.addAssign(skyMask.mul(decay));
-          decay.mulAssign(0.78);
+          decay.mulAssign(0.86);
         });
-        const radialFalloff = exp(sunDist.mul(-1.85)).mul(float(1.0).sub(smoothstep(0.82, 1.45, sunDist)));
-        const godRayEnergy = shaftAccum.div(3.1).mul(radialFalloff).mul(uSunVisibility).mul(uGodRaysIntensity);
-        col.addAssign(uSunColor.mul(godRayEnergy).mul(0.58));
+        const radialFalloff = exp(sunDist.mul(-1.62)).mul(float(1.0).sub(smoothstep(0.85, 1.55, sunDist)));
+        const godRayEnergy = shaftAccum.div(5.2).mul(radialFalloff).mul(uSunVisibility).mul(uGodRaysIntensity);
+        const warmDustTint = mix(uSunColor, vec3(1.0, 0.9, 0.72), 0.25);
+        col.addAssign(warmDustTint.mul(godRayEnergy).mul(0.64));
       });
 
       // Add optional Bloom contribution in linear HDR space (only wired when Bloom is enabled)
@@ -922,6 +983,25 @@ export class PostProcessingPipeline {
           col.addAssign(bloomPass.rgb);
         });
       }
+
+      // 0e. 35mm Film Halation & Black Pro-Mist Highlight Diffusion (in linear HDR before AgX tone mapping)
+      If(uHalationIntensity.greaterThan(0.001), () => {
+        const haloStep = vec2(float(0.0052).div(max(0.75, uAspect)), float(0.0052));
+        const h1 = beautyColorTex.sample(clamp(uvCoord.add(haloStep.mul(vec2(1.0, 0.65))), vec2(0.002), vec2(0.998))).rgb;
+        const h2 = beautyColorTex.sample(clamp(uvCoord.add(haloStep.mul(vec2(-1.0, 0.65))), vec2(0.002), vec2(0.998))).rgb;
+        const h3 = beautyColorTex.sample(clamp(uvCoord.add(haloStep.mul(vec2(0.65, -1.0))), vec2(0.002), vec2(0.998))).rgb;
+        const h4 = beautyColorTex.sample(clamp(uvCoord.add(haloStep.mul(vec2(-0.65, -1.0))), vec2(0.002), vec2(0.998))).rgb;
+        const avgNbr = h1.add(h2).add(h3).add(h4).mul(0.25);
+        const nbrLuma = dot(avgNbr, vec3(0.2126, 0.7152, 0.0722));
+        const brightEdge = max(vec3(0.0), avgNbr.sub(vec3(0.62))).mul(smoothstep(0.52, 1.35, nbrLuma));
+        // Classic Kodak film halation leaks warm amber-red around sunlit edges + soft Pro-Mist silk veil
+        const halationBleed = brightEdge.mul(vec3(1.0, 0.36, 0.14)).mul(0.46);
+        const proMistVeil = avgNbr.mul(smoothstep(0.28, 1.25, nbrLuma)).mul(0.14);
+        col.addAssign(halationBleed.add(proMistVeil).mul(uHalationIntensity));
+        if (bloomPass) {
+          col.addAssign(bloomPass.rgb.mul(vec3(0.95, 0.32, 0.12)).mul(uHalationIntensity).mul(0.32));
+        }
+      });
 
       // 1. Optical sun lens flare + horizontal anamorphic highlight streak in linear HDR
       If(uFlareEnabled.greaterThan(0.5).and(uFlareIntensity.greaterThan(0.001)), () => {
@@ -1083,11 +1163,26 @@ export class PostProcessingPipeline {
         col.mulAssign(clamp(vig, 0.06, 1.0));
       });
 
+      // 6. Organic 35mm Cinema Film Grain (luminance-weighted & temporally jittered)
+      If(uFilmGrainIntensity.greaterThan(0.001), () => {
+        const grainSeed = vec2(
+          fract(uTime.mul(17.31)).mul(131.0),
+          fract(uTime.mul(23.17)).mul(197.0)
+        );
+        const nFine = interleavedGradientNoise(screenCoordinate.xy.add(grainSeed)).sub(0.5);
+        const nSoft = interleavedGradientNoise(screenCoordinate.xy.mul(0.5).add(grainSeed.mul(1.37))).sub(0.5);
+        const grain = nFine.mul(0.62).add(nSoft.mul(0.38));
+        const gLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        // Photographic silver-halide response: richest in midtones, gentle in deep shadows & bright sky
+        const lumaMask = smoothstep(0.02, 0.24, gLuma).mul(float(1.0).sub(smoothstep(0.65, 1.0, gLuma).mul(0.58)));
+        const grainTint = vec3(1.04, 1.0, 0.94);
+        col.assign(clamp(col.add(grainTint.mul(grain).mul(uFilmGrainIntensity).mul(0.85).mul(lumaMask)), 0.0, 1.0));
+      });
+
       return vec4(col, baseTexel.a);
     })();
 
     let postNode: any = finalOutputNode;
-    const dofPass: ResizablePassLike | null = null;
 
     if (enableLut) {
       postNode = lut3D(postNode, texture3D(this.lutDataTexture), 16, this.uLutIntensity);
@@ -1147,6 +1242,7 @@ export class PostProcessingPipeline {
     this.ssgiPass?.setSize(scaledW, scaledH);
     this.giBlurPass?.setSize(scaledW, scaledH);
     this.sssPass?.setSize(scaledW, scaledH);
+    this.dofPass?.setSize(scaledW, scaledH);
     this.sharpenPass?.setSize(scaledW, scaledH);
     this.lastAppliedScaledW = scaledW;
     this.lastAppliedScaledH = scaledH;
@@ -1205,7 +1301,8 @@ export class PostProcessingPipeline {
   private resolveFlags(
     config?: PostProcessingConfig,
     volumetricFog?: VolumetricFogRenderConfig,
-    sunLight?: THREE.DirectionalLight
+    sunLight?: THREE.DirectionalLight,
+    cinemaOptics?: CinemaOpticsRenderConfig
   ): {
     cfg: ReturnType<typeof resolvePostProcessingConfig>;
     masterPostOn: boolean;
@@ -1225,6 +1322,9 @@ export class PostProcessingPipeline {
     caRequested: boolean;
     godRaysOn: boolean;
     volFogOn: boolean;
+    halationOn: boolean;
+    depthMistOn: boolean;
+    filmGrainOn: boolean;
     anyEffectActive: boolean;
     sunLight: THREE.DirectionalLight | null;
   } {
@@ -1256,7 +1356,6 @@ export class PostProcessingPipeline {
     // - SSGI requires normalView MRT + rg11b10ufloat-renderable targets which exceed WebGPU inter-stage / MRT limits on multi-layer terrain & tree shaders.
     // - SSS Contact Shadows triggered a synchronous 2.7s Frame-1 pipeline rebuild when sunLight attached after precompileAsync.
     // - FSR1/TAAU scenePass.setResolutionScale(<1.0) conflicts with viewportSharedTexture water refraction and drops opaque terrain/tree draws.
-    void cfg.dofEnabled;
     void cfg.upscaleMode;
     void cfg.ssgiEnabled;
     void cfg.contactShadowsEnabled;
@@ -1274,7 +1373,13 @@ export class PostProcessingPipeline {
     const renderScale = 1.0;
     const resolvedSunLight: THREE.DirectionalLight | null = null;
     const sssRequested = false;
-    const dofRequested = false;
+    const dofRequested =
+      masterPostOn &&
+      !isIOS &&
+      !this.dofFailed &&
+      !PostProcessingPipeline.dofGloballyUnsupported &&
+      Boolean(cfg.dofEnabled) &&
+      (cfg.dofBokehScale ?? 2.4) > 0.05;
     const lutRequested =
       masterPostOn &&
       !isIOS &&
@@ -1303,9 +1408,18 @@ export class PostProcessingPipeline {
       !isIOS &&
       (volumetricFog?.enabled ?? cfg.volumetricFogEnabled ?? true) &&
       (volumetricFog?.density ?? cfg.volumetricFogDensity ?? 1.0) > 0.005;
+    const halationOn =
+      !isIOS && Boolean(cinemaOptics?.halationEnabled) && (cinemaOptics?.halationIntensity ?? 0) > 0.005;
+    const depthMistOn =
+      !isIOS && Boolean(cinemaOptics?.depthMistEnabled) && (cinemaOptics?.depthMistDensity ?? 0) > 0.005;
+    const filmGrainOn =
+      !isIOS && Boolean(cinemaOptics?.filmGrainEnabled) && (cinemaOptics?.filmGrainIntensity ?? 0) > 0.002;
     const anyEffectActive =
       !isIOS &&
       (volFogOn ||
+        halationOn ||
+        depthMistOn ||
+        filmGrainOn ||
         (masterPostOn &&
           (bloomRequested ||
             cfg.lensFlareEnabled ||
@@ -1342,6 +1456,9 @@ export class PostProcessingPipeline {
       caRequested,
       godRaysOn,
       volFogOn,
+      halationOn,
+      depthMistOn,
+      filmGrainOn,
       anyEffectActive,
       sunLight: resolvedSunLight,
     };
@@ -1573,7 +1690,12 @@ export class PostProcessingPipeline {
 
   public render(ctx: PostProcessingRenderContext): void {
     if (this.disposed) return;
-    const resolved = this.resolveFlags(ctx.config, ctx.volumetricFog, ctx.sunLight);
+    const resolved = this.resolveFlags(
+      ctx.config,
+      ctx.volumetricFog,
+      ctx.sunLight,
+      ctx.cinemaOptics
+    );
     const {
       cfg,
       masterPostOn,
@@ -1593,6 +1715,9 @@ export class PostProcessingPipeline {
       caRequested,
       godRaysOn,
       volFogOn,
+      halationOn,
+      depthMistOn,
+      filmGrainOn,
       anyEffectActive,
       sunLight,
     } = resolved;
@@ -1668,12 +1793,12 @@ export class PostProcessingPipeline {
       this.uSharpenAmount.value = sharpenRequested || fsr1Requested ? 2.0 - sharpStr * 1.85 : 2.0;
       this.uDofFocus.value = THREE.MathUtils.clamp(
         ctx.dofFocusOverride ?? cfg.dofFocusDistance ?? 18.0,
-        1.0,
+        0.5,
         250.0
       );
-      this.uDofFocalLength.value = THREE.MathUtils.clamp(cfg.dofFocalLength ?? 24.0, 2.0, 120.0);
+      this.uDofFocalLength.value = THREE.MathUtils.clamp(cfg.dofFocalLength ?? 3.4, 0.5, 45.0);
       this.uDofBokehScale.value = dofRequested
-        ? THREE.MathUtils.clamp(cfg.dofBokehScale ?? 3.5, 0.0, 8.0)
+        ? THREE.MathUtils.clamp(cfg.dofBokehScale ?? 2.4, 0.0, 8.0)
         : 0.0;
       this.uLutIntensity.value = lutRequested
         ? THREE.MathUtils.clamp(cfg.lutIntensity ?? 0.65, 0.0, 1.0)
@@ -1696,14 +1821,27 @@ export class PostProcessingPipeline {
       // 0c. Tone mapping curve (1.0 = AgX, 0.0 = ACES Filmic)
       this.uToneMappingMode.value = cfg.toneMapping === 'aces' ? 0.0 : 1.0;
 
-      // 0d. Volumetric 3D ray-marched height fog uniforms (also populate camera matrices for underwater scatter)
+      // 0d. Volumetric 3D ray-marched height fog uniforms (also populate camera matrices for underwater scatter & cinema depth mist)
       this.uVolFogEnabled.value = volFogOn ? 1.0 : 0.0;
-      if (volFogOn || this.uUnderwaterBlend.value > 0.001) {
+      if (volFogOn || depthMistOn || this.uUnderwaterBlend.value > 0.001) {
         this.camera.updateMatrixWorld();
         this.uCamWorldMatrix.value.copy(this.camera.matrixWorld);
         this.uCamProjInv.value.copy(this.camera.projectionMatrixInverse);
         this.uCamPos.value.copy(this.camera.position);
       }
+
+      // 0d-2. Phase 3 Cinema Optics: Film Halation/Pro-Mist, Atmospheric Depth Mist & 35mm Film Grain
+      const co = ctx.cinemaOptics;
+      this.uHalationIntensity.value = halationOn
+        ? THREE.MathUtils.clamp(co?.halationIntensity ?? 0.45, 0, 1.4)
+        : 0.0;
+      this.uDepthMistDensity.value = depthMistOn
+        ? THREE.MathUtils.clamp(co?.depthMistDensity ?? 0.35, 0, 1.4)
+        : 0.0;
+      this.uDepthMistColor.value.copy(co?.depthMistColor ?? this._defaultMistCol);
+      this.uFilmGrainIntensity.value = filmGrainOn
+        ? THREE.MathUtils.clamp(co?.filmGrainIntensity ?? 0.06, 0, 0.25)
+        : 0.0;
       if (volFogOn) {
         const vf = ctx.volumetricFog;
         this.uVolFogDensity.value = THREE.MathUtils.clamp(
