@@ -1608,7 +1608,7 @@ export const StoryRightRenderSection: React.FC<StoryRightRenderSectionProps> = (
         {stillPreview && (
           <div className="rounded-lg overflow-hidden border-2 border-[#365B43] bg-[#0B140E] space-y-1.5 pb-1.5">
             <div
-              className="relative w-full bg-black overflow-hidden cursor-pointer group"
+              className="relative w-full mx-auto bg-black overflow-hidden cursor-pointer group"
               style={{
                 aspectRatio: `${stillPreview.width} / ${stillPreview.height}`,
                 maxHeight: 170,

@@ -94,12 +94,20 @@ export function syncStoryCinemaMaterialUniforms(
   u.uGroundBounceColor.value.set(cinema.groundBounceColor || '#5A7D3A');
 }
 
+const EYELID_RE =
+  /(?:eyelid|(?:upper|lower|top|bot|bottom|left|right|eye)[_\-\s]?lid|(?:^|[^a-z])lid(?=$|[^a-z]|[A-Z])|blink|eyecap|eye[_\-\s]?cap)/i;
 const EYE_INCLUDE_RE = /(eye|cornea|iris|sclera|pupil|eyeball)/i;
-const EYE_EXCLUDE_RE = /(eyelid|eyebrow|eyelash|brow|lash|socket|glass|frame|rim|spectacle)/i;
+const EYE_EXCLUDE_RE =
+  /(?:eyelid|(?:upper|lower|top|bot|bottom|left|right|eye)[_\-\s]?lid|(?:^|[^a-z])lid(?=$|[^a-z]|[A-Z])|blink|eyecap|eye[_\-\s]?cap|eyebrow|eyelash|brow|lash|socket|glass|frame|rim|spectacle)/i;
 const FUR_CLOTH_RE =
   /(fur|coat|tuft|fuzz|plume|mane|wool|fleece|velvet|felt|cape|cloak|tunic|shirt|pants|trouser|dress|skirt|hood|hat|scarf|hair|brow|lash|tail|wing|feather|cloth|fabric|vest|sleeve|collar|glove|mitten|leaf|foliage|petal)/i;
 const RIGID_RE =
   /(teeth|tooth|fang|claw|nail|horn|antler|metal|buckle|armor|armour|sword|shield|glass|lens|frame|shoe|boot|sole|belt|button|gem|jewel|crown|blade|staff|wand|wood|bark|rock|stone)/i;
+
+function isEyelidObject(mesh: THREE.Mesh, mat: THREE.Material): boolean {
+  const combined = `${mesh.name || ''} ${mesh.parent?.name || ''} ${mat.name || ''}`;
+  return EYELID_RE.test(combined);
+}
 
 /**
  * Classifies a character mesh/material so skin receives warm SSS, fur/fabric receives
@@ -323,7 +331,7 @@ function copyStandardPropsToPhysicalNode(
  * and Wet Cornea Eye clearcoat. Completely idempotent and safe with `applyMaterialLookOverrides`.
  */
 export function upgradeStoryCharacterCinemaMaterials(root: THREE.Object3D): void {
-  const upgradedMap = new Map<THREE.Material, MeshPhysicalNodeMaterial>();
+  const upgradedMap = new Map<string, MeshPhysicalNodeMaterial>();
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -343,13 +351,15 @@ export function upgradeStoryCharacterCinemaMaterials(root: THREE.Object3D): void
         (rawMat as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial;
       if (!isStdOrPhys) return rawMat;
 
-      const role = classifyStoryCharacterMaterialRole(mesh, rawMat);
+      const isEyelid = isEyelidObject(mesh, rawMat);
+      const role = isEyelid ? 'skin' : classifyStoryCharacterMaterialRole(mesh, rawMat);
       if (role === 'rigid') {
         rawMat.userData.__storyCinemaRole = 'rigid';
         return rawMat;
       }
 
-      const existing = upgradedMap.get(rawMat);
+      const cacheKey = `${rawMat.uuid}::${role}::${isEyelid ? 'lid' : 'std'}`;
+      const existing = upgradedMap.get(cacheKey);
       if (existing) {
         changed = true;
         return existing;
@@ -363,12 +373,23 @@ export function upgradeStoryCharacterCinemaMaterials(root: THREE.Object3D): void
             );
 
       phys.userData.__storyCinemaRole = role;
+      phys.userData.__storyCinemaIsEyelid = isEyelid;
       phys.userData.__storyCinemaBaseClearcoat = phys.clearcoat ?? 0;
       phys.userData.__storyCinemaBaseClearcoatRoughness = phys.clearcoatRoughness ?? 0.1;
       phys.userData.__storyCinemaBaseSheen = phys.sheen ?? 0;
       phys.userData.__storyCinemaBaseSheenRoughness = phys.sheenRoughness ?? 0.85;
       phys.userData.__storyCinemaBaseEnv = phys.envMapIntensity ?? 1;
-      phys.userData.__storyCinemaBaseRoughness = phys.roughness ?? 0.65;
+      phys.userData.__storyCinemaBaseRoughness = isEyelid
+        ? Math.max(phys.roughness ?? 0.86, 0.86)
+        : phys.roughness ?? 0.65;
+
+      if (isEyelid) {
+        phys.clearcoat = 0;
+        phys.clearcoatRoughness = 1.0;
+        phys.roughness = Math.max(phys.roughness ?? 0.86, 0.86);
+        phys.metalness = 0;
+        phys.envMapIntensity = Math.min(phys.envMapIntensity ?? 1, 0.55);
+      }
 
       const extraNode = getRoleCinemaEmissiveNode(role);
       const prevEmissive = phys.emissiveNode;
@@ -380,12 +401,16 @@ export function upgradeStoryCharacterCinemaMaterials(root: THREE.Object3D): void
 
       const roughDelta = getRoleCinemaRoughnessDeltaNode(role);
       if (roughDelta && !phys.roughnessNode) {
-        phys.roughnessNode = clamp(materialRoughness.add(roughDelta), 0.14, 0.98);
+        phys.roughnessNode = clamp(
+          materialRoughness.add(roughDelta),
+          isEyelid ? 0.78 : 0.14,
+          0.98
+        );
       }
       phys.needsUpdate = true;
 
       if (phys !== rawMat) {
-        upgradedMap.set(rawMat, phys);
+        upgradedMap.set(cacheKey, phys);
         changed = true;
       }
       return phys;
@@ -418,7 +443,7 @@ export function applyStoryCharacterCinemaPhysicalProps(
       const role = m.userData?.__storyCinemaRole as StoryCinemaMaterialRole | undefined;
       if (!role) continue;
 
-      if (role === 'eye') {
+      if (role === 'eye' && !m.userData?.__storyCinemaIsEyelid) {
         const baseCc = (m.userData.__storyCinemaBaseClearcoat as number) ?? 0;
         const baseCcR = (m.userData.__storyCinemaBaseClearcoatRoughness as number) ?? 0.1;
         const baseEnv = (m.userData.__storyCinemaBaseEnv as number) ?? 1;
@@ -427,6 +452,15 @@ export function applyStoryCharacterCinemaPhysicalProps(
         m.clearcoatRoughness = wetEyesOn ? 0.035 : baseCcR;
         m.envMapIntensity = wetEyesOn ? Math.max(baseEnv, 1.45) : baseEnv;
         m.roughness = wetEyesOn ? Math.min(baseR, 0.12) : baseR;
+      } else if (m.userData?.__storyCinemaIsEyelid) {
+        const baseEnv = (m.userData.__storyCinemaBaseEnv as number) ?? 1;
+        const baseR = (m.userData.__storyCinemaBaseRoughness as number) ?? 0.86;
+        m.clearcoat = 0;
+        m.clearcoatRoughness = 1.0;
+        m.metalness = 0;
+        m.roughness = Math.max(baseR, 0.86);
+        m.envMapIntensity = Math.min(baseEnv, 0.55);
+        m.sheen = 0;
       } else if (role === 'furCloth') {
         const baseSheen = (m.userData.__storyCinemaBaseSheen as number) ?? 0;
         const baseSheenR = (m.userData.__storyCinemaBaseSheenRoughness as number) ?? 0.85;

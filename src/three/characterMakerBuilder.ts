@@ -4924,26 +4924,28 @@ export function buildCharacterRigAndMesh(
       polygonOffsetUnits: -4,
     }),
     botLidMat: new THREE.MeshStandardMaterial({
+      name: 'eyelid_lower_mat',
       color: cfg.eyelidColor,
       roughness: doc.detailMaterials?.body
-        ? ext.detailMaterials.body.roughness
+        ? Math.max(ext.detailMaterials.body.roughness, 0.82)
         : doc.materialFinish === 'glossySlime'
           ? 0.18
-          : 0.62,
-      metalness: doc.detailMaterials?.body ? ext.detailMaterials.body.metalness : 0.02,
+          : 0.86,
+      metalness: doc.detailMaterials?.body ? ext.detailMaterials.body.metalness : 0.0,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -4,
       polygonOffsetUnits: -8,
     }),
     topLidMat: new THREE.MeshStandardMaterial({
+      name: 'eyelid_upper_mat',
       color: cfg.eyelidColor,
       roughness: doc.detailMaterials?.body
-        ? ext.detailMaterials.body.roughness
+        ? Math.max(ext.detailMaterials.body.roughness, 0.82)
         : doc.materialFinish === 'glossySlime'
           ? 0.18
-          : 0.62,
-      metalness: doc.detailMaterials?.body ? ext.detailMaterials.body.metalness : 0.02,
+          : 0.86,
+      metalness: doc.detailMaterials?.body ? ext.detailMaterials.body.metalness : 0.0,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -5,
@@ -5122,6 +5124,7 @@ export function buildCharacterRigAndMesh(
         new THREE.SphereGeometry(1.088, 32, 20, 0, Math.PI * 2, 0, Math.PI * 0.5),
         mats.topLidMat
       );
+      topLidShell.name = 'eyelid_upper';
       topLidShell.castShadow = false;
       topLidPivot.add(topLidShell);
       if (ext.humanoidStyle === 'stylized') {
@@ -5165,6 +5168,7 @@ export function buildCharacterRigAndMesh(
           new THREE.SphereGeometry(1.068, 32, 20, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
           mats.botLidMat
         );
+        botLidShell.name = 'eyelid_lower';
         botLidPivot.add(botLidShell);
         eyelidFrame.add(botLidPivot);
         eyelidsOut.push({

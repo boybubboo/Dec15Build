@@ -134,6 +134,7 @@ import {
   type StoryRenderExportSettings,
   type StoryStillPreviewResult,
 } from '../../three/story/storyCinemaExport';
+import { solveHumanLookAtChain } from '../../three/story/storyLookAtSolver';
 import {
   computePinPathPlanPreview,
   DEFAULT_CHARACTER_PIN_METRICS,
@@ -1645,6 +1646,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       }
     >;
     collisionCooldowns: Map<string, number>;
+    lookFollowStates: Map<
+      string,
+      {
+        torsoYaw: number;
+        torsoPitch: number;
+        torsoRoll: number;
+      }
+    >;
     lightGroups: Map<
       string,
       {
@@ -2115,7 +2124,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         if (refs.offlineRenderBusy) return null;
 
         const rendererAny = refs.renderer as unknown as {
-          backend?: { device?: { limits?: { maxTextureDimension2D?: number }; queue?: { onSubmittedWorkDone?: () => Promise<void> } } };
+          backend?: { device?: { limits?: { maxTextureDimension2D?: number } } };
           getContext?: () => WebGL2RenderingContext | WebGLRenderingContext | null;
         };
         let maxTex = 3840;
@@ -2195,25 +2204,49 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           });
         };
 
-        const waitGpuFlush = async () => {
-          const queueDone = rendererAny.backend?.device?.queue?.onSubmittedWorkDone;
-          if (typeof queueDone === 'function') {
-            try {
-              await queueDone.call(rendererAny.backend?.device?.queue);
-              return;
-            } catch {
-              // fallback to raf yield
+        const yieldFrame = () =>
+          new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              resolve();
+            };
+            requestAnimationFrame(finish);
+            window.setTimeout(finish, 120);
+          });
+
+        // Tiny 4x4 probe canvas detects cleared/transparent swapchain readbacks without stalling GPU
+        const probeCanvas = document.createElement('canvas');
+        probeCanvas.width = 4;
+        probeCanvas.height = 4;
+        const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+        const hasVisiblePixels = (canvas: HTMLCanvasElement): boolean => {
+          if (!probeCtx || canvas.width <= 0 || canvas.height <= 0) return true;
+          try {
+            probeCtx.clearRect(0, 0, 4, 4);
+            probeCtx.drawImage(canvas, 0, 0, 4, 4);
+            const data = probeCtx.getImageData(0, 0, 4, 4).data;
+            for (let i = 3; i < data.length; i += 4) {
+              if (data[i] > 8) return true;
             }
+            return false;
+          } catch {
+            return true;
           }
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         };
 
         refs.offlineRenderBusy = true;
-        refs.camera.aspect = dims.aspect;
-        refs.camera.updateProjectionMatrix();
-        refs.renderer.setPixelRatio(1);
-        refs.renderer.setSize(dims.internalWidth, dims.internalHeight, false);
-        refs.postPipeline?.setSize(dims.internalWidth, dims.internalHeight);
+        try {
+          refs.camera.aspect = dims.aspect;
+          refs.camera.updateProjectionMatrix();
+          refs.renderer.setPixelRatio(1);
+          refs.renderer.setSize(dims.internalWidth, dims.internalHeight, false);
+          refs.postPipeline?.setSize(dims.internalWidth, dims.internalHeight);
+        } catch (err) {
+          refs.offlineRenderBusy = false;
+          throw err;
+        }
 
         let disposed = false;
 
@@ -2246,17 +2279,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             const safeDuration = Math.max(0.25, durationSec);
             const srcCanvas = refs.renderer.domElement;
 
-            // Warmup passes settle temporal buffers (TRAA / SSGI / GTAO / shadows) before capturing
+            // Warmup passes settle resized swapchain & temporal buffers (TRAA / SSGI / GTAO / shadows)
             for (let w = 0; w < safeWarmup; w++) {
               refs.offlinePlayheadNorm = playheadNorm;
               refs.offlineElapsedSec = playheadNorm * safeDuration;
               refs.offlineAllowBreath = allowCameraBreath;
               hideEditorOverlays();
               refs.executeOfflineFrame(dtSec, allowCameraBreath);
-              await waitGpuFlush();
+              await yieldFrame();
             }
 
             ctx2d.save();
+            ctx2d.clearRect(0, 0, dims.width, dims.height);
             ctx2d.imageSmoothingEnabled = true;
             ctx2d.imageSmoothingQuality = 'high';
             ctx2d.globalCompositeOperation = 'source-over';
@@ -2272,11 +2306,34 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               refs.offlineAllowBreath = allowCameraBreath;
               hideEditorOverlays();
               refs.executeOfflineFrame(dtSec / safeSamples, allowCameraBreath);
-              await waitGpuFlush();
 
-              // Running mean accumulation handles both SSAA downsampling and motion blur
+              // CRITICAL: Copy synchronously in the same JS turn BEFORE any await,
+              // otherwise WebGPU swapchain / WebGL (preserveDrawingBuffer: false) clears the buffer.
               ctx2d.globalAlpha = s === 0 ? 1 : 1 / (s + 1);
               ctx2d.drawImage(srcCanvas, 0, 0, dims.width, dims.height);
+
+              // If the post-processing draw produced an empty transparent frame, retry with direct render
+              if (s === 0 && !hasVisiblePixels(targetCanvas)) {
+                try {
+                  if (refs.renderer.getRenderTarget() !== null) {
+                    refs.renderer.setRenderTarget(null);
+                  }
+                  if (refs.renderer.getMRT() !== null) {
+                    refs.renderer.setMRT(null);
+                  }
+                  hideEditorOverlays();
+                  refs.renderer.render(refs.scene, refs.camera);
+                  ctx2d.globalAlpha = 1;
+                  ctx2d.clearRect(0, 0, dims.width, dims.height);
+                  ctx2d.drawImage(srcCanvas, 0, 0, dims.width, dims.height);
+                } catch {
+                  // handled by caller visibility check
+                }
+              }
+
+              if (s + 1 < safeSamples) {
+                await yieldFrame();
+              }
             }
 
             ctx2d.restore();
@@ -2284,22 +2341,35 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           dispose: () => {
             if (disposed) return;
             disposed = true;
-            refs.offlinePlayheadNorm = null;
-            refs.offlineElapsedSec = null;
-            refs.offlineAllowBreath = false;
-            restoreEditorOverlays();
-            const restoreW = Math.max(1, Math.round(prevSize.x));
-            const restoreH = Math.max(1, Math.round(prevSize.y));
-            refs.camera.aspect = prevAspect;
-            refs.camera.updateProjectionMatrix();
-            refs.renderer.setPixelRatio(prevPixelRatio);
-            refs.renderer.setSize(restoreW, restoreH, false);
-            refs.postPipeline?.setSize(restoreW, restoreH);
-            refs.offlineRenderBusy = false;
+            try {
+              refs.offlinePlayheadNorm = null;
+              refs.offlineElapsedSec = null;
+              refs.offlineAllowBreath = false;
+              restoreEditorOverlays();
+              const restoreW = Math.max(1, Math.round(prevSize.x));
+              const restoreH = Math.max(1, Math.round(prevSize.y));
+              refs.camera.aspect = prevAspect;
+              refs.camera.updateProjectionMatrix();
+              refs.renderer.setPixelRatio(prevPixelRatio);
+              refs.renderer.setSize(restoreW, restoreH, false);
+              refs.postPipeline?.setSize(restoreW, restoreH);
+            } finally {
+              refs.offlineRenderBusy = false;
+            }
           },
         };
       },
       renderCinemaStill: async (settings, playheadNorm) => {
+        const refs = stageRef.current;
+        if (!refs || !refs.rendererReady || !refs.executeOfflineFrame) return null;
+
+        // Wait briefly if post-processing is currently mid-compile so resize applies immediately
+        let waits = 0;
+        while (refs.postPipeline?.isPrecompiling() && waits < 18) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 32));
+          waits++;
+        }
+
         const startMs = performance.now();
         const actions = viewportActionsRef.current;
         const session = actions?.beginOfflineRenderSession(settings);
@@ -2321,6 +2391,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             allowCameraBreath: false,
           });
           const dataUrl = outCanvas.toDataURL('image/png');
+          if (!dataUrl || !dataUrl.startsWith('data:image/png')) {
+            throw new Error('Could not encode preview image from renderer.');
+          }
           return {
             dataUrl,
             width: session.width,
@@ -2541,6 +2614,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
       >(),
       collisionCooldowns: new Map<string, number>(),
+      lookFollowStates: new Map<
+        string,
+        {
+          torsoYaw: number;
+          torsoPitch: number;
+          torsoRoll: number;
+        }
+      >(),
       dialogueTrackCache: new Map<
         string,
         { sig: string; track: StoryDialoguePerformanceTrack }
@@ -4746,9 +4827,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 saccadePitch = rP * 0.032;
               }
 
-              // Character Eye-Line & Head Follow toward Look-At Target
+              // Character Eye-Line, Head & Upper-Torso Follow toward Look-At Target
               let lookEyeYaw = 0;
               let lookEyePitch = 0;
+              let targetTorsoYaw = 0;
+              let targetTorsoPitch = 0;
+              let targetTorsoRoll = 0;
               if (life.enabled && life.lookAtTargetId) {
                 let hasTarget = false;
                 if (life.lookAtTargetId === 'camera') {
@@ -4776,37 +4860,25 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     _lookHeadPos.y += 1.35;
                   }
                   _lookDir.copy(_lookTargetPos).sub(_lookHeadPos);
-                  const distSq = _lookDir.lengthSq();
-                  if (distSq > 0.01) {
-                    entry.group.getWorldQuaternion(_charWorldQuat);
-                    _lookCharInvQuat.copy(_charWorldQuat).invert();
-                    _lookDir.applyQuaternion(_lookCharInvQuat);
-                    const dotFwd = _lookDir.z / Math.sqrt(distSq);
-                    // Fade look-at smoothly to 0 BEFORE target passes beside/behind character
-                    // so head never snaps sideways or dips downward when walking near camera.
-                    const angleWeight = THREE.MathUtils.smoothstep(dotFwd, 0.05, 0.45);
-                    const safeZ = Math.max(0.45, _lookDir.z);
-                    const rawYaw = THREE.MathUtils.clamp(
-                      Math.atan2(_lookDir.x, safeZ),
-                      -0.78,
-                      0.78
-                    );
-                    const horizDist = Math.max(0.45, Math.hypot(_lookDir.x, _lookDir.z));
-                    const effectiveLookY =
-                      life.lookAtTargetId === 'camera' && horizDist < 3.0
-                        ? Math.max(_lookDir.y, -0.04)
-                        : _lookDir.y;
-                    const rawPitch = THREE.MathUtils.clamp(
-                      -Math.atan2(effectiveLookY, horizDist),
-                      -0.38,
-                      0.32
-                    );
-                    lookEyeYaw = THREE.MathUtils.clamp(rawYaw * angleWeight * 0.65, -0.75, 0.75);
-                    lookEyePitch = THREE.MathUtils.clamp(rawPitch * angleWeight * 0.65, -0.45, 0.45);
-                    rig.setHeadLookTarget(rawYaw * 0.68, rawPitch * 0.6, 0.8 * angleWeight);
-                  } else {
-                    rig.setHeadLookTarget(0, 0, 0);
-                  }
+                  entry.group.getWorldQuaternion(_charWorldQuat);
+                  _lookCharInvQuat.copy(_charWorldQuat).invert();
+                  _lookDir.applyQuaternion(_lookCharInvQuat);
+
+                  const solved = solveHumanLookAtChain({
+                    localDirX: _lookDir.x,
+                    localDirY: _lookDir.y,
+                    localDirZ: _lookDir.z,
+                    headFollow: life.headFollow !== false,
+                    torsoStrength: life.headFollowTorso ?? 0.75,
+                    isCamera: life.lookAtTargetId === 'camera',
+                  });
+
+                  lookEyeYaw = solved.eyeYawNorm;
+                  lookEyePitch = solved.eyePitchNorm;
+                  targetTorsoYaw = solved.torsoYawRad;
+                  targetTorsoPitch = solved.torsoPitchRad;
+                  targetTorsoRoll = solved.torsoRollRad;
+                  rig.setHeadLookTarget(solved.headYawRad, solved.headPitchRad, solved.headWeight);
                 } else {
                   rig.setHeadLookTarget(0, 0, 0);
                 }
@@ -4814,23 +4886,32 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 rig.setHeadLookTarget(0, 0, 0);
               }
 
+              // Smoothly damp upper-torso twist so crossing behind the shoulder unwinds naturally
+              let lfState = refs.lookFollowStates.get(item.id);
+              if (!lfState) {
+                lfState = { torsoYaw: 0, torsoPitch: 0, torsoRoll: 0 };
+                refs.lookFollowStates.set(item.id, lfState);
+              }
+              const torsoDamp = 1 - Math.exp(-5.2 * (cur.isPlaying || isOffline ? dt : Math.max(dt, 0.032)));
+              lfState.torsoYaw += (targetTorsoYaw - lfState.torsoYaw) * torsoDamp;
+              lfState.torsoPitch += (targetTorsoPitch - lfState.torsoPitch) * torsoDamp;
+              lfState.torsoRoll += (targetTorsoRoll - lfState.torsoRoll) * torsoDamp;
+
               faceParams.browRaise = THREE.MathUtils.clamp(
                 (faceParams.browRaise ?? 0) + speechBrowMod,
                 -1,
                 1
               );
-              const totalEyeYaw = THREE.MathUtils.clamp(
-                (faceParams.eyeYaw ?? 0) + lookEyeYaw + saccadeYaw,
+              const extraLookYaw = THREE.MathUtils.clamp(
+                lookEyeYaw + saccadeYaw,
                 -1,
                 1
               );
-              const totalEyePitch = THREE.MathUtils.clamp(
-                (faceParams.eyePitch ?? 0) + lookEyePitch + saccadePitch,
+              const extraLookPitch = THREE.MathUtils.clamp(
+                lookEyePitch + saccadePitch,
                 -1,
                 1
               );
-              faceParams.eyeYaw = totalEyeYaw;
-              faceParams.eyePitch = totalEyePitch;
 
               const frame: VoiceOverrideFrame = {
                 speaking: isSpeaking,
@@ -4839,8 +4920,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 headPitch: (moodDef?.head.lookPitch ?? 0) + speechHeadPitch,
                 headYaw: (moodDef?.head.lookYaw ?? 0) + speechHeadYaw,
                 headRoll: (moodDef?.head.lean ?? 0) + speechHeadRoll,
-                lookYaw: totalEyeYaw,
-                lookPitch: totalEyePitch,
+                lookYaw: extraLookYaw,
+                lookPitch: extraLookPitch,
                 autoBlink: life.enabled && life.autoBlink,
                 mouthIntensity: cur.sceneState.visemeStrength ?? 1.0,
               };
@@ -5158,6 +5239,38 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     });
                   }
                 }
+              }
+            }
+
+            // Apply damped human over-the-shoulder upper-torso twist (spine 35% + chest 65%)
+            const lfApply = refs.lookFollowStates.get(item.id);
+            if (
+              rig &&
+              lfApply &&
+              (Math.abs(lfApply.torsoYaw) > 0.002 ||
+                Math.abs(lfApply.torsoPitch) > 0.002 ||
+                Math.abs(lfApply.torsoRoll) > 0.002)
+            ) {
+              const yawDeg = THREE.MathUtils.radToDeg(lfApply.torsoYaw);
+              const pitchDeg = THREE.MathUtils.radToDeg(lfApply.torsoPitch);
+              const rollDeg = THREE.MathUtils.radToDeg(lfApply.torsoRoll);
+              const spineNode = resolveCharacterBoneNode(entry, 'spine');
+              const chestNode = resolveCharacterBoneNode(entry, 'chest');
+              if (spineNode && chestNode && spineNode !== chestNode) {
+                rig.applyCharSpaceAdditiveBoneAngles('spine', [
+                  pitchDeg * 0.35,
+                  yawDeg * 0.35,
+                  rollDeg * 0.35,
+                ]);
+                rig.applyCharSpaceAdditiveBoneAngles('chest', [
+                  pitchDeg * 0.65,
+                  yawDeg * 0.65,
+                  rollDeg * 0.65,
+                ]);
+              } else if (chestNode) {
+                rig.applyCharSpaceAdditiveBoneAngles('chest', [pitchDeg, yawDeg, rollDeg]);
+              } else if (spineNode) {
+                rig.applyCharSpaceAdditiveBoneAngles('spine', [pitchDeg, yawDeg, rollDeg]);
               }
             }
 
@@ -6510,8 +6623,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           cpuWorkAccMs += performance.now() - now;
           emitTelemetryIfDue(cur, now);
         }
-      } catch {
-        // keep animation loop alive
+      } catch (err) {
+        if (isOffline) {
+          throw err;
+        }
+        // keep live animation loop alive
       }
     };
 

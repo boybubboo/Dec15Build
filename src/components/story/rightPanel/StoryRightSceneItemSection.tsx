@@ -680,6 +680,42 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
                   </select>
                 </label>
 
+                {life.lookAtTargetId && (
+                  <div className="space-y-1.5 pt-1 border-t border-[#365B43]/40">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => updateLife({ headFollow: false })}
+                        className={`py-1 px-2 rounded-lg text-[10px] font-extrabold whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                          life.headFollow === false ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                        }`}
+                      >
+                        Eyes Only
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateLife({ headFollow: true })}
+                        className={`py-1 px-2 rounded-lg text-[10px] font-extrabold whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                          life.headFollow !== false ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                        }`}
+                      >
+                        Head &amp; Body
+                      </button>
+                    </div>
+                    {life.headFollow !== false && (
+                      <SliderNumericPair
+                        label="Shoulder Twist"
+                        value={Math.round((life.headFollowTorso ?? 0.75) * 100)}
+                        min={0}
+                        max={100}
+                        step={5}
+                        unit="%"
+                        onChange={(pct) => updateLife({ headFollowTorso: pct / 100 })}
+                      />
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"

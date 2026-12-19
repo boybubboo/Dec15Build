@@ -3174,15 +3174,17 @@ export class ProceduralFaceRigController {
       metalness: 0.04,
     });
     this.eyelidMaterial = new THREE.MeshStandardMaterial({
+      name: 'eyelid_mat',
       color: new THREE.Color(cfg.eyelidColor),
-      roughness: 0.68,
-      metalness: 0.02,
+      roughness: 0.86,
+      metalness: 0.0,
       side: THREE.DoubleSide,
     });
     this.socketFillMaterial = new THREE.MeshStandardMaterial({
+      name: 'eye_socket_fill_mat',
       color: new THREE.Color(cfg.eyelidColor),
-      roughness: 0.78,
-      metalness: 0.02,
+      roughness: 0.86,
+      metalness: 0.0,
       side: THREE.DoubleSide,
     });
 

@@ -240,6 +240,10 @@ export interface StoryLivingLifeSettings {
   breathing: boolean;
   dialogueHeadMotion: boolean;
   lookAtTargetId?: string | null;
+  /** When true, head, neck, and upper torso twist naturally toward lookAtTargetId; when false, eyes only. */
+  headFollow?: boolean;
+  /** 0..1 amount of upper-torso shoulder twist when looking sideways or behind the shoulder. */
+  headFollowTorso?: number;
 }
 
 export function createDefaultLivingLife(): StoryLivingLifeSettings {
@@ -250,6 +254,8 @@ export function createDefaultLivingLife(): StoryLivingLifeSettings {
     breathing: true,
     dialogueHeadMotion: true,
     lookAtTargetId: null,
+    headFollow: true,
+    headFollowTorso: 0.75,
   };
 }
 
