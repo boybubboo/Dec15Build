@@ -581,6 +581,7 @@ export async function buildCharacterArchive(
   const faceRigOn = Boolean(meta.rigSettings?.proceduralFaceRig?.enabled);
   const visemeCount = meta.rigSettings?.visemeLibrary?.length ?? 0;
   const moodCount = meta.rigSettings?.voiceMoodPresets?.length ?? 0;
+  const springCount = meta.springBoneChains?.length ?? 0;
   const readmeLines = [
     `${meta.name}`,
     `${'='.repeat(Math.max(8, meta.name.length))}`,
@@ -589,11 +590,12 @@ export async function buildCharacterArchive(
     `Bones:      ${meta.boneNames?.length ?? 0}`,
     `Animations: ${meta.animationClips.length} clip(s), ${meta.customAnimations?.length ?? 0} custom slot(s)`,
     `Face Rig:   ${faceRigOn ? 'Active (eyes, eyelids, socket fill, jaw bones, teeth, tongue & pins saved)' : 'Not enabled'}`,
+    `Spring Rig: ${springCount > 0 ? `${springCount} spring bone chain(s) saved` : 'None'}`,
     `Voice:      ${visemeCount} viseme preset(s), ${moodCount} expression preset(s)`,
     '',
     'Contents:',
     `  - ${glbFilename}       Standalone 3D GLB model`,
-    '  - character.json   Complete character rig, facial setup, pins, visemes & metadata',
+    '  - character.json   Complete character rig, spring bones, facial setup, pins, visemes & metadata',
     '',
     'How to reload:',
     '  Open Load / Save -> Character -> Load from Desktop, and select this .character.zip file.',

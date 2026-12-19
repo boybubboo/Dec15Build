@@ -42,6 +42,11 @@ import { AudioEngine } from '../../utils/audio/audio';
 import { upgradeDefaultStorySceneWithCharacter } from '../../utils/storage/bundledDefaultCharacter';
 import { uid } from '../../utils/terrain';
 import { StoryLeftPanel } from '../story/StoryLeftPanel';
+import {
+  cloneSpringBoneChains,
+  suggestSpringChainName,
+  type AnchorBoneBinding,
+} from '../story/springBones/SpringBoneManager';
 import type { StoryAnimateSubTab } from '../story/leftPanel/StoryLeftAnimateTab';
 import type { StoryFaceRegion } from '../story/leftPanel/StoryFaceMannequinPicker';
 import type { HeadPuppetSettings } from '../story/rightPanel/StoryRightFaceStudio';
@@ -204,7 +209,11 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   }, [springBoneDrawMode]);
 
   const handleCreateSpringBoneChain = useCallback(
-    (charId: string, jointsLocal: [number, number, number][]) => {
+    (
+      charId: string,
+      jointsLocal: [number, number, number][],
+      anchorBinding?: AnchorBoneBinding
+    ) => {
       const chainId = `spring_${uid()}`;
       setSpringBoneDrawMode(false);
       updateStoryScene(
@@ -213,18 +222,25 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           items: prev.items.map((it) => {
             if (it.id !== charId) return it;
             const existing = it.springBoneChains ?? [];
+            const suggestedName = suggestSpringChainName(
+              anchorBinding?.anchorBoneName,
+              existing.map((c) => c.name)
+            );
             const nextChain = {
               id: chainId,
-              name: `Spring Chain ${existing.length + 1}`,
+              name: suggestedName,
               visible: true,
               segments: Math.max(2, jointsLocal.length - 1),
               jointsLocal,
+              initialJointsLocal: jointsLocal.map((j) => [...j] as [number, number, number]),
+              anchorBoneName: anchorBinding?.anchorBoneName ?? null,
+              anchorRestLocalMat: anchorBinding?.anchorRestLocalMat ?? null,
               influenceRadius: 0.28,
               stiffness: 0.36,
               damping: 0.32,
               gravity: 0.38,
               windDrag: 0.22,
-              falloffCurve: 'easeIn' as const,
+              falloffCurve: 'tipWhip' as const,
               presetId: 'flowingTail' as const,
             };
             return { ...it, springBoneChains: [...existing, nextChain] };
@@ -275,7 +291,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       charId: string,
       chainId: string,
       jointIndex: number,
-      nextLocalPos: [number, number, number]
+      nextLocalPos: [number, number, number],
+      anchorBinding?: AnchorBoneBinding
     ) => {
       updateStoryScene(
         (prev) => ({
@@ -289,7 +306,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     const nextJoints = c.jointsLocal.map((j, idx) =>
                       idx === jointIndex ? nextLocalPos : j
                     );
-                    return { ...c, jointsLocal: nextJoints };
+                    const anchorPatch =
+                      jointIndex === 0 && anchorBinding
+                        ? {
+                            anchorBoneName: anchorBinding.anchorBoneName,
+                            anchorRestLocalMat: anchorBinding.anchorRestLocalMat,
+                          }
+                        : {};
+                    return { ...c, jointsLocal: nextJoints, ...anchorPatch };
                   }),
                 }
               : it
@@ -1416,6 +1440,20 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
       let newItem: StorySceneItem;
       if (asset.kind === 'character') {
+        const targetEntityId =
+          'entityId' in asset.actorTarget ? asset.actorTarget.entityId : undefined;
+        const linkedAssetId =
+          asset.actorTarget.kind === 'customAsset'
+            ? asset.actorTarget.assetId
+            : asset.actorTarget.kind === 'builtInHero'
+            ? store.currentProject?.heroCustomAssetId
+            : targetEntityId
+            ? store.currentLevel?.entities.find((e) => e.id === targetEntityId)?.customAssetId
+            : undefined;
+        const linkedAssetMeta = linkedAssetId
+          ? store.customAssets.find((a) => a.id === linkedAssetId)
+          : undefined;
+        const inheritedSpringChains = cloneSpringBoneChains(linkedAssetMeta?.springBoneChains);
         newItem = {
           id: newId,
           kind: 'character',
@@ -1445,6 +1483,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             damping: 0.55,
             drag: 0.35,
           },
+          ...(inheritedSpringChains.length > 0 ? { springBoneChains: inheritedSpringChains } : {}),
           clipStart: 0,
           clipDuration: 1,
           loop: true,
@@ -1486,6 +1525,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           keyframes: [],
         };
       } else {
+        const linkedObjMeta = asset.customAssetId
+          ? store.customAssets.find((a) => a.id === asset.customAssetId)
+          : undefined;
+        const inheritedObjSpringChains = cloneSpringBoneChains(linkedObjMeta?.springBoneChains);
         newItem = {
           id: newId,
           kind: 'object',
@@ -1502,6 +1545,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             bounciness: 0.42,
             friction: 0.55,
           },
+          ...(inheritedObjSpringChains.length > 0
+            ? { springBoneChains: inheritedObjSpringChains }
+            : {}),
           position: spawnPos,
           rotationDeg: [0, 0, 0],
           scale: [1, 1, 1],
@@ -1536,7 +1582,16 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       setSelectedIds([newId]);
       setModifyContext({ kind: 'sceneItem', itemId: newId });
     },
-    [handleApplyBackdrop, playhead, sceneState.duration, sceneState.items, updateStoryScene]
+    [
+      handleApplyBackdrop,
+      playhead,
+      sceneState.duration,
+      sceneState.items,
+      store.currentLevel?.entities,
+      store.currentProject?.heroCustomAssetId,
+      store.customAssets,
+      updateStoryScene,
+    ]
   );
 
   // Keyframe CRUD (layer-aware: records/edits onto active target layer)

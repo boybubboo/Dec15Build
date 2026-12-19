@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, EyeOff, RotateCcw, Sparkles, Trash2, Wind } from 'lucide-react';
+import { Anchor, Eye, EyeOff, RotateCcw, Sparkles, Trash2, Wind } from 'lucide-react';
 import type {
   StorySpringBoneChain,
   StorySpringFalloffCurve,
@@ -47,14 +47,17 @@ export const SpringBoneModifyInspector: React.FC<SpringBoneModifyInspectorProps>
     });
   };
 
-  // Build mini SVG curve polyline for Root -> Tip falloff visualization
-  const svgPoints = Array.from({ length: 17 }, (_, i) => {
+  // Build mini SVG curve polyline + shaded area for Root -> Tip falloff visualization
+  const curveCoords = Array.from({ length: 17 }, (_, i) => {
     const u = i / 16;
     const yVal = evaluateSpringFalloff(u, chain.falloffCurve);
     const x = 6 + u * 108;
     const y = 34 - yVal * 26;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
+    return { x, y };
+  });
+  const svgPoints = curveCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const svgAreaPoints = `6,34 ${svgPoints} 114,34`;
+  const tipY = curveCoords[curveCoords.length - 1].y;
 
   return (
     <div className="space-y-3">
@@ -87,6 +90,15 @@ export const SpringBoneModifyInspector: React.FC<SpringBoneModifyInspectorProps>
           />
         </label>
 
+        {chain.anchorBoneName && (
+          <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#0B1710]/70 border border-[#365B43]/70 text-[10px] text-[#9CB0A3]">
+            <Anchor size={10} className="text-[#F97316] shrink-0" />
+            <span className="truncate">
+              Anchored to <strong className="text-[#DCE8DC]">{chain.anchorBoneName}</strong>
+            </span>
+          </div>
+        )}
+
         {/* Segments dynamic resampling stepper */}
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <span className="text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3]">
@@ -98,6 +110,7 @@ export const SpringBoneModifyInspector: React.FC<SpringBoneModifyInspectorProps>
               disabled={chain.segments <= 2}
               onClick={() => handleChangeSegments(chain.segments - 1)}
               className="px-2 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-xs font-black text-[#9CB0A3] hover:text-white disabled:opacity-30"
+              aria-label="Decrease segments"
             >
               -
             </button>
@@ -109,6 +122,7 @@ export const SpringBoneModifyInspector: React.FC<SpringBoneModifyInspectorProps>
               disabled={chain.segments >= 12}
               onClick={() => handleChangeSegments(chain.segments + 1)}
               className="px-2 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-xs font-black text-[#9CB0A3] hover:text-white disabled:opacity-30"
+              aria-label="Increase segments"
             >
               +
             </button>
@@ -228,9 +242,18 @@ export const SpringBoneModifyInspector: React.FC<SpringBoneModifyInspectorProps>
           <span className="text-[9px] font-bold text-[#9CB0A3]">Firm Base → Free Tip</span>
         </div>
 
-        <div className="rounded-lg bg-[#0B1710] border border-[#365B43]/70 p-1.5">
-          <svg viewBox="0 0 120 40" className="w-full h-10 overflow-visible">
-            <line x1="6" y1="34" x2="114" y2="34" stroke="#365B43" strokeWidth="1" strokeDasharray="2 2" />
+        <div className="rounded-lg bg-[#0B1710] border border-[#365B43]/70 p-1.5 space-y-1">
+          <svg viewBox="0 0 120 40" className="w-full h-11 overflow-visible">
+            <line
+              x1="6"
+              y1="34"
+              x2="114"
+              y2="34"
+              stroke="#365B43"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+            />
+            <polygon points={svgAreaPoints} fill="#38BDF8" fillOpacity="0.14" />
             <polyline
               fill="none"
               stroke="#38BDF8"
@@ -239,9 +262,13 @@ export const SpringBoneModifyInspector: React.FC<SpringBoneModifyInspectorProps>
               strokeLinejoin="round"
               points={svgPoints}
             />
-            <circle cx="6" cy="8" r="2.5" fill="#F97316" />
-            <circle cx="114" cy={34 - evaluateSpringFalloff(1, chain.falloffCurve) * 26} r="2.5" fill="#38BDF8" />
+            <rect x="3.5" y="5.5" width="5" height="5" rx="1" fill="#F97316" />
+            <circle cx="114" cy={tipY} r="2.8" fill="#38BDF8" />
           </svg>
+          <div className="flex items-center justify-between text-[8.5px] font-bold px-1">
+            <span className="text-[#F97316]">Root · Firm</span>
+            <span className="text-[#7DD3FC]">Tip · Free Sway</span>
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-1">
@@ -253,7 +280,7 @@ export const SpringBoneModifyInspector: React.FC<SpringBoneModifyInspectorProps>
                 type="button"
                 onClick={() => onUpdateChain({ falloffCurve: opt.id, presetId: undefined })}
                 title={opt.desc}
-                className={`py-1 px-1 rounded-lg text-[9px] font-black border ${
+                className={`py-1 px-1 rounded-lg text-[9px] font-black border leading-tight ${
                   active
                     ? 'bg-[#0C4A6E] text-[#7DD3FC] border-[#38BDF8]'
                     : 'bg-[#E6F0E4] dark:bg-[#15251B] text-slate-700 dark:text-[#9CB0A3] border-[#365B43]'
@@ -266,7 +293,7 @@ export const SpringBoneModifyInspector: React.FC<SpringBoneModifyInspectorProps>
         </div>
 
         <p className="text-[9px] text-slate-600 dark:text-[#9CB0A3] leading-snug">
-          Tip: Click any cyan joint handle or the orange root cube in the 3D viewport to drag it in 3D space and fine-tune the rest pose.
+          Drag any cyan handle or the orange root cube in 3D, or click a handle to use the 3-axis translate gizmo after orbiting.
         </p>
       </div>
     </div>

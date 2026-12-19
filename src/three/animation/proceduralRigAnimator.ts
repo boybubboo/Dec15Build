@@ -2692,6 +2692,11 @@ export class ProceduralRigController {
       this.baseHandGrip = THREE.MathUtils.clamp(next.defaultHandGrip, 0, 1);
     }
     this.fallbackSlotPresets.clear();
+    // Always return to neutral rest pose before measuring foot anchors and hand bases
+    // so live edits while animating (e.g. during jump/walk or Spring Bones tuning)
+    // never capture raised/tucked limbs as the permanent rest floor reference.
+    this.resetToRestPose();
+    this.charRoot.updateWorldMatrix(true, true);
     this.captureFootAnchors();
     this.handBases = {
       left: this.captureHandBasis('left'),
@@ -2869,6 +2874,17 @@ export class ProceduralRigController {
     });
     this.captureFootAnchors();
     this.refreshFacialTargets();
+  }
+
+  /**
+   * Resets all bones to neutral rest pose, clears pose/hips smoothers, and recaptures
+   * clean foot-to-floor anchors so any prior mid-air drift or corrupted anchor height is cured.
+   */
+  public recaptureGroundAnchors() {
+    this.resetToRestPose();
+    this.clearPoseSmoothing();
+    this.charRoot.updateWorldMatrix(true, true);
+    this.captureFootAnchors();
   }
 
   public hasMappedBones(): boolean {

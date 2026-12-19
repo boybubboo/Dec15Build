@@ -47,8 +47,19 @@ import type {
   MotionActorTarget,
   MotionRigArchetype,
   ProceduralFaceRigSettings,
+  StorySpringBoneChain,
   VisualStyleId,
 } from '../../types/maker';
+import {
+  resolveAnchorBoneBinding,
+  SpringBoneRuntime,
+  type AnchorBoneBinding,
+} from '../story/springBones/SpringBoneManager';
+import { SpringBoneDrawer } from '../story/springBones/SpringBoneDrawer';
+import {
+  SpringBoneOverlayManager,
+  type SpringOverlayChainEntry,
+} from '../story/springBones/SpringBoneOverlay';
 import {
   cloneProceduralFaceRigSettings,
   type FacePinSculptGroup,
@@ -129,6 +140,13 @@ const _hitNormalWorld = new THREE.Vector3();
 const _hitNormalMat = new THREE.Matrix3();
 const _rayProjPt = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
+const _springCamDir = new THREE.Vector3();
+const _springHitPt = new THREE.Vector3();
+const _springLocalPt = new THREE.Vector3();
+const _springWorldPt = new THREE.Vector3();
+const _springChainMat = new THREE.Matrix4();
+const _springChainInv = new THREE.Matrix4();
+const _springScaleVec = new THREE.Vector3();
 
 type InternalGizmoGroup = THREE.Object3D & {
   gizmo?: Record<string, THREE.Object3D>;
@@ -310,6 +328,10 @@ interface StageRefs {
   ghostLines: THREE.LineSegments;
   ghostPoints: THREE.Points;
   facePickGroup: THREE.Group;
+  springOverlay: SpringBoneOverlayManager;
+  springRuntime: SpringBoneRuntime;
+  springDrawer: SpringBoneDrawer;
+  springJointProxy: THREE.Object3D;
   floorMesh: THREE.Mesh;
   groundRingMesh: THREE.Mesh;
   gridHelper: THREE.GridHelper;
@@ -320,6 +342,13 @@ interface StageRefs {
   camGoalPos: THREE.Vector3 | null;
   camGoalTarget: THREE.Vector3 | null;
   camGoalDist: number | null;
+}
+
+export interface GroundCharacterResult {
+  grounded: boolean;
+  previousMinY: number;
+  deltaY: number;
+  nextGroundOffset?: number;
 }
 
 export interface RigPreviewStageProps {
@@ -421,6 +450,8 @@ export interface RigPreviewStageProps {
   onSelectSculptPin?: (id: FaceExpressionLandmarkId) => void;
   onChangeSculptPinOffsets?: (next: FacePinOffsets | undefined) => void;
   snapViewAngleRef?: React.MutableRefObject<((angle: StageViewAngle) => void) | null>;
+  /** Imperative grounding helper: resets root/hips/spring drift and seats lowest mesh point flush at y = 0. */
+  groundCharacterToFloorRef?: React.MutableRefObject<(() => GroundCharacterResult | null) | null>;
   onUserOrbit?: () => void;
   onRuntimeReady?: (info: {
     boneNames: string[];
@@ -432,6 +463,25 @@ export interface RigPreviewStageProps {
   }) => void;
   onDriverChange?: (label: string) => void;
   onTestStatusChange?: (status: string | null) => void;
+  /** Spring Bones secondary-physics authoring & live preview */
+  springBoneChains?: StorySpringBoneChain[];
+  springBoneDrawMode?: boolean;
+  springBoneDrawSegments?: number;
+  selectedSpringChainId?: string | null;
+  springResetNonce?: number;
+  showSpringBoneHandles?: boolean;
+  onCreateSpringBoneChain?: (
+    jointsLocal: [number, number, number][],
+    anchorBinding?: AnchorBoneBinding
+  ) => void;
+  onSelectSpringBoneChain?: (chainId: string | null) => void;
+  onUpdateSpringBoneJoint?: (
+    chainId: string,
+    jointIndex: number,
+    nextLocalPos: [number, number, number],
+    anchorBinding?: AnchorBoneBinding
+  ) => void;
+  onCancelSpringBoneDrawMode?: () => void;
 }
 
 export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
@@ -509,10 +559,21 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   onSelectSculptPin,
   onChangeSculptPinOffsets,
   snapViewAngleRef,
+  groundCharacterToFloorRef,
   onUserOrbit,
   onRuntimeReady,
   onDriverChange,
   onTestStatusChange,
+  springBoneChains,
+  springBoneDrawMode = false,
+  springBoneDrawSegments = 4,
+  selectedSpringChainId = null,
+  springResetNonce = 0,
+  showSpringBoneHandles = false,
+  onCreateSpringBoneChain,
+  onSelectSpringBoneChain,
+  onUpdateSpringBoneJoint,
+  onCancelSpringBoneDrawMode,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<StageRefs | null>(null);
@@ -523,6 +584,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     height: number;
   } | null>(null);
   const stateRef = useRef({
+    asset,
+    actorTarget,
     paused,
     animSpeed: asset?.animSpeed ?? 1,
     highlightBoneName,
@@ -586,9 +649,21 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onRuntimeReady,
     onDriverChange,
     onTestStatusChange,
+    springBoneChains,
+    springBoneDrawMode,
+    springBoneDrawSegments,
+    selectedSpringChainId,
+    springResetNonce,
+    showSpringBoneHandles,
+    onCreateSpringBoneChain,
+    onSelectSpringBoneChain,
+    onUpdateSpringBoneJoint,
+    onCancelSpringBoneDrawMode,
   });
 
   stateRef.current = {
+    asset,
+    actorTarget,
     paused,
     animSpeed: asset?.animSpeed ?? 1,
     highlightBoneName,
@@ -652,6 +727,16 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onRuntimeReady,
     onDriverChange,
     onTestStatusChange,
+    springBoneChains,
+    springBoneDrawMode,
+    springBoneDrawSegments,
+    selectedSpringChainId,
+    springResetNonce,
+    showSpringBoneHandles,
+    onCreateSpringBoneChain,
+    onSelectSpringBoneChain,
+    onUpdateSpringBoneJoint,
+    onCancelSpringBoneDrawMode,
   };
 
   useEffect(() => {
@@ -700,6 +785,131 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       snapViewAngleRef.current = null;
     };
   }, [snapViewAngleRef]);
+
+  useEffect(() => {
+    if (!groundCharacterToFloorRef) return;
+    groundCharacterToFloorRef.current = () => {
+      const refs = stageRef.current;
+      const inst = refs?.instance;
+      if (!refs || !inst) return null;
+      const cur = stateRef.current;
+
+      // 1. Restore any live spring-bone mesh deformation and reset solver state
+      refs.springRuntime.restoreAllMeshes();
+      refs.springRuntime.resetAll();
+
+      // 2. Clear any root container vertical lift (e.g. riding horse) and reset rig to clean rest pose
+      refs.modelContainer.position.set(0, 0, 0);
+      inst.group.position.set(0, 0, 0);
+      inst.mixer?.stopAllAction();
+      inst.proceduralRig?.recaptureGroundAnchors();
+
+      refs.modelContainer.updateMatrixWorld(true);
+      inst.group.updateMatrixWorld(true);
+
+      // 3. Measure exact world-space lowest vertex Y across visible character meshes
+      const probe = new THREE.Vector3();
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let foundVertex = false;
+
+      inst.modelRoot.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.visible) return;
+        if (
+          mesh.userData?.isSpringOverlay ||
+          mesh.userData?.isHelper ||
+          mesh.userData?.isFaceGuide ||
+          /shadow|gizmo|helper|telegraph/i.test(mesh.name)
+        ) {
+          return;
+        }
+        const geom = mesh.geometry;
+        const posAttr = geom?.getAttribute('position') as THREE.BufferAttribute | undefined;
+        if (!posAttr || posAttr.count === 0) return;
+
+        const skinned =
+          (mesh as THREE.SkinnedMesh).isSkinnedMesh === true &&
+          Boolean((mesh as THREE.SkinnedMesh).skeleton?.bones?.length)
+            ? (mesh as THREE.SkinnedMesh)
+            : null;
+        if (skinned) {
+          skinned.skeleton.update();
+        }
+        const stride = Math.max(1, Math.floor(posAttr.count / 4500));
+        for (let i = 0; i < posAttr.count; i += stride) {
+          if (skinned) {
+            skinned.getVertexPosition(i, probe);
+          } else {
+            probe.fromBufferAttribute(posAttr, i);
+          }
+          probe.applyMatrix4(mesh.matrixWorld);
+          if (Number.isFinite(probe.y)) {
+            if (probe.y < minY) minY = probe.y;
+            if (probe.y > maxY) maxY = probe.y;
+            foundVertex = true;
+          }
+        }
+      });
+
+      if (!foundVertex || !Number.isFinite(minY)) {
+        const fallbackBox = new THREE.Box3().setFromObject(inst.modelRoot);
+        if (!fallbackBox.isEmpty() && Number.isFinite(fallbackBox.min.y)) {
+          minY = fallbackBox.min.y;
+          maxY = fallbackBox.max.y;
+          foundVertex = true;
+        }
+      }
+
+      const previousMinY = foundVertex && Number.isFinite(minY) ? minY : 0;
+      const deltaY = foundVertex && Number.isFinite(minY) ? -minY : 0;
+
+      // 4. Seat lowest mesh point flush on the floor plane (y = 0) and recapture clean foot anchors
+      if (Math.abs(deltaY) > 0.0005 && Math.abs(deltaY) < 50) {
+        inst.scaledRoot.position.y += deltaY;
+      }
+      refs.modelContainer.updateMatrixWorld(true);
+      inst.group.updateMatrixWorld(true);
+      inst.proceduralRig?.recaptureGroundAnchors();
+
+      // Keep studioRuntime bounds center aligned with newly grounded height
+      if (refs.studioRuntime && foundVertex && Number.isFinite(maxY)) {
+        const groundedHeight = Math.max(0.2, maxY - previousMinY);
+        refs.studioRuntime.boundsCenter.y = groundedHeight * 0.5;
+      }
+
+      // 5. Compute calibrated asset.groundOffset so custom GLB persistence matches exact floor contact
+      let nextGroundOffset: number | undefined;
+      if (cur.asset && (!cur.actorTarget || cur.actorTarget.kind === 'customAsset')) {
+        const cached = getCachedAssetSync(cur.asset.id);
+        if (cached) {
+          const scale = cur.asset.defaultScale;
+          const baseNormalizedY =
+            (cached.baseGroundOffset / Math.max(0.0001, cached.baseScale)) * scale;
+          const calibrated = cached.baseGroundOffset + (inst.scaledRoot.position.y - baseNormalizedY);
+          if (Number.isFinite(calibrated)) {
+            nextGroundOffset = Number(calibrated.toFixed(3));
+          }
+        }
+      }
+
+      // 6. Refresh current pose cleanly so viewport updates immediately even while paused
+      if (!cur.bindPose) {
+        inst.setAction(cur.previewSlot, 0);
+        inst.update(0, 1);
+      }
+
+      return {
+        grounded: true,
+        previousMinY: Number(previousMinY.toFixed(4)),
+        deltaY: Number(deltaY.toFixed(4)),
+        nextGroundOffset,
+      };
+    };
+    return () => {
+      groundCharacterToFloorRef.current = null;
+    };
+  }, [groundCharacterToFloorRef]);
 
   useEffect(() => {
     if (!autoFitFaceRigRef) return;
@@ -806,6 +1016,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       const prevOnionVis = refs.onionContainer.visible;
       const prevGhostLinesVis = refs.ghostLines.visible;
       const prevGhostPointsVis = refs.ghostPoints.visible;
+      const prevSpringOverlayVis = refs.springOverlay.rootGroup.visible;
       const prevSkelVis = refs.skeletonHelper?.visible ?? false;
       const wasXray = stateRef.current.xrayMesh;
       const wasWireframe = stateRef.current.wireframeMesh;
@@ -817,6 +1028,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         refs.onionContainer.visible = false;
         refs.ghostLines.visible = false;
         refs.ghostPoints.visible = false;
+        refs.springOverlay.rootGroup.visible = false;
         if (refs.skeletonHelper) refs.skeletonHelper.visible = false;
         if (wasXray || wasWireframe) applyXrayToInstance(refs.instance, false, false);
 
@@ -872,6 +1084,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         refs.onionContainer.visible = prevOnionVis;
         refs.ghostLines.visible = prevGhostLinesVis;
         refs.ghostPoints.visible = prevGhostPointsVis;
+        refs.springOverlay.rootGroup.visible = prevSpringOverlayVis;
         if (refs.skeletonHelper) refs.skeletonHelper.visible = prevSkelVis;
         if (wasXray || wasWireframe) applyXrayToInstance(refs.instance, wasXray, wasWireframe);
         try {
@@ -1161,6 +1374,16 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     facePickGroup.visible = false;
     scene.add(facePickGroup);
 
+    const springOverlay = new SpringBoneOverlayManager();
+    springOverlay.rootGroup.visible = false;
+    scene.add(springOverlay.rootGroup);
+
+    const springRuntime = new SpringBoneRuntime();
+    const springDrawer = new SpringBoneDrawer();
+    const springJointProxy = new THREE.Object3D();
+    springJointProxy.userData.isSpringOverlay = true;
+    scene.add(springJointProxy);
+
     // Placeholder references initialized right below via bindDomControls
     let transformControls!: TransformControls;
     let controls!: OrbitControls;
@@ -1193,6 +1416,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       ghostLines,
       ghostPoints,
       facePickGroup,
+      springOverlay,
+      springRuntime,
+      springDrawer,
+      springJointProxy,
       floorMesh: floor,
       groundRingMesh,
       gridHelper: grid,
@@ -1222,6 +1449,18 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     let lastSculptConfigSig = '';
     let lastGizmoScaleApplied = -1;
     let shiftKeyHeld = false;
+    let selectedSpringJoint: { chainId: string; jointIndex: number } | null = null;
+    let hoveredSpringJoint: { chainId: string; jointIndex: number } | null = null;
+    let springHandleDrag: {
+      chainId: string;
+      jointIndex: number;
+      plane: THREE.Plane;
+      moved: boolean;
+    } | null = null;
+    let springDrawActive = false;
+    let springGizmoDragging = false;
+    let lastSpringResetNonce = stateRef.current.springResetNonce ?? 0;
+    let springMeshesDirty = false;
 
     const getActiveFaceAnchors = (cur: typeof stateRef.current): FaceAnchorId[] => {
       if (cur.selectedFaceAnchors !== undefined) {
@@ -1233,16 +1472,17 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const syncOrbitForMarquee = () => {
       if (!refs.controls) return;
       const cur = stateRef.current;
-      const marqueeReady = Boolean(
-        cur.faceSetupMode &&
-          cur.showFaceGuides &&
-          (!cur.facePickMode || cur.facePickMode === 'idle') &&
-          (cur.faceMarqueeMode || shiftKeyHeld)
+      const blockLeftOrbit = Boolean(
+        cur.springBoneDrawMode ||
+          (cur.faceSetupMode &&
+            cur.showFaceGuides &&
+            (!cur.facePickMode || cur.facePickMode === 'idle') &&
+            (cur.faceMarqueeMode || shiftKeyHeld))
       );
-      refs.controls.mouseButtons.LEFT = marqueeReady
+      refs.controls.mouseButtons.LEFT = blockLeftOrbit
         ? (null as unknown as THREE.MOUSE)
         : THREE.MOUSE.ROTATE;
-      refs.controls.touches.ONE = marqueeReady
+      refs.controls.touches.ONE = blockLeftOrbit
         ? (null as unknown as THREE.TOUCH)
         : THREE.TOUCH.ROTATE;
     };
@@ -1256,6 +1496,16 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         const tag = (ev.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         const cur = stateRef.current;
+        if (cur.springBoneDrawMode) {
+          if (springDrawActive) {
+            springDrawActive = false;
+            refs.springDrawer.cancel();
+            refs.springOverlay.setDrawPreviewPoints([]);
+            refs.controls.enabled = !cur.lockCameraOrbit && !refs.gizmoDragging;
+          }
+          cur.onCancelSpringBoneDrawMode?.();
+          return;
+        }
         if (
           cur.faceSetupMode &&
           (!cur.facePickMode || cur.facePickMode === 'idle') &&
@@ -1284,6 +1534,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       refs.gizmoDragging = dragging;
       const cur = stateRef.current;
       if (dragging) {
+        if (refs.transformControls.object === refs.springJointProxy) {
+          springGizmoDragging = true;
+          if (springMeshesDirty) {
+            refs.springRuntime.restoreAllMeshes();
+            refs.springRuntime.resetAll();
+            springMeshesDirty = false;
+          }
+        }
         if (cur.faceSetupMode && refs.instance?.proceduralRig) {
           const activeAnchors = getActiveFaceAnchors(cur);
           if (activeAnchors.length > 1) {
@@ -1305,6 +1563,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           draggingSculptPin = cur.selectedSculptPin;
         }
       } else {
+        springGizmoDragging = false;
         refs.lastGizmoDragEndMs = performance.now();
         multiDragStartSettings = null;
         multiDragPivotStart = null;
@@ -1328,6 +1587,36 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const onGizmoObjectChange = () => {
       if (!refs.gizmoDragging || !gizmoDragMoved) return;
       const cur = stateRef.current;
+      // Spring Bone Joint 3D Translate Gizmo
+      if (
+        refs.transformControls.object === refs.springJointProxy &&
+        selectedSpringJoint &&
+        refs.instance
+      ) {
+        refs.instance.group.updateMatrixWorld(true);
+        const chain = (cur.springBoneChains ?? []).find(
+          (c) => c.id === selectedSpringJoint!.chainId
+        );
+        if (chain && selectedSpringJoint.jointIndex > 0) {
+          refs.springRuntime.computeChainToWorldMatrix(chain, refs.instance.group, _springChainMat);
+          _springChainInv.copy(_springChainMat).invert();
+          _springLocalPt.copy(refs.springJointProxy.position).applyMatrix4(_springChainInv);
+        } else {
+          _springLocalPt.copy(refs.springJointProxy.position);
+          refs.instance.group.worldToLocal(_springLocalPt);
+        }
+        const anchorBinding =
+          selectedSpringJoint.jointIndex === 0
+            ? resolveAnchorBoneBinding(refs.instance.group, refs.springJointProxy.position)
+            : undefined;
+        cur.onUpdateSpringBoneJoint?.(
+          selectedSpringJoint.chainId,
+          selectedSpringJoint.jointIndex,
+          [_springLocalPt.x, _springLocalPt.y, _springLocalPt.z],
+          anchorBinding
+        );
+        return;
+      }
       // Face Setup Mode: drag/scale single or multi-selected procedural face anchor gizmos live (commit full re-skin on drag end)
       if (cur.faceSetupMode && refs.instance?.proceduralRig) {
         const pfr = refs.instance.proceduralRig.getProceduralFaceRig();
@@ -1571,7 +1860,86 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       gizmoDragMoved = false;
       activeFacePickPainting = null;
       marqueeDrag = null;
+      springHandleDrag = null;
+      springDrawActive = false;
       const cur = stateRef.current;
+
+      // Spring Bone Volume-Aware Spline Drawing Mode
+      if (
+        cur.springBoneDrawMode &&
+        !wasGizmoDown &&
+        refs.instance &&
+        (ev.pointerType === 'touch' || ev.button === 0)
+      ) {
+        if (springMeshesDirty) {
+          refs.springRuntime.restoreAllMeshes();
+          refs.springRuntime.resetAll();
+          springMeshesDirty = false;
+        }
+        refs.instance.group.updateMatrixWorld(true);
+        const domRect = refs.renderer.domElement.getBoundingClientRect();
+        const started = refs.springDrawer.beginStroke(
+          'rig_actor',
+          refs.instance.group,
+          ev.clientX,
+          ev.clientY,
+          domRect,
+          camera
+        );
+        if (started) {
+          springDrawActive = true;
+          refs.controls.enabled = false;
+          refs.springOverlay.setDrawPreviewPoints(
+            refs.springDrawer.worldPoints,
+            refs.springDrawer.getPreviewJointsWorld(cur.springBoneDrawSegments ?? 4)
+          );
+          return;
+        }
+      }
+
+      // Spring Bone Joint Handle Pick & Direct 3D Drag
+      if (
+        cur.showSpringBoneHandles &&
+        !cur.springBoneDrawMode &&
+        !wasGizmoDown &&
+        refs.instance &&
+        (ev.pointerType === 'touch' || ev.button === 0)
+      ) {
+        const handleMeshes = refs.springOverlay.getAllHandleMeshes();
+        if (handleMeshes.length > 0) {
+          setNdcFromEvent(ev);
+          _raycaster.setFromCamera(_ndc, camera);
+          const hits = _raycaster.intersectObjects(handleMeshes, false);
+          if (hits.length > 0) {
+            const hitObj = hits[0].object;
+            const chainId = hitObj.userData.chainId as string | undefined;
+            const jointIndex = hitObj.userData.jointIndex as number | undefined;
+            if (chainId && typeof jointIndex === 'number') {
+              selectedSpringJoint = { chainId, jointIndex };
+              cur.onSelectSpringBoneChain?.(chainId);
+              if (springMeshesDirty) {
+                refs.springRuntime.restoreAllMeshes();
+                refs.springRuntime.resetAll();
+                springMeshesDirty = false;
+              }
+              hitObj.getWorldPosition(_springWorldPt);
+              camera.getWorldDirection(_springCamDir);
+              const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+                _springCamDir,
+                _springWorldPt
+              );
+              springHandleDrag = {
+                chainId,
+                jointIndex,
+                plane: dragPlane,
+                moved: false,
+              };
+              refs.controls.enabled = false;
+              return;
+            }
+          }
+        }
+      }
 
       if (
         cur.faceSetupMode &&
@@ -1631,6 +1999,49 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       const cur = stateRef.current;
       const domEl = refs.renderer.domElement;
 
+      if (springDrawActive && refs.springDrawer.isDrawing) {
+        const domRect = domEl.getBoundingClientRect();
+        refs.springDrawer.updateStroke(ev.clientX, ev.clientY, domRect, camera);
+        refs.springOverlay.setDrawPreviewPoints(
+          refs.springDrawer.worldPoints,
+          refs.springDrawer.getPreviewJointsWorld(cur.springBoneDrawSegments ?? 4)
+        );
+        domEl.style.cursor = 'crosshair';
+        return;
+      }
+
+      if (springHandleDrag && refs.instance) {
+        setNdcFromEvent(ev);
+        _raycaster.setFromCamera(_ndc, camera);
+        if (_raycaster.ray.intersectPlane(springHandleDrag.plane, _springHitPt)) {
+          springHandleDrag.moved = true;
+          refs.instance.group.updateMatrixWorld(true);
+          const chain = (cur.springBoneChains ?? []).find(
+            (c) => c.id === springHandleDrag!.chainId
+          );
+          if (chain && springHandleDrag.jointIndex > 0) {
+            refs.springRuntime.computeChainToWorldMatrix(chain, refs.instance.group, _springChainMat);
+            _springChainInv.copy(_springChainMat).invert();
+            _springLocalPt.copy(_springHitPt).applyMatrix4(_springChainInv);
+          } else {
+            _springLocalPt.copy(_springHitPt);
+            refs.instance.group.worldToLocal(_springLocalPt);
+          }
+          const anchorBinding =
+            springHandleDrag.jointIndex === 0
+              ? resolveAnchorBoneBinding(refs.instance.group, _springHitPt)
+              : undefined;
+          cur.onUpdateSpringBoneJoint?.(
+            springHandleDrag.chainId,
+            springHandleDrag.jointIndex,
+            [_springLocalPt.x, _springLocalPt.y, _springLocalPt.z],
+            anchorBinding
+          );
+        }
+        domEl.style.cursor = 'grabbing';
+        return;
+      }
+
       if (marqueeDrag) {
         const rect = domEl.getBoundingClientRect();
         const lx = THREE.MathUtils.clamp(ev.clientX - rect.left, 0, rect.width);
@@ -1677,6 +2088,40 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           gizmoDragMoved = true;
         }
       }
+      if (cur.springBoneDrawMode) {
+        domEl.style.cursor = 'crosshair';
+        return;
+      }
+      if (
+        cur.showSpringBoneHandles &&
+        !refs.gizmoDragging &&
+        ev.pointerType !== 'touch'
+      ) {
+        const nowSpring = performance.now();
+        if (nowSpring - lastHoverTime >= 35) {
+          lastHoverTime = nowSpring;
+          const handleMeshes = refs.springOverlay.getAllHandleMeshes();
+          if (handleMeshes.length > 0) {
+            setNdcFromEvent(ev);
+            _raycaster.setFromCamera(_ndc, camera);
+            const hits = _raycaster.intersectObjects(handleMeshes, false);
+            if (hits.length > 0) {
+              const cid = hits[0].object.userData.chainId as string | undefined;
+              const jIdx = hits[0].object.userData.jointIndex as number | undefined;
+              hoveredSpringJoint =
+                cid && typeof jIdx === 'number' ? { chainId: cid, jointIndex: jIdx } : null;
+            } else {
+              hoveredSpringJoint = null;
+            }
+          } else {
+            hoveredSpringJoint = null;
+          }
+        }
+        domEl.style.cursor = hoveredSpringJoint ? 'grab' : 'default';
+        return;
+      }
+      if (hoveredSpringJoint) hoveredSpringJoint = null;
+
       if (
         cur.faceSetupMode &&
         ((cur.facePickMode && cur.facePickMode !== 'idle') ||
@@ -1705,6 +2150,18 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     };
 
     const onPointerCancel = () => {
+      if (springDrawActive) {
+        springDrawActive = false;
+        refs.springDrawer.cancel();
+        refs.springOverlay.setDrawPreviewPoints([]);
+        refs.controls.enabled = !stateRef.current.lockCameraOrbit && !refs.gizmoDragging;
+        syncOrbitForMarquee();
+      }
+      if (springHandleDrag) {
+        springHandleDrag = null;
+        refs.controls.enabled = !stateRef.current.lockCameraOrbit && !refs.gizmoDragging;
+        syncOrbitForMarquee();
+      }
       if (marqueeDrag) {
         marqueeDrag = null;
         setMarqueeRect(null);
@@ -1724,6 +2181,33 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const onPointerUp = (ev: PointerEvent) => {
       const cur = stateRef.current;
       const inst = refs.instance;
+
+      if (springDrawActive) {
+        springDrawActive = false;
+        const result = refs.springDrawer.finishStroke(cur.springBoneDrawSegments ?? 4);
+        refs.springOverlay.setDrawPreviewPoints([]);
+        refs.controls.enabled = !cur.lockCameraOrbit && !refs.gizmoDragging;
+        syncOrbitForMarquee();
+        if (result && result.jointsLocal.length >= 2) {
+          cur.onCreateSpringBoneChain?.(result.jointsLocal, result.anchorBinding);
+        }
+        wasGizmoDown = false;
+        downGizmoAxis = null;
+        downJointBone = null;
+        gizmoDragMoved = false;
+        return;
+      }
+
+      if (springHandleDrag) {
+        springHandleDrag = null;
+        refs.controls.enabled = !cur.lockCameraOrbit && !refs.gizmoDragging;
+        syncOrbitForMarquee();
+        wasGizmoDown = false;
+        downGizmoAxis = null;
+        downJointBone = null;
+        gizmoDragMoved = false;
+        return;
+      }
 
       if (marqueeDrag) {
         const finishedMarquee = marqueeDrag;
@@ -2218,6 +2702,77 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             refs.jointMarker.visible = false;
           }
 
+          // Spring Bones: live secondary-physics simulation + X-ray handle overlay
+          const activeSpringChains = cur.springBoneChains ?? [];
+          if ((cur.springResetNonce ?? 0) !== lastSpringResetNonce) {
+            lastSpringResetNonce = cur.springResetNonce ?? 0;
+            refs.springRuntime.restoreAllMeshes();
+            refs.springRuntime.resetAll();
+            springMeshesDirty = false;
+          }
+          if (selectedSpringJoint && selectedSpringJoint.chainId !== cur.selectedSpringChainId) {
+            selectedSpringJoint = null;
+          }
+          const shouldSimSpring = Boolean(
+            activeSpringChains.length > 0 &&
+              !cur.paused &&
+              !cur.bindPose &&
+              !cur.holdBodyStill &&
+              !cur.springBoneDrawMode &&
+              !springHandleDrag &&
+              !springGizmoDragging &&
+              !cur.faceSetupMode &&
+              !cur.pinSculptGroup
+          );
+          inst.group.updateMatrixWorld(true);
+          if (activeSpringChains.length > 0) {
+            refs.springRuntime.step(activeSpringChains, inst.group, dt, shouldSimSpring);
+            springMeshesDirty = shouldSimSpring;
+          } else if (springMeshesDirty) {
+            refs.springRuntime.restoreAllMeshes();
+            refs.springRuntime.resetAll();
+            springMeshesDirty = false;
+          }
+
+          const showSpringOverlayNow = Boolean(
+            cur.showSpringBoneHandles || cur.springBoneDrawMode
+          );
+          refs.springOverlay.rootGroup.visible = showSpringOverlayNow;
+          if (showSpringOverlayNow) {
+            _springScaleVec.setFromMatrixScale(inst.group.matrixWorld);
+            const avgCharScale = Math.max(
+              0.1,
+              (_springScaleVec.x + _springScaleVec.y + _springScaleVec.z) / 3
+            );
+            const overlayEntries: SpringOverlayChainEntry[] = [];
+            for (let i = 0; i < activeSpringChains.length; i++) {
+              const chain = activeSpringChains[i];
+              const worldPts = shouldSimSpring
+                ? refs.springRuntime.getSimulatedWorldPositions(chain.id)
+                : refs.springRuntime.getRestWorldPositions(chain.id);
+              if (!worldPts || worldPts.length < 2) continue;
+              const isSelectedChain = chain.id === cur.selectedSpringChainId;
+              overlayEntries.push({
+                charId: 'rig_actor',
+                chain,
+                worldPositions: worldPts,
+                isSelectedChain,
+                selectedJointIndex:
+                  isSelectedChain && selectedSpringJoint?.chainId === chain.id
+                    ? selectedSpringJoint.jointIndex
+                    : null,
+                hoveredJointIndex:
+                  hoveredSpringJoint?.chainId === chain.id ? hoveredSpringJoint.jointIndex : null,
+                worldScale: avgCharScale,
+              });
+            }
+            refs.springOverlay.syncChains(
+              overlayEntries,
+              Boolean(cur.showSpringBoneHandles),
+              !shouldSimSpring
+            );
+          }
+
           const faceGizmoObj =
             cur.faceSetupMode && inst.proceduralRig
               ? activeFaceAnchors.length > 1
@@ -2239,18 +2794,44 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               pinSculptGizmoObj &&
               inst.proceduralRig?.getProceduralFaceRig().isEnabled()
           );
-          const desiredGizmoScale = enablePinSculptGizmo ? 0.78 : cur.gizmoSize;
+          const selectedSpringChainObj =
+            cur.showSpringBoneHandles &&
+            !cur.springBoneDrawMode &&
+            !enableFaceGizmo &&
+            !enablePinSculptGizmo &&
+            selectedSpringJoint &&
+            cur.selectedSpringChainId === selectedSpringJoint.chainId
+              ? activeSpringChains.find((c) => c.id === selectedSpringJoint!.chainId) ?? null
+              : null;
+          const enableSpringGizmo = Boolean(
+            selectedSpringChainObj &&
+              selectedSpringJoint &&
+              selectedSpringJoint.jointIndex >= 0 &&
+              selectedSpringJoint.jointIndex < selectedSpringChainObj.jointsLocal.length &&
+              !springHandleDrag
+          );
+          const desiredGizmoScale = enableSpringGizmo
+            ? 0.72
+            : enablePinSculptGizmo
+            ? 0.78
+            : cur.gizmoSize;
           if (Math.abs(desiredGizmoScale - lastGizmoScaleApplied) > 1e-3) {
             lastGizmoScaleApplied = desiredGizmoScale;
             refs.transformControls.setSize(desiredGizmoScale);
           }
           const propPivot = refs.studioRuntime?.activePropPivot ?? null;
           const enablePropGizmo = Boolean(
-            !enableFaceGizmo && !enablePinSculptGizmo && cur.propEditMode && !cur.motionPlaying && propPivot
+            !enableFaceGizmo &&
+              !enablePinSculptGizmo &&
+              !enableSpringGizmo &&
+              cur.propEditMode &&
+              !cur.motionPlaying &&
+              propPivot
           );
           const enableBoneGizmo = Boolean(
             !enableFaceGizmo &&
               !enablePinSculptGizmo &&
+              !enableSpringGizmo &&
               !cur.propEditMode &&
               cur.poseMode &&
               !cur.motionPlaying &&
@@ -2285,6 +2866,31 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             }
             if (refs.transformControls.object !== pinSculptGizmoObj) {
               refs.transformControls.attach(pinSculptGizmoObj);
+            }
+          } else if (enableSpringGizmo && selectedSpringChainObj && selectedSpringJoint) {
+            if (refs.transformControls.mode !== 'translate') {
+              refs.transformControls.setMode('translate');
+            }
+            if (refs.transformControls.space !== 'world') {
+              refs.transformControls.setSpace('world');
+            }
+            if (refs.detachedGizmoHandles.length > 0) {
+              applyAxisFilterToGizmo(refs.transformControls, 'all', refs.detachedGizmoHandles);
+            }
+            if (!refs.gizmoDragging) {
+              const livePts = shouldSimSpring
+                ? refs.springRuntime.getSimulatedWorldPositions(selectedSpringChainObj.id)
+                : refs.springRuntime.getRestWorldPositions(selectedSpringChainObj.id);
+              if (livePts && livePts[selectedSpringJoint.jointIndex]) {
+                refs.springJointProxy.position.copy(livePts[selectedSpringJoint.jointIndex]);
+              } else {
+                const lp = selectedSpringChainObj.jointsLocal[selectedSpringJoint.jointIndex];
+                _springWorldPt.set(lp[0], lp[1], lp[2]).applyMatrix4(inst.group.matrixWorld);
+                refs.springJointProxy.position.copy(_springWorldPt);
+              }
+            }
+            if (refs.transformControls.object !== refs.springJointProxy) {
+              refs.transformControls.attach(refs.springJointProxy);
             }
           } else if (enablePropGizmo && propPivot) {
             const desiredMode = cur.propGizmoMode ?? 'translate';
@@ -2368,7 +2974,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         }
 
         refs.controls.autoRotate = Boolean(
-          cur.turntableSpin && !refs.gizmoDragging && !cur.lockCameraOrbit && !refs.camGoalPos
+          cur.turntableSpin &&
+            !refs.gizmoDragging &&
+            !cur.lockCameraOrbit &&
+            !refs.camGoalPos &&
+            !cur.springBoneDrawMode &&
+            !springHandleDrag
         );
         refs.controls.autoRotateSpeed = 2.1;
         refs.controls.update();
@@ -2496,6 +3107,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       refs.nextGhostMat = null;
       refs.prevGhostInstance = null;
       refs.nextGhostInstance = null;
+      refs.springRuntime.restoreAllMeshes();
+      refs.springRuntime.resetAll();
+      refs.springOverlay.dispose();
       envTex?.dispose();
       disposeObject3D(scene);
       try {
@@ -2768,6 +3382,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       refs.prevGhostInstance = null;
       refs.nextGhostInstance = null;
 
+      refs.springRuntime.restoreAllMeshes();
+      refs.springRuntime.resetAll();
+      refs.springRuntime.clearBoneCache();
+      refs.springOverlay.setDrawPreviewPoints([]);
       disposeObject3D(refs.modelContainer);
       refs.modelContainer.clear();
       disposeObject3D(refs.interactedContainer);
@@ -3518,9 +4136,18 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           }}
         />
       )}
+      {springBoneDrawMode && (
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-xl bg-[#0F172A] border border-cyan-400/50 text-cyan-200 text-xs font-bold shadow-lg whitespace-nowrap">
+          Draw Spring Bone: Click &amp; drag Root → Tip over mesh · Right-drag to orbit · Esc to exit
+        </div>
+      )}
       <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-medium text-white/75">
         <span>
-          {faceSetupMode && facePickMode === 'eyeL'
+          {springBoneDrawMode
+            ? 'Draw Spring Bone · Drag from root to tip across tail, ear, mane or cape · Auto-centers inside volume · Esc to exit'
+            : showSpringBoneHandles
+            ? 'Spring Bones · Click & drag any joint bead or 3D arrows to refine rest pose · Orbit freely'
+            : faceSetupMode && facePickMode === 'eyeL'
             ? 'Click center of Left Eye socket on the face · Drag background to orbit'
             : faceSetupMode && facePickMode === 'eyeR'
             ? 'Click center of Right Eye socket on the face · Drag background to orbit'
@@ -3541,7 +4168,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             : 'Drag to orbit · Pinch or scroll to zoom'}
         </span>
         <span className="hidden sm:inline">
-          {faceSetupMode && facePickMode !== 'idle'
+          {springBoneDrawMode || showSpringBoneHandles
+            ? 'Orange Cube = Anchor Root · Cyan Beads = Spring Joints · Gold = Selected'
+            : faceSetupMode && facePickMode !== 'idle'
             ? 'Cyan Dots = Eye Centers · Amber = Top Teeth · Sky = Bottom Teeth'
             : faceSetupMode
             ? 'Cyan Eyes · Amber/Rose Jaws · Violet Brows · Dark Mouth Curves · Teal Nostrils · Sky Cheeks'

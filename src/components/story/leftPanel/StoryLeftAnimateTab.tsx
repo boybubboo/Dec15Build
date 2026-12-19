@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -173,6 +173,11 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
 }) => {
   const [localSubTab, setLocalSubTab] = useState<StoryAnimateSubTab>('mannequin');
   const [springAccordionOpen, setSpringAccordionOpen] = useState<boolean>(false);
+  useEffect(() => {
+    if (springBoneDrawMode || modifyContext?.kind === 'springBoneChain') {
+      setSpringAccordionOpen(true);
+    }
+  }, [springBoneDrawMode, modifyContext?.kind]);
   const animateSubTab = controlledSubTab ?? localSubTab;
   const setAnimateSubTab = (sub: StoryAnimateSubTab) => {
     setLocalSubTab(sub);
@@ -717,36 +722,50 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
 
         {springAccordionOpen && (
           <div className="px-2.5 pb-2.5 pt-1.5 border-t border-[#365B43]/60 space-y-2">
-            {/* Segments Stepper (2..12, default 4) */}
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-bold text-slate-700 dark:text-[#9CB0A3]">
-                Segments
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={springBoneDrawSegments <= 2}
-                  onClick={() =>
-                    onChangeSpringBoneDrawSegments?.(Math.max(2, springBoneDrawSegments - 1))
-                  }
-                  className="px-2 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-xs font-black text-[#9CB0A3] hover:text-white disabled:opacity-30"
-                >
-                  -
-                </button>
-                <span className="w-6 text-center text-xs font-mono font-black text-[#F3C454]">
-                  {springBoneDrawSegments}
+            {/* Segments Slider + Stepper (2..12, default 4) */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-slate-700 dark:text-[#9CB0A3]">
+                  Segments
                 </span>
-                <button
-                  type="button"
-                  disabled={springBoneDrawSegments >= 12}
-                  onClick={() =>
-                    onChangeSpringBoneDrawSegments?.(Math.min(12, springBoneDrawSegments + 1))
-                  }
-                  className="px-2 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-xs font-black text-[#9CB0A3] hover:text-white disabled:opacity-30"
-                >
-                  +
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={springBoneDrawSegments <= 2}
+                    onClick={() =>
+                      onChangeSpringBoneDrawSegments?.(Math.max(2, springBoneDrawSegments - 1))
+                    }
+                    className="px-2 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-xs font-black text-[#9CB0A3] hover:text-white disabled:opacity-30"
+                    aria-label="Decrease segments"
+                  >
+                    -
+                  </button>
+                  <span className="w-6 text-center text-xs font-mono font-black text-[#F3C454]">
+                    {springBoneDrawSegments}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={springBoneDrawSegments >= 12}
+                    onClick={() =>
+                      onChangeSpringBoneDrawSegments?.(Math.min(12, springBoneDrawSegments + 1))
+                    }
+                    className="px-2 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-xs font-black text-[#9CB0A3] hover:text-white disabled:opacity-30"
+                    aria-label="Increase segments"
+                  >
+                    +
+                  </button>
+                </div>
               </div>
+              <input
+                type="range"
+                aria-label="Spring bone segment count"
+                min={2}
+                max={12}
+                step={1}
+                value={springBoneDrawSegments}
+                onChange={(e) => onChangeSpringBoneDrawSegments?.(Number(e.target.value))}
+                className="w-full h-1.5 accent-[#38BDF8] cursor-pointer"
+              />
             </div>
 
             {/* Draw Spring Bone Toggle */}

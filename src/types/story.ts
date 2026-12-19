@@ -453,8 +453,14 @@ export interface StorySpringBoneChain {
   segments: number;
   /** Joint rest positions in character-root local space (root index 0 .. tip index N) */
   jointsLocal: [number, number, number][];
+  /** Optional snapshot of originally drawn joints for full rest-pose recovery */
+  initialJointsLocal?: [number, number, number][];
   /** Optional procedural rig bone role nearest the root joint for riding animations */
   anchorBoneRole?: string | null;
+  /** Optional exact Three.js Bone / Object3D name anchored to the root joint */
+  anchorBoneName?: string | null;
+  /** Optional 16-element matrix4 of the anchor bone in character-root local space at bind time */
+  anchorRestLocalMat?: number[] | null;
   /** Radial volume distance (meters) around each bone segment that deforms mesh vertices */
   influenceRadius: number;
   /** 0..1 restorative spring stiffness toward rest pose */

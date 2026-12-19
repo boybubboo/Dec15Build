@@ -46,13 +46,15 @@ import { getEntitySpawnGroundY, levelBoardToWorld } from '../../utils/terrain';
 import { buildSitBlendPuppetPose } from './storyStoryboardCompiler';
 import { getWalkGaitPresetById, normalizeWalkGait } from './storyWalkGait';
 import {
-  resampleSpringPolyline,
-  sampleVolumeMidpointOnMesh,
+  resolveAnchorBoneBinding,
   SpringBoneRuntime,
+  type AnchorBoneBinding,
 } from './springBones/SpringBoneManager';
+import { SpringBoneDrawer } from './springBones/SpringBoneDrawer';
 import {
   SpringBoneOverlayManager,
   type SpringJointHandleMeta,
+  type SpringOverlayChainEntry,
 } from './springBones/SpringBoneOverlay';
 import {
   createDefaultLivingLife,
@@ -207,13 +209,18 @@ interface StoryViewport3DProps {
   springBoneDrawSegments?: number;
   selectedSpringChainId?: string | null;
   springResetNonce?: number;
-  onCreateSpringBoneChain?: (charId: string, jointsLocal: [number, number, number][]) => void;
+  onCreateSpringBoneChain?: (
+    charId: string,
+    jointsLocal: [number, number, number][],
+    anchorBinding?: AnchorBoneBinding
+  ) => void;
   onSelectSpringBoneChain?: (charId: string, chainId: string) => void;
   onUpdateSpringBoneJoint?: (
     charId: string,
     chainId: string,
     jointIndex: number,
-    nextLocalPos: [number, number, number]
+    nextLocalPos: [number, number, number],
+    anchorBinding?: AnchorBoneBinding
   ) => void;
   onCancelSpringBoneDrawMode?: () => void;
   onCommitHeadPuppetFrames?: (
@@ -2103,24 +2110,32 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
     const springOverlay = new SpringBoneOverlayManager();
     scene.add(springOverlay.rootGroup);
+    const springDrawer = new SpringBoneDrawer();
+    const springJointProxy = new THREE.Object3D();
+    springJointProxy.name = 'StorySpringJointProxy';
+    springJointProxy.userData.isSpringJointProxy = true;
+    scene.add(springJointProxy);
     const springRuntimes = new Map<string, SpringBoneRuntime>();
     let lastSpringResetNonce = 0;
+    let lastSpringEvalPlayhead = -1;
     let springSelectedJointIdx: number | null = null;
-    let springDrawState: {
-      charId: string;
-      meshes: THREE.Mesh[];
-      worldPoints: THREE.Vector3[];
-      fallbackPlane: THREE.Plane;
-    } | null = null;
+    let springSelectedCharId: string | null = null;
+    let springHoveredHandle: { charId: string; chainId: string; jointIndex: number } | null = null;
+    let lastSpringHoverCheckMs = 0;
     let springJointDragState: {
       charId: string;
       chainId: string;
       jointIndex: number;
       dragPlane: THREE.Plane;
+      startClientX: number;
+      startClientY: number;
+      moved: boolean;
     } | null = null;
     const _springInvMat = new THREE.Matrix4();
+    const _springChainToWorld = new THREE.Matrix4();
     const _springHitPt = new THREE.Vector3();
     const _springCamDir = new THREE.Vector3();
+    const _springScaleVec = new THREE.Vector3();
 
     let transformControls!: TransformControls;
     let controls!: OrbitControls;
@@ -2219,6 +2234,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     const syncCursor = (dragging = false) => {
       const domEl = refs.renderer?.domElement;
       if (!domEl) return;
+      if (stateRef.current.springBoneDrawMode) {
+        domEl.style.cursor = 'crosshair';
+        return;
+      }
+      if (springJointDragState) {
+        domEl.style.cursor = 'grabbing';
+        return;
+      }
+      if (springHoveredHandle) {
+        domEl.style.cursor = 'grab';
+        return;
+      }
       if (stateRef.current.pinClickMode && stateRef.current.pinClickMode !== 'none') {
         domEl.style.cursor = 'crosshair';
         return;
@@ -2709,6 +2736,40 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         return;
       }
 
+      if (obj.userData.isSpringJointProxy && cur.selectedSpringChainId && cur.onUpdateSpringBoneJoint) {
+        const charId = springSelectedCharId ?? cur.selectedIds[0];
+        const jIdx = springSelectedJointIdx;
+        if (!charId || jIdx === null) return;
+        const charEntry = refs.itemGroups.get(charId);
+        const charItem = cur.sceneState.items.find((i) => i.id === charId);
+        const chain = charItem?.springBoneChains?.find((c) => c.id === cur.selectedSpringChainId);
+        if (!charEntry || !chain) return;
+
+        charEntry.group.updateMatrixWorld(true);
+        const rt = springRuntimes.get(charId);
+        if (rt && jIdx > 0) {
+          rt.computeChainToWorldMatrix(chain, charEntry.group, _springChainToWorld);
+          _springInvMat.copy(_springChainToWorld).invert();
+        } else {
+          _springInvMat.copy(charEntry.group.matrixWorld).invert();
+        }
+        _springHitPt.copy(obj.position).applyMatrix4(_springInvMat);
+        const nextAnchor =
+          jIdx === 0 ? resolveAnchorBoneBinding(charEntry.group, obj.position) : undefined;
+        cur.onUpdateSpringBoneJoint(
+          charId,
+          chain.id,
+          jIdx,
+          [
+            Number(_springHitPt.x.toFixed(3)),
+            Number(_springHitPt.y.toFixed(3)),
+            Number(_springHitPt.z.toFixed(3)),
+          ],
+          nextAnchor
+        );
+        return;
+      }
+
       if (obj.userData.isBoneProxy && cur.selectedPuppetPart) {
         const primaryId = cur.selectedIds[0];
         if (!primaryId) return;
@@ -2866,6 +2927,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         return;
       }
 
+      const gizmoAxisPre = (refs.transformControls as unknown as { axis?: string | null })?.axis;
+
       // Step A: Volume-Aware Spline Drawing for Spring Bones (Root -> Tip drag)
       if (
         ev.button === 0 &&
@@ -2874,40 +2937,46 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         !wantsPan &&
         !cur.isPreviewMode
       ) {
-        const targetChar =
+        const rect = refs.renderer.domElement.getBoundingClientRect();
+        // Prefer the currently selected character, or fall back to any visible character under cursor / first character
+        let targetChar =
           cur.sceneState.items.find(
-            (i) => i.kind === 'character' && cur.selectedIds.includes(i.id)
-          ) ?? cur.sceneState.items.find((i) => i.kind === 'character');
-        const charEntry = targetChar ? refs.itemGroups.get(targetChar.id) : null;
-        if (targetChar && charEntry) {
-          const rect = refs.renderer.domElement.getBoundingClientRect();
+            (i) => i.kind === 'character' && i.visible && cur.selectedIds.includes(i.id)
+          ) ?? cur.sceneState.items.find((i) => i.kind === 'character' && i.visible);
+
+        // If multiple characters are visible, check if user clicked directly on a specific character's mesh
+        const visibleChars = cur.sceneState.items.filter((i) => i.kind === 'character' && i.visible);
+        if (visibleChars.length > 1) {
           _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
           _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
           _raycaster.setFromCamera(_ndc, camera);
-
-          const targetMeshes: THREE.Mesh[] = [];
-          charEntry.group.updateMatrixWorld(true);
-          charEntry.group.traverse((o) => {
-            if (o instanceof THREE.Mesh && !o.userData?.isSpringOverlay && !o.userData?.isHelper) {
-              targetMeshes.push(o);
+          let bestDist = Infinity;
+          for (const vc of visibleChars) {
+            const cEntry = refs.itemGroups.get(vc.id);
+            if (!cEntry) continue;
+            const cHits = _raycaster.intersectObject(cEntry.group, true);
+            if (cHits.length > 0 && cHits[0].distance < bestDist) {
+              bestDist = cHits[0].distance;
+              targetChar = vc;
             }
-          });
+          }
+        }
 
-          camera.getWorldDirection(_springCamDir);
-          const charCenter = new THREE.Vector3();
-          _box.setFromObject(charEntry.group);
-          _box.getCenter(charCenter);
-          const initPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(_springCamDir, charCenter);
-          const firstPt = sampleVolumeMidpointOnMesh(_raycaster, targetMeshes, initPlane);
-          if (firstPt) {
-            const planeAtPt = new THREE.Plane().setFromNormalAndCoplanarPoint(_springCamDir, firstPt);
-            springDrawState = {
-              charId: targetChar.id,
-              meshes: targetMeshes,
-              worldPoints: [firstPt],
-              fallbackPlane: planeAtPt,
-            };
-            springOverlay.setDrawPreviewPoints([firstPt]);
+        const charEntry = targetChar ? refs.itemGroups.get(targetChar.id) : null;
+        if (targetChar && charEntry) {
+          const started = springDrawer.beginStroke(
+            targetChar.id,
+            charEntry.group,
+            ev.clientX,
+            ev.clientY,
+            rect,
+            camera
+          );
+          if (started) {
+            springOverlay.setDrawPreviewPoints(
+              springDrawer.worldPoints,
+              springDrawer.getPreviewJointsWorld(cur.springBoneDrawSegments ?? 4)
+            );
             refs.gizmoDragging = true;
             if (refs.controls) refs.controls.enabled = false;
             ev.stopPropagation();
@@ -2923,7 +2992,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         !cur.springBoneDrawMode &&
         !hasOrbitMod &&
         !wantsPan &&
-        !cur.isPreviewMode
+        !cur.isPreviewMode &&
+        !gizmoAxisPre
       ) {
         const handleMeshes = springOverlay.getAllHandleMeshes();
         if (handleMeshes.length > 0) {
@@ -2935,6 +3005,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           if (jHits.length > 0) {
             const meta = jHits[0].object.userData as Partial<SpringJointHandleMeta>;
             if (meta.isSpringJointHandle && meta.charId && meta.chainId && typeof meta.jointIndex === 'number') {
+              springSelectedCharId = meta.charId;
               springSelectedJointIdx = meta.jointIndex;
               cur.onSelectSpringBoneChain?.(meta.charId, meta.chainId);
               camera.getWorldDirection(_springCamDir);
@@ -2947,9 +3018,13 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 chainId: meta.chainId,
                 jointIndex: meta.jointIndex,
                 dragPlane,
+                startClientX: ev.clientX,
+                startClientY: ev.clientY,
+                moved: false,
               };
               refs.gizmoDragging = true;
               if (refs.controls) refs.controls.enabled = false;
+              syncCursor(true);
               ev.stopPropagation();
               ev.preventDefault();
               return;
@@ -3105,40 +3180,51 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         headPuppetRuntimeRef.current.cursorNy = THREE.MathUtils.clamp((ev.clientY - cy) / halfH, -1, 1);
       }
 
-      if (springDrawState) {
+      if (springDrawer.isDrawing) {
         const rect = refs.renderer.domElement.getBoundingClientRect();
-        _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-        _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
-        _raycaster.setFromCamera(_ndc, camera);
-        const pt = sampleVolumeMidpointOnMesh(
-          _raycaster,
-          springDrawState.meshes,
-          springDrawState.fallbackPlane
-        );
-        if (pt) {
-          const prev = springDrawState.worldPoints[springDrawState.worldPoints.length - 1];
-          if (!prev || prev.distanceTo(pt) >= 0.025) {
-            springDrawState.worldPoints.push(pt);
-            camera.getWorldDirection(_springCamDir);
-            springDrawState.fallbackPlane.setFromNormalAndCoplanarPoint(_springCamDir, pt);
-            springOverlay.setDrawPreviewPoints(springDrawState.worldPoints);
-          }
+        const cur = stateRef.current;
+        if (springDrawer.updateStroke(ev.clientX, ev.clientY, rect, camera)) {
+          springOverlay.setDrawPreviewPoints(
+            springDrawer.worldPoints,
+            springDrawer.getPreviewJointsWorld(cur.springBoneDrawSegments ?? 4)
+          );
         }
         return;
       }
 
       if (springJointDragState) {
+        const dx = ev.clientX - springJointDragState.startClientX;
+        const dy = ev.clientY - springJointDragState.startClientY;
+        if (!springJointDragState.moved && Math.hypot(dx, dy) < 3) return;
+        springJointDragState.moved = true;
+
         const cur = stateRef.current;
         const charEntry = refs.itemGroups.get(springJointDragState.charId);
-        if (!charEntry || !cur.onUpdateSpringBoneJoint) return;
+        const charItem = cur.sceneState.items.find((i) => i.id === springJointDragState!.charId);
+        const chain = charItem?.springBoneChains?.find(
+          (c) => c.id === springJointDragState!.chainId
+        );
+        if (!charEntry || !chain || !cur.onUpdateSpringBoneJoint) return;
+
         const rect = refs.renderer.domElement.getBoundingClientRect();
         _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
         _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
         _raycaster.setFromCamera(_ndc, camera);
         if (_raycaster.ray.intersectPlane(springJointDragState.dragPlane, _springHitPt)) {
+          const hitWorld = _springHitPt.clone();
           charEntry.group.updateMatrixWorld(true);
-          _springInvMat.copy(charEntry.group.matrixWorld).invert();
+          const rt = springRuntimes.get(springJointDragState.charId);
+          if (rt && springJointDragState.jointIndex > 0) {
+            rt.computeChainToWorldMatrix(chain, charEntry.group, _springChainToWorld);
+            _springInvMat.copy(_springChainToWorld).invert();
+          } else {
+            _springInvMat.copy(charEntry.group.matrixWorld).invert();
+          }
           _springHitPt.applyMatrix4(_springInvMat);
+          const nextAnchor =
+            springJointDragState.jointIndex === 0
+              ? resolveAnchorBoneBinding(charEntry.group, hitWorld)
+              : undefined;
           cur.onUpdateSpringBoneJoint(
             springJointDragState.charId,
             springJointDragState.chainId,
@@ -3147,10 +3233,64 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               Number(_springHitPt.x.toFixed(3)),
               Number(_springHitPt.y.toFixed(3)),
               Number(_springHitPt.z.toFixed(3)),
-            ]
+            ],
+            nextAnchor
           );
         }
         return;
+      }
+
+      // Throttled hover highlight over Spring Bone joint handles
+      if (
+        !refs.gizmoDragging &&
+        !refs.controlsDragging &&
+        !stateRef.current.springBoneDrawMode &&
+        !stateRef.current.isPreviewMode
+      ) {
+        const nowHoverMs = performance.now();
+        if (nowHoverMs - lastSpringHoverCheckMs >= 40) {
+          lastSpringHoverCheckMs = nowHoverMs;
+          const handles = springOverlay.getAllHandleMeshes();
+          if (handles.length > 0) {
+            const rect = refs.renderer.domElement.getBoundingClientRect();
+            if (
+              ev.clientX >= rect.left &&
+              ev.clientX <= rect.right &&
+              ev.clientY >= rect.top &&
+              ev.clientY <= rect.bottom
+            ) {
+              _ndc.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+              _ndc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+              _raycaster.setFromCamera(_ndc, camera);
+              const hHits = _raycaster.intersectObjects(handles, false);
+              if (hHits.length > 0) {
+                const meta = hHits[0].object.userData as Partial<SpringJointHandleMeta>;
+                if (
+                  meta.isSpringJointHandle &&
+                  meta.charId &&
+                  meta.chainId &&
+                  typeof meta.jointIndex === 'number'
+                ) {
+                  springHoveredHandle = {
+                    charId: meta.charId,
+                    chainId: meta.chainId,
+                    jointIndex: meta.jointIndex,
+                  };
+                  syncCursor(false);
+                }
+              } else if (springHoveredHandle) {
+                springHoveredHandle = null;
+                syncCursor(false);
+              }
+            } else if (springHoveredHandle) {
+              springHoveredHandle = null;
+              syncCursor(false);
+            }
+          } else if (springHoveredHandle) {
+            springHoveredHandle = null;
+            syncCursor(false);
+          }
+        }
       }
 
       if (pinDragState) {
@@ -3233,27 +3373,23 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     };
 
     const finishDotDrag = () => {
-      if (springDrawState) {
-        const finished = springDrawState;
-        springDrawState = null;
+      if (springDrawer.isDrawing) {
+        const cur = stateRef.current;
+        const completed = springDrawer.finishStroke(cur.springBoneDrawSegments ?? 4);
         springOverlay.setDrawPreviewPoints([]);
         refs.gizmoDragging = false;
         refs.lastGizmoDragEndMs = performance.now();
         if (refs.controls) refs.controls.enabled = true;
+        syncCursor(false);
 
-        const cur = stateRef.current;
-        const charEntry = refs.itemGroups.get(finished.charId);
-        if (charEntry && finished.worldPoints.length >= 2 && cur.onCreateSpringBoneChain) {
-          charEntry.group.updateMatrixWorld(true);
-          _springInvMat.copy(charEntry.group.matrixWorld).invert();
-          const localPts: [number, number, number][] = finished.worldPoints.map((wp) => {
-            const lp = wp.clone().applyMatrix4(_springInvMat);
-            return [lp.x, lp.y, lp.z];
-          });
-          const resampled = resampleSpringPolyline(localPts, cur.springBoneDrawSegments ?? 4);
-          if (resampled.length >= 2) {
-            cur.onCreateSpringBoneChain(finished.charId, resampled);
-          }
+        if (completed && cur.onCreateSpringBoneChain) {
+          springSelectedCharId = completed.charId;
+          springSelectedJointIdx = null;
+          cur.onCreateSpringBoneChain(
+            completed.charId,
+            completed.jointsLocal,
+            completed.anchorBinding
+          );
         }
         return true;
       }
@@ -3262,6 +3398,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         refs.gizmoDragging = false;
         refs.lastGizmoDragEndMs = performance.now();
         if (refs.controls) refs.controls.enabled = true;
+        syncCursor(false);
         return true;
       }
       if (pinDragState) {
@@ -4818,20 +4955,23 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
 
         // Update Spring Bone Secondary Physics & X-Ray Viewport Overlay
-        if ((cur.springResetNonce ?? 0) !== lastSpringResetNonce) {
+        const springPlayheadJumped =
+          lastSpringEvalPlayhead >= 0 &&
+          (evalPlayhead <= 0.001 || Math.abs(evalPlayhead - lastSpringEvalPlayhead) > 0.22);
+        lastSpringEvalPlayhead = evalPlayhead;
+
+        if ((cur.springResetNonce ?? 0) !== lastSpringResetNonce || springPlayheadJumped) {
           lastSpringResetNonce = cur.springResetNonce ?? 0;
           springRuntimes.forEach((rt) => rt.resetAll());
         }
         const springSimActive =
           (cur.isPlaying || (useShotCompiled && cur.isPreviewingStoryboardShot)) &&
-          evalPlayhead > 0.001;
-        const overlayEntries: {
-          charId: string;
-          chain: NonNullable<StorySceneItem['springBoneChains']>[number];
-          worldPositions: THREE.Vector3[];
-          isSelectedChain: boolean;
-          selectedJointIndex: number | null;
-        }[] = [];
+          !springJointDragState &&
+          !springDrawer.isDrawing;
+        if (!cur.selectedSpringChainId) {
+          springSelectedJointIdx = null;
+        }
+        const overlayEntries: SpringOverlayChainEntry[] = [];
 
         for (const rawItem of cur.sceneState.items) {
           if (rawItem.kind !== 'character' || !rawItem.visible) continue;
@@ -4850,22 +4990,46 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             rt = new SpringBoneRuntime();
             springRuntimes.set(rawItem.id, rt);
           }
-          rt.step(chains, entry.group, dt, springSimActive);
+          rt.step(chains, entry.group, dt, springSimActive, (role) =>
+            resolveCharacterBoneNode(entry, role as RigBoneRole)
+          );
+          _springScaleVec.setFromMatrixScale(entry.group.matrixWorld);
+          const charAvgScale = Math.max(
+            0.1,
+            (_springScaleVec.x + _springScaleVec.y + _springScaleVec.z) / 3
+          );
           for (const chain of chains) {
             const simWorld = rt.getSimulatedWorldPositions(chain.id);
             if (simWorld && simWorld.length >= 2) {
+              const isSelectedChain = cur.selectedSpringChainId === chain.id;
+              if (isSelectedChain) {
+                springSelectedCharId = rawItem.id;
+                if (
+                  springSelectedJointIdx !== null &&
+                  springSelectedJointIdx >= simWorld.length
+                ) {
+                  springSelectedJointIdx = simWorld.length - 1;
+                }
+              }
+              const hoveredIdx =
+                springHoveredHandle &&
+                springHoveredHandle.charId === rawItem.id &&
+                springHoveredHandle.chainId === chain.id
+                  ? springHoveredHandle.jointIndex
+                  : null;
               overlayEntries.push({
                 charId: rawItem.id,
                 chain,
                 worldPositions: simWorld,
-                isSelectedChain: cur.selectedSpringChainId === chain.id,
-                selectedJointIndex:
-                  cur.selectedSpringChainId === chain.id ? springSelectedJointIdx : null,
+                isSelectedChain,
+                selectedJointIndex: isSelectedChain ? springSelectedJointIdx : null,
+                hoveredJointIndex: hoveredIdx,
+                worldScale: charAvgScale,
               });
             }
           }
         }
-        springOverlay.syncChains(overlayEntries, !cur.isPreviewMode);
+        springOverlay.syncChains(overlayEntries, !cur.isPreviewMode, !springSimActive);
 
         // Update camera rig gizmos, live character-relative follow tracking, and Look-At framing
         for (const camItem of cur.sceneState.cameras) {
@@ -5053,6 +5217,41 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             if (refs.transformControls.object) {
               refs.transformControls.detach();
             }
+          }
+        } else if (cur.springBoneDrawMode) {
+          refs.jointIndicator.visible = false;
+          if (refs.transformControls.object) {
+            refs.transformControls.detach();
+          }
+        } else if (
+          !cur.isPreviewMode &&
+          !springSimActive &&
+          cur.selectedSpringChainId &&
+          springSelectedCharId &&
+          springSelectedJointIdx !== null &&
+          springOverlay.getHandleWorldPosition(
+            springSelectedCharId,
+            cur.selectedSpringChainId,
+            springSelectedJointIdx,
+            _jointWorldPos
+          )
+        ) {
+          refs.jointIndicator.visible = false;
+          if (!(refs.gizmoDragging && refs.transformControls.object === springJointProxy)) {
+            springJointProxy.position.copy(_jointWorldPos);
+            const charEntry = refs.itemGroups.get(springSelectedCharId);
+            if (charEntry) {
+              springJointProxy.quaternion.copy(charEntry.group.quaternion);
+            } else {
+              springJointProxy.quaternion.identity();
+            }
+            springJointProxy.scale.setScalar(1);
+          }
+          if (refs.transformControls.mode !== 'translate') {
+            refs.transformControls.setMode('translate');
+          }
+          if (refs.transformControls.object !== springJointProxy) {
+            refs.transformControls.attach(springJointProxy);
           }
         } else if (
           !cur.isPreviewMode &&
@@ -5730,6 +5929,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       disposeObject3D(itemsContainer);
       disposeObject3D(lightsContainer);
       disposeObject3D(camerasContainer);
+      springRuntimes.forEach((rt) => rt.restoreAllMeshes());
+      springRuntimes.clear();
+      springOverlay.dispose();
       disposeObject3D(pinRig.root);
       disposeObject3D(groundMesh);
       disposeObject3D(gridHelper);
@@ -5750,7 +5952,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
   useEffect(() => {
     stageRef.current?.syncModKeys(false);
-  }, [panMode, viewLocked]);
+  }, [panMode, viewLocked, springBoneDrawMode]);
 
   // Sync active camera switcher
   useEffect(() => {
@@ -6095,11 +6297,29 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
   return (
     <div
-      ref={mountRef}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
       aria-label="Story 3D Viewfinder"
       className="relative flex-1 min-w-0 min-h-0 rounded-2xl border-[3px] border-[#365B43] bg-[#0A1F13] overflow-hidden select-none"
-    />
+    >
+      <div ref={mountRef} className="w-full h-full" />
+      {springBoneDrawMode && !isPreviewMode && (
+        <div className="pointer-events-auto absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#0D1A12]/95 border-2 border-[#F3C454] shadow-lg text-[#F3F5FA]">
+          <span className="text-[11px] font-black tracking-wide text-[#F3C454] uppercase">
+            Draw Spring Bone
+          </span>
+          <span className="text-[11px] font-semibold text-[#DCE8DC]">
+            Drag Root → Tip ({springBoneDrawSegments} segments)
+          </span>
+          <button
+            type="button"
+            onClick={() => onCancelSpringBoneDrawMode?.()}
+            className="px-2 py-0.5 rounded-md bg-[#1B2F22] border border-[#365B43] text-[10px] font-black text-[#DCE8DC] hover:border-[#F3C454] hover:text-[#F3C454] transition-colors"
+          >
+            Esc
+          </button>
+        </div>
+      )}
+    </div>
   );
 };

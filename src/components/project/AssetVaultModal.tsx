@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
   Box,
   Camera,
   Check,
@@ -13,6 +14,7 @@ import {
   Upload,
   User,
   Wand2,
+  Wind,
   X,
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
@@ -28,10 +30,24 @@ import {
 import type {
   AssetCategory,
   CustomAssetMeta,
+  CustomClipSlot,
   CustomRigSettings,
+  StorySpringBoneChain,
 } from '../../types/maker';
 import { formatBytes } from '../../utils/vaults/assetVault';
-import { RigPreviewStage, type StageCameraPreset } from '../motion/RigPreviewStage';
+import {
+  RigPreviewStage,
+  type GroundCharacterResult,
+  type StageCameraPreset,
+} from '../motion/RigPreviewStage';
+import {
+  applySpringBoneChainPatch,
+  createSpringBoneChainFromStroke,
+  resetSpringBoneChainPose,
+  updateSpringBoneChainJoint,
+  type AnchorBoneBinding,
+} from '../story/springBones/SpringBoneManager';
+import { SpringBoneRigPanel } from '../story/springBones/SpringBoneRigPanel';
 
 const CATEGORIES: { id: AssetCategory; label: string; hint: string }[] = [
   { id: 'character', label: 'Character / Rig', hint: 'Hero, NPC, Baddie' },
@@ -62,6 +78,7 @@ export const AssetVaultModal: React.FC<{
 
   // Clean 3D visualizer state
   const [paused, setPaused] = useState(false);
+  const [previewSlot, setPreviewSlot] = useState<CustomClipSlot>('idle');
   const [turntableSpin, setTurntableSpin] = useState(true);
   const [displayMode, setDisplayMode] = useState<MeshDisplayMode>('solid');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('threeQuarter');
@@ -69,6 +86,11 @@ export const AssetVaultModal: React.FC<{
   const [cachedInfo, setCachedInfo] = useState<CachedGLTF | null>(null);
   const [assignedToast, setAssignedToast] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'setup' | 'spring'>('setup');
+  const [springDrawMode, setSpringDrawMode] = useState(false);
+  const [springDrawSegments, setSpringDrawSegments] = useState(4);
+  const [selectedSpringChainId, setSelectedSpringChainId] = useState<string | null>(null);
+  const [springResetNonce, setSpringResetNonce] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const noopCaptureLivePoseRef = useRef(null);
 
@@ -102,15 +124,118 @@ export const AssetVaultModal: React.FC<{
     };
   }, [selectedAsset?.id, selectedAsset?.category]);
 
+  useEffect(() => {
+    setSpringDrawMode(false);
+    setSelectedSpringChainId(selectedAsset?.springBoneChains?.[0]?.id ?? null);
+  }, [selectedAsset?.id]);
+
+  const springChains = selectedAsset?.springBoneChains ?? [];
+
+  const handleCreateSpringChain = (
+    jointsLocal: [number, number, number][],
+    anchorBinding?: AnchorBoneBinding
+  ) => {
+    if (!selectedAsset) return;
+    const nextChain = createSpringBoneChainFromStroke(
+      selectedAsset.springBoneChains ?? [],
+      jointsLocal,
+      anchorBinding
+    );
+    void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+      ...cur,
+      springBoneChains: [...(cur.springBoneChains ?? []), nextChain],
+    }));
+    setSpringDrawMode(false);
+    setSelectedSpringChainId(nextChain.id);
+    flashAssigned(`Added spring chain "${nextChain.name}"`);
+  };
+
+  const handleUpdateSpringChain = (
+    chainId: string,
+    patch: Partial<StorySpringBoneChain>
+  ) => {
+    if (!selectedAsset) return;
+    void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+      ...cur,
+      springBoneChains: (cur.springBoneChains ?? []).map((c) =>
+        c.id === chainId ? applySpringBoneChainPatch(c, patch) : c
+      ),
+    }));
+  };
+
+  const handleUpdateSpringJoint = (
+    chainId: string,
+    jointIndex: number,
+    nextLocalPos: [number, number, number],
+    anchorBinding?: AnchorBoneBinding
+  ) => {
+    if (!selectedAsset) return;
+    void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+      ...cur,
+      springBoneChains: (cur.springBoneChains ?? []).map((c) =>
+        c.id === chainId
+          ? updateSpringBoneChainJoint(c, jointIndex, nextLocalPos, anchorBinding)
+          : c
+      ),
+    }));
+  };
+
+  const handleResetSpringChainPose = (chainId: string) => {
+    if (!selectedAsset) return;
+    void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+      ...cur,
+      springBoneChains: (cur.springBoneChains ?? []).map((c) =>
+        c.id === chainId ? resetSpringBoneChainPose(c) : c
+      ),
+    }));
+    setSpringResetNonce((n) => n + 1);
+  };
+
+  const handleDeleteSpringChain = (chainId: string) => {
+    if (!selectedAsset) return;
+    const remaining = (selectedAsset.springBoneChains ?? []).filter((c) => c.id !== chainId);
+    void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+      ...cur,
+      springBoneChains: (cur.springBoneChains ?? []).filter((c) => c.id !== chainId),
+    }));
+    if (selectedSpringChainId === chainId) {
+      setSelectedSpringChainId(remaining[0]?.id ?? null);
+    }
+  };
+
   const boneNames = useMemo(() => {
     if (cachedInfo?.skeletonInfo.boneNames.length) return cachedInfo.skeletonInfo.boneNames;
     return selectedAsset?.boneNames ?? [];
   }, [cachedInfo, selectedAsset]);
 
+  const groundCharacterToFloorRef = useRef<(() => GroundCharacterResult | null) | null>(null);
+
+  const handleGroundAsset = () => {
+    setSpringDrawMode(false);
+    if (previewSlot === 'jump' || previewSlot === 'swim') {
+      setPreviewSlot('idle');
+    }
+    setPaused(false);
+    setSpringResetNonce((n) => n + 1);
+    const res = groundCharacterToFloorRef.current?.();
+    if (selectedAsset && typeof res?.nextGroundOffset === 'number') {
+      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+        ...cur,
+        groundOffset: res.nextGroundOffset!,
+      }));
+    }
+    flashAssigned('Grounded character to floor (Y = 0)');
+  };
+
+  const selectedAssetId = selectedAsset?.id ?? null;
+  const selectedAssetRigSettings = selectedAsset?.rigSettings;
+
   const effectiveRig: CustomRigSettings | null = useMemo(() => {
-    if (!selectedAsset) return null;
-    if (cachedInfo) return resolveRigSettings(cachedInfo, selectedAsset);
-    if (selectedAsset.rigSettings) return selectedAsset.rigSettings;
+    if (!selectedAssetId) return null;
+    if (cachedInfo) {
+      return resolveRigSettings(cachedInfo, { rigSettings: selectedAssetRigSettings } as CustomAssetMeta);
+    }
+    if (selectedAssetRigSettings) return selectedAssetRigSettings;
     return {
       mode: 'auto',
       boneMap: {},
@@ -124,7 +249,7 @@ export const AssetVaultModal: React.FC<{
       headMotion: 1,
       facingOffsetDeg: 0,
     };
-  }, [selectedAsset, cachedInfo]);
+  }, [selectedAssetId, selectedAssetRigSettings, cachedInfo]);
 
   // Backfill missing thumbnails silently in background
   const backfilledThumbIdsRef = useRef<Set<string>>(new Set());
@@ -409,6 +534,9 @@ export const AssetVaultModal: React.FC<{
                       <div className="text-xs font-extrabold truncate">{asset.name}</div>
                       <div className="text-[11px] text-slate-500 dark:text-[#949BB0] mt-0.5 truncate tabular-nums">
                         {asset.category} · {asset.hasSkeleton ? 'Rigged' : 'Static'}
+                        {asset.springBoneChains && asset.springBoneChains.length > 0
+                          ? ` · ${asset.springBoneChains.length} spring`
+                          : ''}
                       </div>
                     </button>
 
@@ -493,6 +621,14 @@ export const AssetVaultModal: React.FC<{
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{selectedAsset.animationClips.length} clips</span>
+                    {springChains.length > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#7C5CFF] font-bold">
+                          {springChains.length} spring {springChains.length === 1 ? 'chain' : 'chains'}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -567,7 +703,7 @@ export const AssetVaultModal: React.FC<{
                   asset={selectedAsset}
                   rigSettings={effectiveRig}
                   boneNames={boneNames}
-                  previewSlot="idle"
+                  previewSlot={previewSlot}
                   paused={paused}
                   showSkeleton={false}
                   xrayMesh={displayMode === 'xray'}
@@ -586,6 +722,17 @@ export const AssetVaultModal: React.FC<{
                   onGizmoRotateBone={() => {}}
                   onPlayheadTick={() => {}}
                   captureLivePoseRef={noopCaptureLivePoseRef}
+                  groundCharacterToFloorRef={groundCharacterToFloorRef}
+                  springBoneChains={springChains}
+                  showSpringBoneHandles={inspectorTab === 'spring'}
+                  springBoneDrawMode={inspectorTab === 'spring' && springDrawMode}
+                  springBoneDrawSegments={springDrawSegments}
+                  selectedSpringChainId={selectedSpringChainId}
+                  springResetNonce={springResetNonce}
+                  onCreateSpringBoneChain={handleCreateSpringChain}
+                  onSelectSpringBoneChain={setSelectedSpringChainId}
+                  onUpdateSpringBoneJoint={handleUpdateSpringJoint}
+                  onCancelSpringBoneDrawMode={() => setSpringDrawMode(false)}
                   containerClassName="w-full flex-1 min-h-[280px] rounded-2xl border border-slate-200 dark:border-white/[0.1]"
                 />
 
@@ -661,7 +808,79 @@ export const AssetVaultModal: React.FC<{
                 </div>
               </div>
 
-              {/* Scale, Ground Offset, Category & World Placement */}
+              {/* Inspector Switcher: Setup & Scale vs Spring Bones */}
+              <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#141722] border border-slate-200/80 dark:border-white/[0.08] w-fit">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectorTab('setup');
+                    setSpringDrawMode(false);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    inspectorTab === 'setup'
+                      ? 'bg-[#7C5CFF] text-white'
+                      : 'text-slate-600 dark:text-[#A5AEC4] hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Scale &amp; Placement
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectorTab('spring');
+                    setTurntableSpin(false);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    inspectorTab === 'spring'
+                      ? 'bg-[#7C5CFF] text-white'
+                      : 'text-slate-600 dark:text-[#A5AEC4] hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Wind size={13} />
+                  <span>
+                    Spring Bones{springChains.length > 0 ? ` (${springChains.length})` : ''}
+                  </span>
+                </button>
+              </div>
+
+              {inspectorTab === 'spring' ? (
+                <SpringBoneRigPanel
+                  variant="vault"
+                  characterName={selectedAsset.name}
+                  chains={springChains}
+                  selectedChainId={selectedSpringChainId}
+                  drawMode={springDrawMode}
+                  drawSegments={springDrawSegments}
+                  onChangeDrawSegments={setSpringDrawSegments}
+                  onToggleDrawMode={() => {
+                    setSpringDrawMode((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        if (previewSlot === 'jump' || previewSlot === 'swim') {
+                          setPreviewSlot('idle');
+                        }
+                        setTurntableSpin(false);
+                        setPaused(true);
+                      }
+                      return next;
+                    });
+                  }}
+                  onSelectChain={setSelectedSpringChainId}
+                  onUpdateChain={handleUpdateSpringChain}
+                  onResetChainRestPose={handleResetSpringChainPose}
+                  onDeleteChain={handleDeleteSpringChain}
+                  previewSlot={previewSlot}
+                  paused={paused}
+                  onChangePreviewSlot={(slot) => {
+                    setSpringDrawMode(false);
+                    setPreviewSlot(slot);
+                    setPaused(false);
+                  }}
+                  onTogglePaused={() => setPaused((p) => !p)}
+                  onGroundCharacter={handleGroundAsset}
+                />
+              ) : (
+              /* Scale, Ground Offset, Category & World Placement */
               <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#141722] p-4 space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
@@ -688,12 +907,23 @@ export const AssetVaultModal: React.FC<{
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="flex justify-between text-xs font-semibold">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold">
                       <span>Ground Height Offset</span>
-                      <span className="tabular-nums text-slate-500 dark:text-[#949BB0]">
-                        {scaleOffsetDelta > 0 ? '+' : ''}
-                        {scaleOffsetDelta.toFixed(2)}m
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="tabular-nums text-slate-500 dark:text-[#949BB0]">
+                          {scaleOffsetDelta > 0 ? '+' : ''}
+                          {scaleOffsetDelta.toFixed(2)}m
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleGroundAsset}
+                          title="Measure feet/base mesh and snap character flush onto the floor (Y = 0)"
+                          className="px-2 py-0.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <ArrowDownToLine size={10} />
+                          <span>Ground</span>
+                        </button>
+                      </div>
                     </div>
                     <input
                       type="range"
@@ -816,6 +1046,7 @@ export const AssetVaultModal: React.FC<{
                   </div>
                 )}
               </div>
+              )}
             </>
           ) : (
             <div className="flex-1 h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 py-12 space-y-2">

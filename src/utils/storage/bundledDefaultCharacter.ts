@@ -1,6 +1,7 @@
 import type { CustomAssetMeta, StorySceneState } from '../../types/maker';
 import { parseUploadedGlbFile } from '../../three/rendering/gltfAssetManager';
 import { cloneProceduralFaceRigSettings } from '../../three/facialRig/proceduralFaceRig';
+import { cloneSpringBoneChains } from '../../components/story/springBones/SpringBoneManager';
 import { parseCharacterArchiveZip } from './makerArchive';
 
 export const BUNDLED_DEFAULT_CHARACTER_ID_KEY = 'maker.bundledDefaultCharacterId.v1';
@@ -195,6 +196,7 @@ export function upgradeDefaultStorySceneWithCharacter(
       item.name === 'Standard Humanoid'
     ) {
       changed = true;
+      const clonedSpringChains = cloneSpringBoneChains(characterMeta.springBoneChains);
       return {
         ...item,
         name: characterMeta.name,
@@ -205,6 +207,7 @@ export function upgradeDefaultStorySceneWithCharacter(
           assetId: characterMeta.id,
           label: characterMeta.name,
         },
+        ...(clonedSpringChains.length > 0 ? { springBoneChains: clonedSpringChains } : {}),
       };
     }
     return item;

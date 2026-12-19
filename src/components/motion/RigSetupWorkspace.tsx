@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowDownToLine,
   ArrowRight,
   Bone,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Wand2,
+  Wind,
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
 import {
@@ -41,8 +43,10 @@ import type {
   RigAnimationMode,
   RigBoneRole,
   RigSwingAxis,
+  StorySpringBoneChain,
 } from '../../types/maker';
 import { FaceSetupPanel } from './FaceSetupPanel';
+import { SpringBoneRigPanel } from '../story/springBones/SpringBoneRigPanel';
 import { HandPoseControlsCard } from './HandPoseControlsCard';
 import type { FacePickMode, FacePickPreviewState } from './RigPreviewStage';
 import {
@@ -149,8 +153,8 @@ export interface RigSetupWorkspaceProps {
   onProceedToAnimate: () => void;
   onSwitchToFacialMotions: (openFacePins: boolean) => void;
   onFlashToast: (msg: string) => void;
-  rigSubTab: 'body' | 'facial';
-  onChangeRigSubTab: (tab: 'body' | 'facial') => void;
+  rigSubTab: 'body' | 'facial' | 'spring';
+  onChangeRigSubTab: (tab: 'body' | 'facial' | 'spring') => void;
   faceRigStats: ProceduralFaceRigStats | null;
   voiceRigReport?: VoiceRigInspectionReport | null;
   selectedFaceAnchor: FaceAnchorId | null;
@@ -180,6 +184,20 @@ export interface RigSetupWorkspaceProps {
   onClearArchPicks: () => void;
   onAutoInsertEyes: () => void;
   onAutoInsertMouth: () => void;
+  /** Spring Bones authoring inside Rig Setup */
+  rigPaused?: boolean;
+  onToggleRigPaused?: () => void;
+  springBoneDrawMode?: boolean;
+  springBoneDrawSegments?: number;
+  selectedSpringChainId?: string | null;
+  onChangeSpringDrawSegments?: (segments: number) => void;
+  onToggleSpringDrawMode?: () => void;
+  onSelectSpringChain?: (chainId: string | null) => void;
+  onUpdateSpringChain?: (chainId: string, patch: Partial<StorySpringBoneChain>) => void;
+  onResetSpringChainPose?: (chainId: string) => void;
+  onDeleteSpringChain?: (chainId: string) => void;
+  /** Grounds the active character back to root base floor position (Y = 0) */
+  onGroundCharacter?: () => void;
 }
 
 export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
@@ -234,6 +252,18 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
   onClearArchPicks,
   onAutoInsertEyes,
   onAutoInsertMouth,
+  rigPaused = false,
+  onToggleRigPaused,
+  springBoneDrawMode = false,
+  springBoneDrawSegments = 4,
+  selectedSpringChainId = null,
+  onChangeSpringDrawSegments,
+  onToggleSpringDrawMode,
+  onSelectSpringChain,
+  onUpdateSpringChain,
+  onResetSpringChainPose,
+  onDeleteSpringChain,
+  onGroundCharacter,
 }) => {
   const [activeStep, setActiveStep] = useState<'A' | 'B' | 'H' | 'C'>('A');
   const [manualAngles, setManualAngles] = useState<{ rx: number; ry: number; rz: number }>({
@@ -354,30 +384,84 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
     onFlashToast('Reset to neutral T-Pose');
   };
 
+  const springChainCount = selectedAsset?.springBoneChains?.length ?? 0;
+
   const subTabSwitcher = (
-    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+    <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
       <button
         type="button"
         onClick={() => onChangeRigSubTab('body')}
-        className={`py-1.5 px-2.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+        className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
           rigSubTab === 'body' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
         }`}
       >
-        <Bone size={12} />
-        <span>Body Skeleton</span>
+        <Bone size={11} />
+        <span>Body</span>
       </button>
       <button
         type="button"
         onClick={() => onChangeRigSubTab('facial')}
-        className={`py-1.5 px-2.5 rounded-lg text-xs font-black uppercase tracking-wide inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+        className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
           rigSubTab === 'facial' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
         }`}
       >
-        <Sparkles size={12} />
-        <span>Facial Rig</span>
+        <Sparkles size={11} />
+        <span>Facial</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => onChangeRigSubTab('spring')}
+        className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+          rigSubTab === 'spring' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+        }`}
+      >
+        <Wind size={11} />
+        <span>Spring{springChainCount > 0 ? ` (${springChainCount})` : ''}</span>
       </button>
     </div>
   );
+
+  if (rigSubTab === 'spring') {
+    if (!selectedAsset) {
+      return (
+        <div className="space-y-3.5">
+          {subTabSwitcher}
+          <div className="p-3.5 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+            <div className="text-xs font-black uppercase tracking-wider text-[#B87D14] dark:text-[#F3C454]">
+              Spring Bones (Asset Vault Characters)
+            </div>
+            <p className="text-xs text-[#41644D] dark:text-[#9CB8A5] leading-relaxed">
+              Select a custom character from your 3D Asset Vault to draw secondary-physics spring bones (tails, manes, ears, capes) that automatically transfer into Story Animation.
+            </p>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-3.5">
+        {subTabSwitcher}
+        <SpringBoneRigPanel
+          variant="rigSetup"
+          characterName={selectedAsset.name}
+          chains={selectedAsset.springBoneChains ?? []}
+          selectedChainId={selectedSpringChainId}
+          drawMode={springBoneDrawMode}
+          drawSegments={springBoneDrawSegments}
+          onChangeDrawSegments={(segs) => onChangeSpringDrawSegments?.(segs)}
+          onToggleDrawMode={() => onToggleSpringDrawMode?.()}
+          onSelectChain={(cid) => onSelectSpringChain?.(cid)}
+          onUpdateChain={(cid, patch) => onUpdateSpringChain?.(cid, patch)}
+          onResetChainRestPose={(cid) => onResetSpringChainPose?.(cid)}
+          onDeleteChain={(cid) => onDeleteSpringChain?.(cid)}
+          previewSlot={previewSlot}
+          paused={rigPaused}
+          onChangePreviewSlot={onChangePreviewSlot}
+          onTogglePaused={onToggleRigPaused}
+          onGroundCharacter={onGroundCharacter}
+        />
+      </div>
+    );
+  }
 
   if (rigSubTab === 'facial') {
     if (!selectedAsset) {
@@ -749,6 +833,17 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
             <RotateCcw size={12} />
             <span>Reset T-Pose</span>
           </button>
+          {onGroundCharacter && (
+            <button
+              type="button"
+              onClick={onGroundCharacter}
+              title="Ground character back to root base floor position (Y = 0)"
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARKER}`}
+            >
+              <ArrowDownToLine size={12} />
+              <span>Ground</span>
+            </button>
+          )}
         </div>
 
         <button
@@ -852,6 +947,57 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
             <p className="text-[11px] text-[#41644D] dark:text-[#9CB8A5]">
               {schemaInfo.detail}
             </p>
+          </div>
+
+          {/* Floor Grounding Control */}
+          <div className="p-3 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[11px] font-black uppercase tracking-wider text-[#2D4B38] dark:text-[#B9D0BD]">
+                Floor Grounding
+              </div>
+              {onGroundCharacter && (
+                <button
+                  type="button"
+                  onClick={onGroundCharacter}
+                  title="Measure feet/base mesh and snap character flush onto the floor (Y = 0)"
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
+                >
+                  <ArrowDownToLine size={11} />
+                  <span>Ground to Floor</span>
+                </button>
+              )}
+            </div>
+            {(() => {
+              const baseOffset = cachedInfo?.baseGroundOffset ?? 0;
+              const groundDelta = Number((selectedAsset.groundOffset - baseOffset).toFixed(2));
+              return (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#2D4B38] dark:text-[#DCE8DC]">
+                    <span>Ground Height Offset</span>
+                    <span className="font-mono tabular-nums text-[#41644D] dark:text-[#9CB8A5]">
+                      {groundDelta > 0 ? '+' : ''}
+                      {groundDelta.toFixed(2)}m
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1.2}
+                    max={1.2}
+                    step={0.01}
+                    value={Math.max(-1.2, Math.min(1.2, groundDelta))}
+                    onChange={(e) => {
+                      const delta = Number(e.target.value);
+                      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+                        ...cur,
+                        groundOffset: Number((baseOffset + delta).toFixed(3)),
+                      }));
+                    }}
+                    aria-label="Ground Height Offset"
+                    className="w-full accent-[#2BB673]"
+                  />
+                </div>
+              );
+            })()}
           </div>
 
           {/* Diagnostic Advisories */}

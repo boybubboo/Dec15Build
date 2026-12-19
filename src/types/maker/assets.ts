@@ -1,6 +1,7 @@
 import type { CustomClipSlot, CustomMotionPreset, CustomRigSettings, MotionEasing, SavedPosePreset } from '../motion';
 import type { ObjectAttachBodyPart } from '../inventory';
 import type { GarmentTailoringSpec } from '../clothing';
+import type { StorySpringBoneChain } from '../story';
 import type { BoardPoint } from './world';
 import type { CharacterMakerDoc } from './character';
 
@@ -175,6 +176,8 @@ export interface CustomAssetMeta {
   animationClips: string[];
   clipMap: Partial<Record<CustomClipSlot, string>>;
   rigSettings?: CustomRigSettings;
+  /** Authored secondary-physics spring bone chains (tails, manes, ears, capes) persisted on the character asset */
+  springBoneChains?: StorySpringBoneChain[];
   customAnimations?: CustomMotionPreset[];
   savedPoses?: SavedPosePreset[];
   mechanisms?: ObjectMechanism[];

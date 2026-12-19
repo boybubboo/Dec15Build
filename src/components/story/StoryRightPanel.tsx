@@ -309,7 +309,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   const faceStudioActive =
     isFaceTabActive && Boolean(activeCharacter) && resolvedContext?.kind !== 'viseme';
 
-  const contextHeaderLabel = useMemo(() => {
+  const contextHeaderLabel = useMemo((): { name: string; type: string } => {
     if (faceStudioActive) {
       return {
         name: selectedFaceRegion
@@ -374,6 +374,13 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         const shot = storyboardShots.find((s) => s.id === resolvedContext.shotId);
         return { name: shot?.title ?? 'Shot', type: 'Storyboard' };
       }
+      case 'springBoneChain': {
+        const targetChar = sceneState.items.find((i) => i.id === resolvedContext.itemId);
+        const chain = targetChar?.springBoneChains?.find((c) => c.id === resolvedContext.chainId);
+        return { name: chain?.name ?? 'Spring Chain', type: 'Spring Bone' };
+      }
+      default:
+        return { name: 'Properties', type: 'Inspector' };
     }
   }, [faceStudioActive, selectedFaceRegion, activeCharacter?.name, resolvedContext, sceneItem, sceneLight, sceneCamera, sceneState.items, sceneState.cameraLookCues, sceneState.beats, storyboardShots]);
 

@@ -74,20 +74,29 @@ function round3(v: number): number {
 export function evaluateSpringFalloff(u: number, curve: StorySpringFalloffCurve): number {
   const t = clamp(u, 0, 1);
   if (curve === 'linear') {
-    return 1 - 0.78 * t;
+    return 1 - 0.8 * t;
   }
   if (curve === 'tipWhip') {
     // Stays relatively firm through base/mid, then drops sharply at the tip for whip lag
-    return 1 - 0.88 * Math.pow(t, 2.2);
+    return 1 - 0.9 * Math.pow(t, 2.25);
   }
   // 'easeIn' (Firm Base): smooth S-curve keeping the base solid and softening toward tip
   const smooth = t * t * (3 - 2 * t);
-  return 1 - 0.82 * smooth;
+  return 1 - 0.84 * smooth;
+}
+
+/**
+ * Root-to-tip damping multiplier: base settles quickly while tip retains livelier momentum.
+ */
+export function evaluateSpringDampingFalloff(u: number, curve: StorySpringFalloffCurve): number {
+  const stiffFactor = evaluateSpringFalloff(u, curve);
+  return clamp(0.55 + 0.45 * stiffFactor, 0.35, 1.0);
 }
 
 /**
  * Smooths and resamples a 3D polyline into `segments + 1` evenly spaced joints (root 0 .. tip N).
- * Preserves the exact start (root) and end (tip) positions while distributing intermediate joints cleanly.
+ * Uses centripetal Catmull-Rom curve interpolation for 3+ points so increasing or decreasing
+ * segments later in the MODIFY panel cleanly preserves curved anatomy without kinks.
  */
 export function resampleSpringPolyline(
   points: [number, number, number][],
@@ -99,21 +108,48 @@ export function resampleSpringPolyline(
     return Array.from({ length: segCount + 1 }, () => [...points[0]] as [number, number, number]);
   }
 
-  // Light Laplacian smoothing on interior points if raw stroke has many samples
-  let pts = points.map((p) => [...p] as [number, number, number]);
-  if (pts.length > 4) {
-    const smoothed: [number, number, number][] = [pts[0]];
-    for (let i = 1; i < pts.length - 1; i++) {
-      smoothed.push([
-        (pts[i - 1][0] + pts[i][0] * 2 + pts[i + 1][0]) * 0.25,
-        (pts[i - 1][1] + pts[i][1] * 2 + pts[i + 1][1]) * 0.25,
-        (pts[i - 1][2] + pts[i][2] * 2 + pts[i + 1][2]) * 0.25,
-      ]);
+  // Deduplicate near-identical consecutive samples before smoothing
+  const deduped: [number, number, number][] = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const prev = deduped[deduped.length - 1];
+    const p = points[i];
+    if (Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-4) {
+      deduped.push(p);
     }
-    smoothed.push(pts[pts.length - 1]);
-    pts = smoothed;
+  }
+  if (deduped.length < 2) {
+    return Array.from({ length: segCount + 1 }, () => [...points[0]] as [number, number, number]);
   }
 
+  // Light Laplacian smoothing on raw dense hand-drawn strokes (preserves exact root & tip)
+  let pts = deduped.map((p) => [...p] as [number, number, number]);
+  if (pts.length > 5) {
+    for (let pass = 0; pass < 2; pass++) {
+      const smoothed: [number, number, number][] = [pts[0]];
+      for (let i = 1; i < pts.length - 1; i++) {
+        smoothed.push([
+          (pts[i - 1][0] + pts[i][0] * 2 + pts[i + 1][0]) * 0.25,
+          (pts[i - 1][1] + pts[i][1] * 2 + pts[i + 1][1]) * 0.25,
+          (pts[i - 1][2] + pts[i][2] * 2 + pts[i + 1][2]) * 0.25,
+        ]);
+      }
+      smoothed.push(pts[pts.length - 1]);
+      pts = smoothed;
+    }
+  }
+
+  // Use smooth centripetal Catmull-Rom resampling when we have >= 3 distinct points
+  if (pts.length >= 3) {
+    const vecs = pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+    const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
+    const totalLen = curve.getLength();
+    if (totalLen > 1e-5) {
+      const spaced = curve.getSpacedPoints(segCount);
+      return spaced.map((v) => [round3(v.x), round3(v.y), round3(v.z)]);
+    }
+  }
+
+  // Linear arc-length resampling fallback for 2-point segments
   const cumDist: number[] = [0];
   for (let i = 1; i < pts.length; i++) {
     const dx = pts[i][0] - pts[i - 1][0];
@@ -145,59 +181,225 @@ export function resampleSpringPolyline(
   return result;
 }
 
+export interface AnchorBoneBinding {
+  anchorBoneName: string | null;
+  anchorRestLocalMat: number[] | null;
+}
+
+const _anchorCharInv = new THREE.Matrix4();
+const _anchorLocalMat = new THREE.Matrix4();
+const _anchorBoneWorldPos = new THREE.Vector3();
+
 /**
- * Volume-Aware Raycast: casts a ray through `targetMeshes` with DoubleSide intersection
- * to capture entry & exit hits and returns the 3D midpoint inside the mesh volume.
- * If the ray misses (e.g. past the tip), projects onto `fallbackPlane` (camera-facing plane through last valid midpoint).
+ * Finds the best skeleton Bone or rig Object3D inside `characterGroup` to anchor a spring chain's root joint.
+ * Prefers `preferredBoneName` (e.g. dominant skin bone from the raycast hit face) when found,
+ * otherwise selects the nearest Bone/rig joint to `rootWorldPos`.
  */
-export function sampleVolumeMidpointOnMesh(
-  raycaster: THREE.Raycaster,
-  targetMeshes: THREE.Mesh[],
-  fallbackPlane: THREE.Plane | null
-): THREE.Vector3 | null {
-  if (targetMeshes.length > 0) {
-    // Temporarily ensure DoubleSide so exit/backface hits are captured for volume centering
-    const savedSides: { mat: THREE.Material; side: THREE.Side }[] = [];
-    for (const mesh of targetMeshes) {
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const mat of mats) {
-        if (mat && mat.side !== THREE.DoubleSide) {
-          savedSides.push({ mat, side: mat.side });
-          mat.side = THREE.DoubleSide;
-        }
+export function resolveAnchorBoneBinding(
+  characterGroup: THREE.Object3D,
+  rootWorldPos: THREE.Vector3,
+  preferredBoneName?: string | null
+): AnchorBoneBinding {
+  characterGroup.updateMatrixWorld(true);
+
+  let chosenNode: THREE.Object3D | null = null;
+  if (preferredBoneName) {
+    characterGroup.traverse((obj) => {
+      if (chosenNode) return;
+      if (obj.name === preferredBoneName && !obj.userData?.isSpringOverlay) {
+        chosenNode = obj;
       }
-    }
-
-    const hits = raycaster.intersectObjects(targetMeshes, false);
-
-    for (const entry of savedSides) {
-      entry.mat.side = entry.side;
-    }
-
-    if (hits.length >= 2) {
-      // Midpoint between entry hit and first distinct exit hit
-      const entryPt = hits[0].point;
-      let exitPt = hits[1].point;
-      for (let i = 1; i < hits.length; i++) {
-        if (hits[i].distance - hits[0].distance > 0.015) {
-          exitPt = hits[i].point;
-          break;
-        }
-      }
-      return new THREE.Vector3().addVectors(entryPt, exitPt).multiplyScalar(0.5);
-    }
-    if (hits.length === 1) {
-      return hits[0].point.clone();
-    }
+    });
   }
 
-  if (fallbackPlane) {
-    const out = new THREE.Vector3();
-    if (raycaster.ray.intersectPlane(fallbackPlane, out)) {
-      return out;
-    }
+  if (!chosenNode) {
+    let bestDistSq = Infinity;
+    const rigPartPattern =
+      /head|neck|chest|spine|hips|pelvis|tail|ear|mane|hair|cape|cloak|wing|shoulder|torso|snout|jaw/i;
+    characterGroup.traverse((obj) => {
+      if (obj === characterGroup || obj.userData?.isSpringOverlay || obj.userData?.isHelper) return;
+      const isBone = (obj as THREE.Bone).isBone === true;
+      const isNamedRigJoint =
+        !isBone && !(obj instanceof THREE.Mesh) && Boolean(obj.name) && rigPartPattern.test(obj.name);
+      if (!isBone && !isNamedRigJoint) return;
+
+      obj.getWorldPosition(_anchorBoneWorldPos);
+      const dSq = _anchorBoneWorldPos.distanceToSquared(rootWorldPos);
+      // Slight preference for actual THREE.Bone nodes
+      const score = isBone ? dSq : dSq * 1.15;
+      if (score < bestDistSq) {
+        bestDistSq = score;
+        chosenNode = obj;
+      }
+    });
   }
-  return null;
+
+  if (!chosenNode || !(chosenNode as THREE.Object3D).name) {
+    return { anchorBoneName: null, anchorRestLocalMat: null };
+  }
+
+  const node = chosenNode as THREE.Object3D;
+  _anchorCharInv.copy(characterGroup.matrixWorld).invert();
+  _anchorLocalMat.multiplyMatrices(_anchorCharInv, node.matrixWorld);
+  return {
+    anchorBoneName: node.name,
+    anchorRestLocalMat: Array.from(_anchorLocalMat.elements, (n) => Number(n.toFixed(5))),
+  };
+}
+
+/**
+ * Generates a friendly anatomical default chain name based on anchor bone or index.
+ */
+export function suggestSpringChainName(
+  anchorBoneName: string | null | undefined,
+  existingNames: string[]
+): string {
+  const lower = (anchorBoneName ?? '').toLowerCase();
+  let base = 'Spring_Chain';
+  if (/tail/.test(lower)) base = 'Tail_Chain';
+  else if (/ear/.test(lower))
+    base = /left|[_.-]l(?:$|[_.-])/.test(lower)
+      ? 'Ear_L'
+      : /right|[_.-]r(?:$|[_.-])/.test(lower)
+      ? 'Ear_R'
+      : 'Ear_Chain';
+  else if (/mane|hair|ponytail|braid/.test(lower)) base = 'Mane_Chain';
+  else if (/cape|cloak|coat/.test(lower)) base = 'Cape_Chain';
+  else if (/head|neck/.test(lower)) base = 'Head_Spring';
+  else if (/hips|pelvis/.test(lower)) base = 'Tail_Chain';
+
+  if (!existingNames.includes(base)) return base;
+  let n = 2;
+  while (existingNames.includes(`${base}_${n}`)) n++;
+  return `${base}_${n}`;
+}
+
+/**
+ * Deep-clones a list of spring bone chains so scene items receive an independent copy
+ * without mutating the source Asset Vault character definition.
+ */
+export function cloneSpringBoneChains(
+  chains: StorySpringBoneChain[] | undefined | null
+): StorySpringBoneChain[] {
+  if (!chains || chains.length === 0) return [];
+  return chains.map((c) => ({
+    ...c,
+    jointsLocal: c.jointsLocal.map((pt) => [pt[0], pt[1], pt[2]] as [number, number, number]),
+    ...(c.initialJointsLocal
+      ? {
+          initialJointsLocal: c.initialJointsLocal.map(
+            (pt) => [pt[0], pt[1], pt[2]] as [number, number, number]
+          ),
+        }
+      : {}),
+    ...(c.anchorRestLocalMat ? { anchorRestLocalMat: [...c.anchorRestLocalMat] } : {}),
+  }));
+}
+
+/**
+ * Builds a new `StorySpringBoneChain` from a drawn root-to-tip spline and optional anchor bone binding.
+ */
+export function createSpringBoneChainFromStroke(
+  existingChains: StorySpringBoneChain[],
+  jointsLocal: [number, number, number][],
+  anchorBinding?: AnchorBoneBinding,
+  idFactory?: () => string
+): StorySpringBoneChain {
+  const segCount = Math.max(2, Math.min(12, jointsLocal.length - 1));
+  const chainId = idFactory
+    ? idFactory()
+    : `spring_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const initialCopy = jointsLocal.map((p) => [p[0], p[1], p[2]] as [number, number, number]);
+  return {
+    id: chainId,
+    name: suggestSpringChainName(
+      anchorBinding?.anchorBoneName,
+      existingChains.map((c) => c.name)
+    ),
+    visible: true,
+    segments: segCount,
+    jointsLocal: initialCopy,
+    initialJointsLocal: initialCopy.map((p) => [p[0], p[1], p[2]] as [number, number, number]),
+    anchorBoneName: anchorBinding?.anchorBoneName ?? null,
+    anchorRestLocalMat: anchorBinding?.anchorRestLocalMat
+      ? [...anchorBinding.anchorRestLocalMat]
+      : null,
+    influenceRadius: 0.28,
+    presetId: 'flowingTail',
+    stiffness: 0.36,
+    damping: 0.32,
+    gravity: 0.38,
+    windDrag: 0.22,
+    falloffCurve: 'tipWhip',
+  };
+}
+
+/**
+ * Applies a partial update to a spring bone chain, resampling its spline curve smoothly
+ * whenever `segments` changes.
+ */
+export function applySpringBoneChainPatch(
+  chain: StorySpringBoneChain,
+  patch: Partial<StorySpringBoneChain>
+): StorySpringBoneChain {
+  if (
+    typeof patch.segments === 'number' &&
+    patch.segments !== chain.segments &&
+    chain.jointsLocal.length >= 2
+  ) {
+    const segs = Math.max(2, Math.min(12, Math.round(patch.segments)));
+    return {
+      ...chain,
+      ...patch,
+      segments: segs,
+      jointsLocal: resampleSpringPolyline(chain.jointsLocal, segs),
+    };
+  }
+  return { ...chain, ...patch };
+}
+
+/**
+ * Updates a single joint's character-local coordinates (and anchor bone binding if joint 0 moved).
+ */
+export function updateSpringBoneChainJoint(
+  chain: StorySpringBoneChain,
+  jointIndex: number,
+  nextLocalPos: [number, number, number],
+  anchorBinding?: AnchorBoneBinding
+): StorySpringBoneChain {
+  if (jointIndex < 0 || jointIndex >= chain.jointsLocal.length) return chain;
+  const nextJoints = chain.jointsLocal.map((pt, idx) =>
+    idx === jointIndex
+      ? ([
+          Number(nextLocalPos[0].toFixed(3)),
+          Number(nextLocalPos[1].toFixed(3)),
+          Number(nextLocalPos[2].toFixed(3)),
+        ] as [number, number, number])
+      : pt
+  );
+  return {
+    ...chain,
+    jointsLocal: nextJoints,
+    ...(jointIndex === 0 && anchorBinding
+      ? {
+          anchorBoneName: anchorBinding.anchorBoneName,
+          anchorRestLocalMat: anchorBinding.anchorRestLocalMat,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Resets a spring bone chain back to its originally drawn rest spline (preserving current segment count).
+ */
+export function resetSpringBoneChainPose(chain: StorySpringBoneChain): StorySpringBoneChain {
+  if (chain.initialJointsLocal && chain.initialJointsLocal.length >= 2) {
+    return {
+      ...chain,
+      jointsLocal: resampleSpringPolyline(chain.initialJointsLocal, chain.segments),
+    };
+  }
+  return chain;
 }
 
 // ======================= VERLET / SPRING SOLVER RUNTIME =======================
@@ -208,6 +410,7 @@ interface ChainSimState {
   prevWorld: THREE.Vector3[];
   restWorld: THREE.Vector3[];
   restLengths: number[];
+  totalRestLength: number;
   initialized: boolean;
 }
 
@@ -218,10 +421,16 @@ interface MeshVertexBinding {
   jointB: number;
   segT: number;
   weight: number;
+  /** Dominant skeleton bone indices & weights for SkinnedMesh inverse-skinning */
+  boneIdx0: number;
+  boneIdx1: number;
+  boneW0: number;
+  boneW1: number;
 }
 
 interface CachedMeshSkin {
   mesh: THREE.Mesh;
+  isSkinned: boolean;
   restPositions: Float32Array;
   bindingsSig: string;
   bindings: MeshVertexBinding[];
@@ -234,7 +443,18 @@ const _tmpDir = new THREE.Vector3();
 const _tmpDeltaWorld = new THREE.Vector3();
 const _tmpInvMat = new THREE.Matrix4();
 const _tmpMat3 = new THREE.Matrix3();
+const _tmpMat3B = new THREE.Matrix3();
 const _tmpWorldToLocalDelta = new THREE.Vector3();
+const _tmpWorldToLocalDeltaB = new THREE.Vector3();
+const _tmpCharInvWorld = new THREE.Matrix4();
+const _tmpAnchorRestMat = new THREE.Matrix4();
+const _tmpAnchorRestInv = new THREE.Matrix4();
+const _tmpAnchorLiveChar = new THREE.Matrix4();
+const _tmpAnchorDeltaChar = new THREE.Matrix4();
+const _tmpEffectiveMat = new THREE.Matrix4();
+const _tmpMeshToCharMat = new THREE.Matrix4();
+const _tmpSkinBoneMat = new THREE.Matrix4();
+const _tmpSkinWorldMat = new THREE.Matrix4();
 
 function closestPointTOnSegment(
   px: number,
@@ -266,11 +486,16 @@ function closestPointTOnSegment(
 
 /**
  * Per-character Spring Bone physics runtime & automatic radial-falloff mesh deformer.
- * Frame-rate independent (clamped dt <= 33ms) and non-destructive to mesh rest geometry.
+ * - Frame-rate independent (clamped dt <= 33ms) Verlet + exponential rest-pose spring solver.
+ * - Tracks live anchor skeleton bones so secondary motion reacts to in-place skeletal animations.
+ * - Supports both standard procedural meshes and GPU-skinned `THREE.SkinnedMesh` characters.
+ * - Non-destructive to mesh rest geometry; cleanly restores vertices & zeroes velocities on pause/reset.
  */
 export class SpringBoneRuntime {
   private chainStates = new Map<string, ChainSimState>();
   private meshSkins = new Map<string, CachedMeshSkin>();
+  private boneNodeCache = new Map<string, THREE.Object3D | null>();
+  private boneInv3Pool: THREE.Matrix3[] = [];
   private elapsedTime = 0;
 
   public resetAll(): void {
@@ -283,6 +508,10 @@ export class SpringBoneRuntime {
   public resetChain(chainId: string): void {
     const st = this.chainStates.get(chainId);
     if (st) st.initialized = false;
+  }
+
+  public clearBoneCache(): void {
+    this.boneNodeCache.clear();
   }
 
   public restoreAllMeshes(): void {
@@ -301,6 +530,60 @@ export class SpringBoneRuntime {
     return this.chainStates.get(chainId)?.simWorld ?? null;
   }
 
+  public getRestWorldPositions(chainId: string): THREE.Vector3[] | null {
+    return this.chainStates.get(chainId)?.restWorld ?? null;
+  }
+
+  /**
+   * Computes the character-root local-space world-to-joint transform matrix for a chain,
+   * accounting for its live anchor bone delta (so editing handles tracks the character's current pose).
+   */
+  public computeChainToWorldMatrix(
+    chain: StorySpringBoneChain,
+    characterGroup: THREE.Object3D,
+    target: THREE.Matrix4
+  ): THREE.Matrix4 {
+    const charWorldMat = characterGroup.matrixWorld;
+    if (
+      chain.anchorBoneName &&
+      Array.isArray(chain.anchorRestLocalMat) &&
+      chain.anchorRestLocalMat.length === 16
+    ) {
+      const boneNode = this.findBoneNode(characterGroup, chain.anchorBoneName);
+      if (boneNode) {
+        _tmpCharInvWorld.copy(charWorldMat).invert();
+        _tmpAnchorLiveChar.multiplyMatrices(_tmpCharInvWorld, boneNode.matrixWorld);
+        _tmpAnchorRestMat.fromArray(chain.anchorRestLocalMat);
+        _tmpAnchorRestInv.copy(_tmpAnchorRestMat).invert();
+        _tmpAnchorDeltaChar.multiplyMatrices(_tmpAnchorLiveChar, _tmpAnchorRestInv);
+        return target.multiplyMatrices(charWorldMat, _tmpAnchorDeltaChar);
+      }
+    }
+    return target.copy(charWorldMat);
+  }
+
+  private findBoneNode(characterGroup: THREE.Object3D, boneName: string): THREE.Object3D | null {
+    const cached = this.boneNodeCache.get(boneName);
+    if (cached !== undefined) {
+      // Verify still descendant of characterGroup
+      if (cached === null) return null;
+      let p: THREE.Object3D | null = cached;
+      while (p) {
+        if (p === characterGroup) return cached;
+        p = p.parent;
+      }
+    }
+    let found: THREE.Object3D | null = null;
+    characterGroup.traverse((obj) => {
+      if (found) return;
+      if (obj.name === boneName && !obj.userData?.isSpringOverlay) {
+        found = obj;
+      }
+    });
+    this.boneNodeCache.set(boneName, found);
+    return found;
+  }
+
   /**
    * Advances spring bone physics for all chains on `characterGroup` and applies smooth
    * radial-falloff vertex deformation to nearby character meshes.
@@ -310,7 +593,7 @@ export class SpringBoneRuntime {
     characterGroup: THREE.Object3D,
     dtSec: number,
     isSimulating: boolean,
-    resolveAnchorMatrix?: (boneRole: string) => THREE.Matrix4 | null
+    resolveAnchorNode?: (boneRole: string) => THREE.Object3D | null
   ): void {
     const activeIds = new Set(chains.map((c) => c.id));
     for (const existingId of Array.from(this.chainStates.keys())) {
@@ -322,12 +605,16 @@ export class SpringBoneRuntime {
       return;
     }
 
-    // Clamp dt to prevent explosions on lag spikes or background tab switches
+    // Clamp dt so lag spikes or tab switches never destabilize Verlet integration
     const dt = clamp(dtSec, 0.001, 0.033);
     if (isSimulating) this.elapsedTime += dt;
 
     characterGroup.updateMatrixWorld(true);
     const charWorldMat = characterGroup.matrixWorld;
+    const scaleVec = _tmpV0.setFromMatrixScale(charWorldMat);
+    const avgScale = Math.max(0.05, (scaleVec.x + scaleVec.y + scaleVec.z) / 3);
+    const dtSq = dt * dt;
+    const frameScale = dt * 60;
 
     for (const chain of chains) {
       const joints = chain.jointsLocal;
@@ -337,13 +624,18 @@ export class SpringBoneRuntime {
       let st = this.chainStates.get(chain.id);
       if (!st || st.sig !== sig) {
         const restLengths: number[] = [];
+        let totalRestLength = 0;
         for (let i = 1; i < joints.length; i++) {
-          const d = Math.hypot(
-            joints[i][0] - joints[i - 1][0],
-            joints[i][1] - joints[i - 1][1],
-            joints[i][2] - joints[i - 1][2]
+          const d = Math.max(
+            0.01,
+            Math.hypot(
+              joints[i][0] - joints[i - 1][0],
+              joints[i][1] - joints[i - 1][1],
+              joints[i][2] - joints[i - 1][2]
+            )
           );
-          restLengths.push(Math.max(0.01, d));
+          restLengths.push(d);
+          totalRestLength += d;
         }
         st = {
           sig,
@@ -351,29 +643,46 @@ export class SpringBoneRuntime {
           prevWorld: joints.map(() => new THREE.Vector3()),
           restWorld: joints.map(() => new THREE.Vector3()),
           restLengths,
+          totalRestLength: Math.max(0.05, totalRestLength),
           initialized: false,
         };
         this.chainStates.set(chain.id, st);
       }
 
-      // Compute current animated rest-pose world positions for every joint
-      const anchorMat =
-        chain.anchorBoneRole && resolveAnchorMatrix
-          ? resolveAnchorMatrix(chain.anchorBoneRole)
-          : null;
-      const worldMat = anchorMat ?? charWorldMat;
-      const scaleVec = _tmpV0.setFromMatrixScale(charWorldMat);
-      const avgScale = Math.max(0.1, (scaleVec.x + scaleVec.y + scaleVec.z) / 3);
+      // Compute current animated rest-pose world positions for every joint,
+      // riding the chain's bound anchor skeleton bone if present.
+      if (
+        chain.anchorBoneName &&
+        Array.isArray(chain.anchorRestLocalMat) &&
+        chain.anchorRestLocalMat.length === 16
+      ) {
+        this.computeChainToWorldMatrix(chain, characterGroup, _tmpEffectiveMat);
+      } else if (
+        chain.anchorBoneRole &&
+        resolveAnchorNode &&
+        Array.isArray(chain.anchorRestLocalMat) &&
+        chain.anchorRestLocalMat.length === 16
+      ) {
+        const roleNode = resolveAnchorNode(chain.anchorBoneRole);
+        if (roleNode) {
+          _tmpCharInvWorld.copy(charWorldMat).invert();
+          _tmpAnchorLiveChar.multiplyMatrices(_tmpCharInvWorld, roleNode.matrixWorld);
+          _tmpAnchorRestMat.fromArray(chain.anchorRestLocalMat);
+          _tmpAnchorRestInv.copy(_tmpAnchorRestMat).invert();
+          _tmpAnchorDeltaChar.multiplyMatrices(_tmpAnchorLiveChar, _tmpAnchorRestInv);
+          _tmpEffectiveMat.multiplyMatrices(charWorldMat, _tmpAnchorDeltaChar);
+        } else {
+          _tmpEffectiveMat.copy(charWorldMat);
+        }
+      } else {
+        _tmpEffectiveMat.copy(charWorldMat);
+      }
 
       for (let i = 0; i < joints.length; i++) {
-        st.restWorld[i].set(joints[i][0], joints[i][1], joints[i][2]).applyMatrix4(charWorldMat);
-      }
-      // If we have an anchor bone, blend root offset smoothly so the chain rides the bone's rotation/translation
-      if (anchorMat) {
-        // Keep root anchored to worldMat's live position offset from characterGroup
-        void worldMat;
+        st.restWorld[i].set(joints[i][0], joints[i][1], joints[i][2]).applyMatrix4(_tmpEffectiveMat);
       }
 
+      // When paused, reset, or uninitialized: snap cleanly to rest pose and zero velocities
       if (!st.initialized || !isSimulating) {
         for (let i = 0; i < joints.length; i++) {
           st.simWorld[i].copy(st.restWorld[i]);
@@ -383,46 +692,73 @@ export class SpringBoneRuntime {
         continue;
       }
 
+      // Detect huge teleport/scrub jumps (> 2.5x chain length in one frame) and re-initialize cleanly
+      const rootJumpSq = st.simWorld[0].distanceToSquared(st.restWorld[0]);
+      const maxJump = Math.max(1.2, st.totalRestLength * avgScale * 2.5);
+      if (rootJumpSq > maxJump * maxJump) {
+        for (let i = 0; i < joints.length; i++) {
+          st.simWorld[i].copy(st.restWorld[i]);
+          st.prevWorld[i].copy(st.restWorld[i]);
+        }
+        continue;
+      }
+
       // Pin root joint (index 0) solidly to its animated rest world position
       st.simWorld[0].copy(st.restWorld[0]);
       st.prevWorld[0].copy(st.restWorld[0]);
 
-      const dragRetention = clamp(1 - chain.damping * 0.85, 0.08, 0.98);
-      const gravAccel = -chain.gravity * 6.5;
-      const windAmp = chain.windDrag * 1.4;
-      const windX = Math.sin(this.elapsedTime * 3.1 + chain.id.length) * windAmp;
-      const windZ = Math.cos(this.elapsedTime * 2.3 + chain.id.length * 0.7) * windAmp * 0.6;
-      const dtSq = dt * dt;
+      const gravAccel = -chain.gravity * 7.2;
+      const windAmp = chain.windDrag * 2.2;
+      const chainPhase = chain.id.charCodeAt(chain.id.length - 1) * 0.37;
+      const maxDisp = Math.max(0.25, st.totalRestLength * avgScale * 1.45);
 
-      // Verlet integration + restorative spring force toward rest pose (scaled by Root->Tip falloff)
+      // Verlet integration + frame-rate-independent restorative spring force (Root -> Tip falloff)
       for (let i = 1; i < joints.length; i++) {
         const u = i / Math.max(1, joints.length - 1);
-        const falloff = evaluateSpringFalloff(u, chain.falloffCurve);
-        const effStiffness = clamp(chain.stiffness * falloff, 0.02, 0.98);
+        const stiffFalloff = evaluateSpringFalloff(u, chain.falloffCurve);
+        const dampFalloff = evaluateSpringDampingFalloff(u, chain.falloffCurve);
+
+        const effStiffness = clamp(chain.stiffness * stiffFalloff, 0.015, 0.99);
+        const effDamping = clamp(chain.damping * dampFalloff, 0.02, 0.98);
+        const dragRetention = Math.pow(clamp(1 - effDamping * 0.42, 0.45, 0.992), frameScale);
 
         const cur = st.simWorld[i];
         const prev = st.prevWorld[i];
         const rest = st.restWorld[i];
 
-        // Velocity = (cur - prev) * dragRetention
         const vx = (cur.x - prev.x) * dragRetention;
         const vy = (cur.y - prev.y) * dragRetention;
         const vz = (cur.z - prev.z) * dragRetention;
 
         prev.copy(cur);
 
-        // Apply inertia + gravity + wind
-        cur.x += vx + windX * dtSq * (0.4 + 0.6 * u);
-        cur.y += vy + gravAccel * dtSq * (0.3 + 0.7 * u);
-        cur.z += vz + windZ * dtSq * (0.4 + 0.6 * u);
+        // Travelling wave wind so hair/tails/capes ripple smoothly toward tip
+        const wave = this.elapsedTime * 3.2 - u * 1.65 + chainPhase;
+        const windX = Math.sin(wave) * windAmp;
+        const windZ = Math.cos(wave * 0.77 + 0.8) * windAmp * 0.65;
+        const windY = Math.sin(wave * 1.35) * windAmp * 0.18;
 
-        // Restorative spring pull toward animated rest pose
-        const pull = clamp(effStiffness * (dt / 0.016) * 0.35, 0.01, 0.85);
+        const tipWeight = 0.25 + 0.75 * u;
+        cur.x += vx + windX * dtSq * tipWeight;
+        cur.y += vy + (gravAccel + windY) * dtSq * tipWeight;
+        cur.z += vz + windZ * dtSq * tipWeight;
+
+        // Frame-rate-independent exponential restorative pull toward animated rest pose
+        const restoreRate = 2.0 + effStiffness * 34.0;
+        const pull = 1 - Math.exp(-restoreRate * dt);
         cur.lerp(rest, pull);
+
+        // Safety displacement clamp so extreme spikes can never explode
+        _tmpDir.subVectors(cur, rest);
+        const dispLen = _tmpDir.length();
+        if (dispLen > maxDisp) {
+          _tmpDir.multiplyScalar(maxDisp / dispLen);
+          cur.copy(rest).add(_tmpDir);
+        }
       }
 
-      // Distance constraint projection (2 passes) so bone lengths never stretch or collapse
-      for (let pass = 0; pass < 2; pass++) {
+      // Distance constraint projection (3 passes) so bone lengths never stretch or collapse
+      for (let pass = 0; pass < 3; pass++) {
         st.simWorld[0].copy(st.restWorld[0]);
         for (let i = 1; i < joints.length; i++) {
           const parent = st.simWorld[i - 1];
@@ -448,12 +784,21 @@ export class SpringBoneRuntime {
     this.applyVertexDeformation(chains, characterGroup);
   }
 
+  private ensureBoneInv3Pool(count: number): void {
+    while (this.boneInv3Pool.length < count) {
+      this.boneInv3Pool.push(new THREE.Matrix3());
+    }
+  }
+
   private applyVertexDeformation(
     chains: StorySpringBoneChain[],
     characterGroup: THREE.Object3D
   ): void {
     const bindingSig = chains
-      .map((c) => `${c.id}:${c.influenceRadius.toFixed(3)}:${c.jointsLocal.map((j) => j.join(',')).join(';')}`)
+      .map(
+        (c) =>
+          `${c.id}:${c.influenceRadius.toFixed(3)}:${c.jointsLocal.map((j) => j.join(',')).join(';')}`
+      )
       .join('|');
 
     characterGroup.traverse((obj) => {
@@ -464,10 +809,15 @@ export class SpringBoneRuntime {
       const posAttr = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
       if (!posAttr || posAttr.itemSize !== 3 || posAttr.count === 0) return;
 
+      const isSkinned =
+        (obj as THREE.SkinnedMesh).isSkinnedMesh === true &&
+        Boolean((obj as THREE.SkinnedMesh).skeleton?.bones?.length);
+
       let skin = this.meshSkins.get(obj.uuid);
       if (!skin || skin.restPositions.length !== posAttr.array.length) {
         skin = {
           mesh: obj,
+          isSkinned,
           restPositions: new Float32Array(posAttr.array as Float32Array),
           bindingsSig: '',
           bindings: [],
@@ -478,23 +828,61 @@ export class SpringBoneRuntime {
 
       // Rebuild automatic radial-falloff vertex bindings when chain geometry/radius changes
       if (skin.bindingsSig !== bindingSig) {
+        // Ensure rest positions are clean before computing bindings
+        if (skin.isDeformed) {
+          (posAttr.array as Float32Array).set(skin.restPositions);
+          posAttr.needsUpdate = true;
+          skin.isDeformed = false;
+        }
         skin.bindingsSig = bindingSig;
         skin.bindings = [];
         obj.updateMatrixWorld(true);
-        // Transform mesh rest vertices into characterGroup local space for consistent distance tests
+
         _tmpInvMat.copy(characterGroup.matrixWorld).invert();
-        const meshToCharMat = new THREE.Matrix4().multiplyMatrices(_tmpInvMat, obj.matrixWorld);
+        _tmpMeshToCharMat.multiplyMatrices(_tmpInvMat, obj.matrixWorld);
+
+        const skinnedMesh = isSkinned ? (obj as THREE.SkinnedMesh) : null;
+        if (skinnedMesh) {
+          skinnedMesh.skeleton.update();
+        }
+        const skinIndexAttr = skinnedMesh
+          ? (geom.getAttribute('skinIndex') as THREE.BufferAttribute | undefined)
+          : undefined;
+        const skinWeightAttr = skinnedMesh
+          ? (geom.getAttribute('skinWeight') as THREE.BufferAttribute | undefined)
+          : undefined;
         const restArr = skin.restPositions;
 
+        // Pre-compute live character-local positions of every chain's joints so binding matches current pose
+        const chainJointsChar = chains.map((chain) => {
+          const st = this.chainStates.get(chain.id);
+          if (st && st.restWorld.length === chain.jointsLocal.length) {
+            return st.restWorld.map((rw) => {
+              const v = rw.clone().applyMatrix4(_tmpInvMat);
+              return [v.x, v.y, v.z] as [number, number, number];
+            });
+          }
+          return chain.jointsLocal;
+        });
+
         for (let vi = 0; vi < posAttr.count; vi++) {
-          _tmpV1.set(restArr[vi * 3], restArr[vi * 3 + 1], restArr[vi * 3 + 2]).applyMatrix4(meshToCharMat);
+          if (skinnedMesh && typeof skinnedMesh.getVertexPosition === 'function') {
+            skinnedMesh.getVertexPosition(vi, _tmpV1);
+            _tmpV1.applyMatrix4(_tmpMeshToCharMat);
+          } else {
+            _tmpV1
+              .set(restArr[vi * 3], restArr[vi * 3 + 1], restArr[vi * 3 + 2])
+              .applyMatrix4(_tmpMeshToCharMat);
+          }
+
           let bestBinding: MeshVertexBinding | null = null;
           let bestWeight = 0;
 
-          for (const chain of chains) {
+          for (let ci = 0; ci < chains.length; ci++) {
+            const chain = chains[ci];
             const R = Math.max(0.04, chain.influenceRadius);
             const rSq = R * R;
-            const pts = chain.jointsLocal;
+            const pts = chainJointsChar[ci];
             for (let s = 0; s < pts.length - 1; s++) {
               const { t, distSq } = closestPointTOnSegment(
                 _tmpV1.x,
@@ -511,11 +899,48 @@ export class SpringBoneRuntime {
                 const dNorm = Math.sqrt(distSq) / R;
                 // Smooth cubic Hermite radial falloff (1 at bone center -> 0 at influenceRadius)
                 const w = (1 - dNorm) * (1 - dNorm) * (1 + 2 * dNorm);
-                // Fade near root joint (s === 0, t === 0) so base stays smoothly welded to body
-                const rootFade = s === 0 ? clamp(t * 1.4, 0, 1) : 1;
+                // Fade smoothly near root joint (s === 0, t === 0) so base stays welded to body
+                const rootFade = s === 0 ? clamp(t * 1.5, 0, 1) : 1;
                 const finalW = w * rootFade;
                 if (finalW > bestWeight) {
                   bestWeight = finalW;
+
+                  let boneIdx0 = -1;
+                  let boneIdx1 = -1;
+                  let boneW0 = 1;
+                  let boneW1 = 0;
+                  if (skinIndexAttr && skinWeightAttr) {
+                    const ix0 = skinIndexAttr.getX(vi);
+                    const ix1 = skinIndexAttr.getY(vi);
+                    const ix2 = skinIndexAttr.getZ(vi);
+                    const ix3 = skinIndexAttr.getW(vi);
+                    const w0 = skinWeightAttr.getX(vi);
+                    const w1 = skinWeightAttr.getY(vi);
+                    const w2 = skinWeightAttr.getZ(vi);
+                    const w3 = skinWeightAttr.getW(vi);
+                    const pairs: [number, number][] = [
+                      [ix0, w0],
+                      [ix1, w1],
+                      [ix2, w2],
+                      [ix3, w3],
+                    ];
+                    pairs.sort((a, b) => b[1] - a[1]);
+                    if (pairs[0][1] > 1e-4) {
+                      boneIdx0 = Math.round(pairs[0][0]);
+                      boneW0 = pairs[0][1];
+                      if (pairs[1][1] > 0.05) {
+                        boneIdx1 = Math.round(pairs[1][0]);
+                        boneW1 = pairs[1][1];
+                        const sum = boneW0 + boneW1;
+                        boneW0 /= sum;
+                        boneW1 /= sum;
+                      } else {
+                        boneW0 = 1;
+                        boneW1 = 0;
+                      }
+                    }
+                  }
+
                   bestBinding = {
                     vertexIndex: vi,
                     chainId: chain.id,
@@ -523,6 +948,10 @@ export class SpringBoneRuntime {
                     jointB: s + 1,
                     segT: t,
                     weight: finalW,
+                    boneIdx0,
+                    boneIdx1,
+                    boneW0,
+                    boneW1,
                   };
                 }
               }
@@ -543,13 +972,45 @@ export class SpringBoneRuntime {
         return;
       }
 
-      // Apply live simulated delta to bound vertices (transformed into mesh local space)
+      // Apply live simulated delta to bound vertices (transformed into mesh bind/local space)
       const arr = posAttr.array as Float32Array;
       arr.set(skin.restPositions);
 
       obj.updateMatrixWorld(true);
       _tmpInvMat.copy(obj.matrixWorld).invert();
       _tmpMat3.setFromMatrix4(_tmpInvMat);
+
+      let hasSkinBoneMats = false;
+      let boneCount = 0;
+      if (skin.isSkinned) {
+        const skinnedMesh = obj as THREE.SkinnedMesh;
+        const skeleton = skinnedMesh.skeleton;
+        if (skeleton && skeleton.bones.length > 0 && skeleton.boneInverses.length === skeleton.bones.length) {
+          boneCount = skeleton.bones.length;
+          this.ensureBoneInv3Pool(boneCount);
+          const bindMat = skinnedMesh.bindMatrix;
+          const bindMatInv = skinnedMesh.bindMatrixInverse;
+          for (let bi = 0; bi < boneCount; bi++) {
+            const bone = skeleton.bones[bi];
+            // Full world transform of a bind-space vertex weighted to bone bi:
+            // world = mesh.matrixWorld * bindMatrixInverse * bone.matrixWorld * boneInverses[bi] * bindMatrix
+            _tmpSkinBoneMat
+              .multiplyMatrices(bone.matrixWorld, skeleton.boneInverses[bi])
+              .multiply(bindMat)
+              .premultiply(bindMatInv);
+            _tmpSkinWorldMat.multiplyMatrices(obj.matrixWorld, _tmpSkinBoneMat);
+            // Invert upper 3x3 so world displacement maps back to exact bind-space offset
+            _tmpMat3B.setFromMatrix4(_tmpSkinWorldMat);
+            const det = _tmpMat3B.determinant();
+            if (Math.abs(det) > 1e-8) {
+              this.boneInv3Pool[bi].copy(_tmpMat3B).invert();
+            } else {
+              this.boneInv3Pool[bi].copy(_tmpMat3);
+            }
+          }
+          hasSkinBoneMats = true;
+        }
+      }
 
       for (let bi = 0; bi < skin.bindings.length; bi++) {
         const b = skin.bindings[bi];
@@ -569,7 +1030,18 @@ export class SpringBoneRuntime {
           (dAy + (dBy - dAy) * b.segT) * b.weight,
           (dAz + (dBz - dAz) * b.segT) * b.weight
         );
-        _tmpWorldToLocalDelta.copy(_tmpDeltaWorld).applyMatrix3(_tmpMat3);
+
+        if (hasSkinBoneMats && b.boneIdx0 >= 0 && b.boneIdx0 < boneCount) {
+          _tmpWorldToLocalDelta.copy(_tmpDeltaWorld).applyMatrix3(this.boneInv3Pool[b.boneIdx0]);
+          if (b.boneW1 > 0.05 && b.boneIdx1 >= 0 && b.boneIdx1 < boneCount) {
+            _tmpWorldToLocalDeltaB.copy(_tmpDeltaWorld).applyMatrix3(this.boneInv3Pool[b.boneIdx1]);
+            _tmpWorldToLocalDelta
+              .multiplyScalar(b.boneW0)
+              .addScaledVector(_tmpWorldToLocalDeltaB, b.boneW1);
+          }
+        } else {
+          _tmpWorldToLocalDelta.copy(_tmpDeltaWorld).applyMatrix3(_tmpMat3);
+        }
 
         const idx3 = b.vertexIndex * 3;
         arr[idx3] += _tmpWorldToLocalDelta.x;

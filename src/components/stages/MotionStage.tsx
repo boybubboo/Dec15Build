@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowDownToLine,
   ArrowUp,
   Bone,
   Bookmark,
@@ -156,11 +157,20 @@ import {
   type FacePickMode,
   type FacePickPreviewState,
   type GizmoAxisFilter,
+  type GroundCharacterResult,
   type OnionSkinConfig,
   type PropGizmoMode,
   type StageCameraPreset,
   type StageViewAngle,
 } from '../motion/RigPreviewStage';
+import {
+  applySpringBoneChainPatch,
+  createSpringBoneChainFromStroke,
+  resetSpringBoneChainPose,
+  updateSpringBoneChainJoint,
+  type AnchorBoneBinding,
+} from '../story/springBones/SpringBoneManager';
+import type { StorySpringBoneChain } from '../../types/maker';
 import {
   cloneProceduralFaceRigSettings,
   createDefaultProceduralFaceRigSettings,
@@ -803,7 +813,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [rigPreviewSlot, setRigPreviewSlot] = useState<CustomClipSlot>('idle');
   const [rigBindPose, setRigBindPose] = useState<boolean>(false);
   const [rigHandTestPoses, setRigHandTestPoses] = useState<KeyframeHandPoses>({});
-  const [rigSubTab, setRigSubTab] = useState<'body' | 'facial'>('body');
+  const [rigSubTab, setRigSubTab] = useState<'body' | 'facial' | 'spring'>('body');
+  const [springDrawMode, setSpringDrawMode] = useState<boolean>(false);
+  const [springDrawSegments, setSpringDrawSegments] = useState<number>(4);
+  const [selectedSpringChainId, setSelectedSpringChainId] = useState<string | null>(null);
+  const [springResetNonce, setSpringResetNonce] = useState<number>(0);
   const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId | null>('eyeL');
   const [selectedFaceAnchors, setSelectedFaceAnchors] = useState<FaceAnchorId[]>(['eyeL']);
   const [faceMarqueeMode, setFaceMarqueeMode] = useState<boolean>(false);
@@ -903,6 +917,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     mouth?: { settings: ProceduralFaceRigSettings | undefined };
   }>({});
   const snapViewAngleRef = useRef<((angle: StageViewAngle) => void) | null>(null);
+  const groundCharacterToFloorRef = useRef<(() => GroundCharacterResult | null) | null>(null);
 
   const flashToast = useCallback((msg: string) => {
     setToast(msg);
@@ -1052,10 +1067,15 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const activeArchetype: MotionRigArchetype =
     runtimeInfo?.archetype ?? selectedActor?.archetype ?? 'humanoid';
 
+  const selectedAssetId = selectedAsset?.id ?? null;
+  const selectedAssetRigSettings = selectedAsset?.rigSettings;
+
   const effectiveRig: CustomRigSettings | null = useMemo(() => {
-    if (selectedAsset) {
-      if (cachedInfo) return resolveRigSettings(cachedInfo, selectedAsset);
-      if (selectedAsset.rigSettings) return selectedAsset.rigSettings;
+    if (selectedAssetId) {
+      if (cachedInfo) {
+        return resolveRigSettings(cachedInfo, { rigSettings: selectedAssetRigSettings } as CustomAssetMeta);
+      }
+      if (selectedAssetRigSettings) return selectedAssetRigSettings;
     }
     const heroPresetOverrides = store.currentProject?.heroHandGesturePresets;
     if (runtimeInfo?.rigSettings) {
@@ -1082,7 +1102,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ? { handGesturePresets: cloneHandGesturePresets(heroPresetOverrides) }
         : {}),
     };
-  }, [selectedAsset, cachedInfo, runtimeInfo, store.currentProject?.heroHandGesturePresets]);
+  }, [
+    selectedAssetId,
+    selectedAssetRigSettings,
+    cachedInfo,
+    runtimeInfo,
+    store.currentProject?.heroHandGesturePresets,
+  ]);
 
   useEffect(() => {
     if (studioMode !== 'rig') {
@@ -1091,14 +1117,22 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     }
   }, [studioMode]);
 
-  const switchRigSubTab = useCallback((nextTab: 'body' | 'facial') => {
+  const switchRigSubTab = useCallback((nextTab: 'body' | 'facial' | 'spring') => {
     setRigSubTab(nextTab);
     setFacePickMode('idle');
+    setSpringDrawMode(false);
     if (nextTab === 'facial') {
       setRigPaused(false);
       setRigTestOverride(null);
       setShowSkeleton(false);
       setCameraPreset('head');
+      setCameraResetNonce((n) => n + 1);
+    } else if (nextTab === 'spring') {
+      setRigTestOverride(null);
+      setRigBindPose(false);
+      setShowSkeleton(false);
+      setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
+      setCameraPreset('threeQuarter');
       setCameraResetNonce((n) => n + 1);
     } else {
       setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
@@ -1106,6 +1140,97 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       setCameraResetNonce((n) => n + 1);
     }
   }, []);
+
+  useEffect(() => {
+    setSpringDrawMode(false);
+    setSelectedSpringChainId(selectedAsset?.springBoneChains?.[0]?.id ?? null);
+  }, [selectedAsset?.id]);
+
+  useEffect(() => {
+    if (studioMode !== 'rig' || rigSubTab !== 'spring') {
+      setSpringDrawMode(false);
+    }
+  }, [studioMode, rigSubTab]);
+
+  const handleCreateSpringChain = useCallback(
+    (jointsLocal: [number, number, number][], anchorBinding?: AnchorBoneBinding) => {
+      if (!selectedAsset) return;
+      const nextChain = createSpringBoneChainFromStroke(
+        selectedAsset.springBoneChains ?? [],
+        jointsLocal,
+        anchorBinding
+      );
+      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+        ...cur,
+        springBoneChains: [...(cur.springBoneChains ?? []), nextChain],
+      }));
+      setSpringDrawMode(false);
+      setSelectedSpringChainId(nextChain.id);
+      flashToast(`Added spring chain "${nextChain.name}"`);
+    },
+    [selectedAsset, store, flashToast]
+  );
+
+  const handleUpdateSpringChain = useCallback(
+    (chainId: string, patch: Partial<StorySpringBoneChain>) => {
+      if (!selectedAsset) return;
+      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+        ...cur,
+        springBoneChains: (cur.springBoneChains ?? []).map((c) =>
+          c.id === chainId ? applySpringBoneChainPatch(c, patch) : c
+        ),
+      }));
+    },
+    [selectedAsset, store]
+  );
+
+  const handleUpdateSpringJoint = useCallback(
+    (
+      chainId: string,
+      jointIndex: number,
+      nextLocalPos: [number, number, number],
+      anchorBinding?: AnchorBoneBinding
+    ) => {
+      if (!selectedAsset) return;
+      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+        ...cur,
+        springBoneChains: (cur.springBoneChains ?? []).map((c) =>
+          c.id === chainId
+            ? updateSpringBoneChainJoint(c, jointIndex, nextLocalPos, anchorBinding)
+            : c
+        ),
+      }));
+    },
+    [selectedAsset, store]
+  );
+
+  const handleResetSpringChainPose = useCallback(
+    (chainId: string) => {
+      if (!selectedAsset) return;
+      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+        ...cur,
+        springBoneChains: (cur.springBoneChains ?? []).map((c) =>
+          c.id === chainId ? resetSpringBoneChainPose(c) : c
+        ),
+      }));
+      setSpringResetNonce((n) => n + 1);
+    },
+    [selectedAsset, store]
+  );
+
+  const handleDeleteSpringChain = useCallback(
+    (chainId: string) => {
+      if (!selectedAsset) return;
+      const remaining = (selectedAsset.springBoneChains ?? []).filter((c) => c.id !== chainId);
+      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+        ...cur,
+        springBoneChains: (cur.springBoneChains ?? []).filter((c) => c.id !== chainId),
+      }));
+      setSelectedSpringChainId((curId) => (curId === chainId ? remaining[0]?.id ?? null : curId));
+      flashToast('Removed spring bone chain');
+    },
+    [selectedAsset, store, flashToast]
+  );
 
   const handleChangeFaceRigSettings = useCallback(
     (nextFaceRig: ProceduralFaceRigSettings | undefined) => {
@@ -2016,6 +2141,43 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setIsDirtyPose(true);
     setWorkingHipsY(Math.round(hipsY * 100) / 100);
   }, []);
+
+  const handleGroundCharacter = useCallback(() => {
+    setSpringDrawMode(false);
+    if (contextProps.interactedObjectId === 'ridingHorse') {
+      setContextProps((p) => ({ ...p, interactedObjectId: 'none' }));
+    }
+    if (studioMode === 'rig') {
+      setRigTestOverride(null);
+      setRigBindPose(false);
+      if (rigPreviewSlot === 'jump' || rigPreviewSlot === 'swim') {
+        setRigPreviewSlot('idle');
+      }
+      setRigPaused(false);
+    } else if (studioMode === 'pose') {
+      if (Math.abs(workingHipsY) > 0.0001) {
+        handleChangeHipsY(0);
+      }
+    }
+    setSpringResetNonce((n) => n + 1);
+    const res = groundCharacterToFloorRef.current?.();
+    if (selectedAsset && typeof res?.nextGroundOffset === 'number') {
+      void store.patchCustomAssetMeta(selectedAsset.id, (cur) => ({
+        ...cur,
+        groundOffset: res.nextGroundOffset!,
+      }));
+    }
+    flashToast('Grounded character to floor (Y = 0)');
+  }, [
+    contextProps.interactedObjectId,
+    studioMode,
+    rigPreviewSlot,
+    workingHipsY,
+    handleChangeHipsY,
+    selectedAsset,
+    store,
+    flashToast,
+  ]);
 
   const handleResetJoint = useCallback(
     (boneName: string) => {
@@ -4006,7 +4168,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               <p className="text-[11px] text-[#2D4B38] dark:text-[#B9D0BD] leading-relaxed">
                 {rigSubTab === 'facial'
                   ? 'Mark eye sockets and draw top/bottom teeth curves to auto-seat eyeballs, teeth, tongue & expression pins before animating Facial Motions.'
-                  : 'Verify body bones, limb axis symmetry, forward facing, and Facial Rig anatomy here before heading into Animate or Facial Motions.'}
+                  : rigSubTab === 'spring'
+                  ? 'Draw volume-centered spring bone chains on tails, ears, manes, or capes. Saved chains transfer automatically when imported into Story Animation.'
+                  : 'Verify body bones, limb axis symmetry, forward facing, Facial Rig, and Spring Bones here before heading into Animate or Story Mode.'}
               </p>
             </div>
           ) : studioMode === 'chain' ? (
@@ -4502,6 +4666,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           {!store.isPlaying && (() => {
             const isFacialRigActive =
               studioMode === 'rig' && rigSubTab === 'facial' && Boolean(selectedAsset);
+            const isSpringRigActive =
+              studioMode === 'rig' && rigSubTab === 'spring' && Boolean(selectedAsset);
             return (
               <RigPreviewStage
                 asset={stageAsset ?? selectedAsset}
@@ -4535,18 +4701,18 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 holdBodyStill={isFacialRigActive}
                 bindPose={studioMode === 'rig' && !isFacialRigActive && !rigTestOverride && rigBindPose}
                 handTestPoses={
-                  studioMode === 'rig' && !isFacialRigActive && (rigHandTestPoses.right || rigHandTestPoses.left)
+                  studioMode === 'rig' && !isFacialRigActive && !isSpringRigActive && (rigHandTestPoses.right || rigHandTestPoses.left)
                     ? rigHandTestPoses
                     : null
                 }
                 suppressEmbeddedClips={isFacialRigActive}
-                showSkeleton={showSkeleton && !isFacialRigActive}
+                showSkeleton={showSkeleton && !isFacialRigActive && !isSpringRigActive}
                 cameraPreset={cameraPreset}
                 cameraResetNonce={cameraResetNonce}
-                testOverride={isFacialRigActive ? null : effectiveTestOverride}
+                testOverride={isFacialRigActive || isSpringRigActive ? null : effectiveTestOverride}
                 highlightBoneName={
                   studioMode === 'rig'
-                    ? isFacialRigActive
+                    ? isFacialRigActive || isSpringRigActive
                       ? null
                       : rigManualBoneName || null
                     : studioMode === 'pose'
@@ -4554,14 +4720,14 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     : null
                 }
                 poseMode={studioMode === 'pose' && boneNames.length > 0 && !compareOriginal}
-                allowJointPick={studioMode === 'rig' && !isFacialRigActive && boneNames.length > 0}
+                allowJointPick={studioMode === 'rig' && !isFacialRigActive && !isSpringRigActive && boneNames.length > 0}
                 motionPlaying={studioMode === 'pose' ? isPlaying : false}
                 workingBones={workingBones}
                 ghostStartPose={studioMode === 'pose' ? ghostStartPose : null}
                 onionSkin={studioMode === 'pose' && selectedAsset ? onionSkinConfig : null}
                 showGizmo={studioMode === 'pose' && showGizmo && !compareOriginal}
                 showJointDots={
-                  (studioMode === 'pose' || (studioMode === 'rig' && !isFacialRigActive)) &&
+                  (studioMode === 'pose' || (studioMode === 'rig' && !isFacialRigActive && !isSpringRigActive)) &&
                   showJointDots &&
                   !compareOriginal
                 }
@@ -4593,6 +4759,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 capturePoseThumbnailRef={capturePoseThumbnailRef}
                 measureChainSeamRef={measureChainSeamRef}
                 snapViewAngleRef={snapViewAngleRef}
+                groundCharacterToFloorRef={groundCharacterToFloorRef}
                 onVoiceRigInspected={setVoiceRigReport}
                 faceSetupMode={isFacialRigActive}
                 selectedFaceAnchor={selectedFaceAnchor}
@@ -4612,6 +4779,16 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 facePickMode={facePickMode}
                 facePickPreview={facePickPreview}
                 onFacePickPoint={handleFacePickPoint}
+                springBoneChains={selectedAsset?.springBoneChains}
+                showSpringBoneHandles={isSpringRigActive}
+                springBoneDrawMode={isSpringRigActive && springDrawMode}
+                springBoneDrawSegments={springDrawSegments}
+                selectedSpringChainId={selectedSpringChainId}
+                springResetNonce={springResetNonce}
+                onCreateSpringBoneChain={handleCreateSpringChain}
+                onSelectSpringBoneChain={setSelectedSpringChainId}
+                onUpdateSpringBoneJoint={handleUpdateSpringJoint}
+                onCancelSpringBoneDrawMode={() => setSpringDrawMode(false)}
                 onRuntimeReady={(info) => {
                   setRuntimeState({ actorId: activeActorKey, ...info });
                 }}
@@ -5054,6 +5231,16 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 {lockCameraOrbit ? <Lock size={11} /> : <Unlock size={11} />}
               </button>
 
+              <button
+                type="button"
+                onClick={handleGroundCharacter}
+                title="Ground character back to root base floor position (Y = 0)"
+                className="px-2 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 bg-[#2BB673]/20 hover:bg-[#2BB673]/35 text-[#86EFAC] hover:text-white border border-[#2BB673]/40 whitespace-nowrap"
+              >
+                <ArrowDownToLine size={11} />
+                <span>Ground</span>
+              </button>
+
               <div className="w-px h-4 bg-[#365B43] mx-0.5" />
 
               <button
@@ -5441,6 +5628,30 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onClearArchPicks={handleClearArchPicks}
               onAutoInsertEyes={handleAutoInsertEyes}
               onAutoInsertMouth={handleAutoInsertMouth}
+              rigPaused={rigPaused}
+              onToggleRigPaused={() => setRigPaused((p) => !p)}
+              springBoneDrawMode={springDrawMode}
+              springBoneDrawSegments={springDrawSegments}
+              selectedSpringChainId={selectedSpringChainId}
+              onChangeSpringDrawSegments={setSpringDrawSegments}
+              onToggleSpringDrawMode={() => {
+                setSpringDrawMode((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    if (rigPreviewSlot === 'jump' || rigPreviewSlot === 'swim') {
+                      setRigPreviewSlot('idle');
+                    }
+                    setRigPaused(true);
+                    setRigBindPose(false);
+                  }
+                  return next;
+                });
+              }}
+              onSelectSpringChain={setSelectedSpringChainId}
+              onUpdateSpringChain={handleUpdateSpringChain}
+              onResetSpringChainPose={handleResetSpringChainPose}
+              onDeleteSpringChain={handleDeleteSpringChain}
+              onGroundCharacter={handleGroundCharacter}
             />
           ) : boneNames.length === 0 ? (
             <div className="py-10 text-center text-xs text-[#3C5C47] dark:text-[#A4BFA9]">
@@ -6120,12 +6331,23 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
                   {/* Body Bounce / Crouch */}
                   <div className="space-y-1 pt-2 border-t border-[#365B43]/50">
-                    <div className="flex items-center justify-between text-xs font-extrabold text-[#17281E] dark:text-[#E8F1E8]">
+                    <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-[#17281E] dark:text-[#E8F1E8]">
                       <span>Body Crouch / Jump Height</span>
-                      <span className="font-mono text-[11px] tabular-nums text-[#3C5C47] dark:text-[#A4BFA9]">
-                        {workingHipsY > 0 ? '+' : ''}
-                        {workingHipsY.toFixed(2)}m
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[11px] tabular-nums text-[#3C5C47] dark:text-[#A4BFA9]">
+                          {workingHipsY > 0 ? '+' : ''}
+                          {workingHipsY.toFixed(2)}m
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleGroundCharacter}
+                          title="Reset hips height to 0 and snap character back to floor"
+                          className="px-1.5 py-0.5 rounded bg-[#E6F0E4] dark:bg-[#1B2F23] border border-[#365B43] hover:border-[#2BB673] text-[10px] font-black text-[#17281E] dark:text-[#86EFAC] inline-flex items-center gap-0.5"
+                        >
+                          <ArrowDownToLine size={9} />
+                          <span>Ground</span>
+                        </button>
+                      </div>
                     </div>
                     <input
                       type="range"
