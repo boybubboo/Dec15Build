@@ -56,6 +56,11 @@ import {
   upgradeDefaultStorySceneWithCharacter,
 } from '../utils/storage/bundledDefaultCharacter';
 import type {
+  StoryWorldBridgeCamera,
+  StoryWorldBridgeItem,
+  StoryWorldBridgeState,
+} from '../components/story/storyTerrainGround';
+import type {
   AssetCategory,
   BehaviorCard,
   BoardPoint,
@@ -402,7 +407,71 @@ export function useMakerStore() {
     () => projects[0]?.hud.widgets[0]?.id ?? null
   );
   const [selectedSection, setSelectedSection] = useState<EntitySection>('cast');
-  const [selectedTab, setSelectedTab] = useState<StageTab>('story');
+  const [selectedTab, setSelectedTabRaw] = useState<StageTab>('story');
+  const [storyWorldBridge, setStoryWorldBridge] = useState<StoryWorldBridgeState | null>(null);
+  const storyWorldBridgeRef = useRef<StoryWorldBridgeState | null>(null);
+  storyWorldBridgeRef.current = storyWorldBridge;
+  const [pendingStoryCameraPose, setPendingStoryCameraPose] =
+    useState<StoryWorldBridgeCamera | null>(null);
+
+  const setSelectedTab = useCallback((nextTab: StageTab) => {
+    const activeBridge = storyWorldBridgeRef.current;
+    if (activeBridge?.active && nextTab !== 'world') {
+      if (nextTab === 'story') {
+        setPendingStoryCameraPose(activeBridge.camera);
+      }
+      setStoryWorldBridge(null);
+    }
+    setSelectedTabRaw(nextTab);
+  }, []);
+
+  const openWorldFromStory = useCallback(
+    (payload: {
+      levelId: string;
+      camera: StoryWorldBridgeCamera;
+      items: StoryWorldBridgeItem[];
+    }) => {
+      setPendingStoryCameraPose(null);
+      setStoryWorldBridge({
+        active: true,
+        levelId: payload.levelId,
+        camera: payload.camera,
+        items: payload.items,
+        showCast: true,
+        cameraSyncNonce: Date.now(),
+      });
+      setSelectedLevelID(payload.levelId);
+      setWorldViewMode('3d');
+      setWorldEditorScope(payload.levelId);
+      setSelectedTabRaw('world');
+    },
+    []
+  );
+
+  const snapWorldToStoryCamera = useCallback(() => {
+    setStoryWorldBridge((prev) =>
+      prev ? { ...prev, cameraSyncNonce: Date.now() } : prev
+    );
+  }, []);
+
+  const toggleStoryWorldBridgeCast = useCallback(() => {
+    setStoryWorldBridge((prev) =>
+      prev ? { ...prev, showCast: !prev.showCast } : prev
+    );
+  }, []);
+
+  const returnToStoryFromWorld = useCallback(() => {
+    const activeBridge = storyWorldBridgeRef.current;
+    if (activeBridge?.active) {
+      setPendingStoryCameraPose(activeBridge.camera);
+    }
+    setStoryWorldBridge(null);
+    setSelectedTabRaw('story');
+  }, []);
+
+  const consumePendingStoryCameraPose = useCallback(() => {
+    setPendingStoryCameraPose(null);
+  }, []);
   const [motionSection, setMotionSection] = useState<MotionStudioSection>('pose');
   const [logicMode, setLogicMode] = useState<LogicWorkspaceMode>('rules');
   const [selectedInventoryItemId, setSelectedInventoryItemId] = useState<string | null>(null);
@@ -5638,6 +5707,13 @@ export function useMakerStore() {
     setSelectedSection,
     selectedTab,
     setSelectedTab,
+    storyWorldBridge,
+    pendingStoryCameraPose,
+    openWorldFromStory,
+    snapWorldToStoryCamera,
+    toggleStoryWorldBridgeCast,
+    returnToStoryFromWorld,
+    consumePendingStoryCameraPose,
     motionSection,
     setMotionSection,
     logicMode,

@@ -5,12 +5,16 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { attachCursorMagnify } from '../../three/cursorMagnify';
 import {
+  applyAtmosphere,
   buildIslandMesh,
   createMakerRenderer,
   detectSoftwareGl,
   disposeObject3D,
+  ensureSkyDome,
   initMakerRenderer,
   setupSceneEnvironment,
+  syncSkyDomeToCamera,
+  updateSkyClouds,
   type IslandSceneHandles,
 } from '../../three/islandScene';
 import type { ComputedAtmosphere } from '../../three/island/types';
@@ -45,6 +49,12 @@ import { buildEntityMesh } from '../../three/proceduralModels';
 import { getEntitySpawnGroundY, levelBoardToWorld } from '../../utils/terrain';
 import { buildSitBlendPuppetPose } from './storyStoryboardCompiler';
 import { getWalkGaitPresetById, normalizeWalkGait } from './storyWalkGait';
+import {
+  resolvePlantedWorldY,
+  resolveReturnedStoryCameraPose,
+  sampleStoryWorldGroundY,
+  type StoryWorldBridgeCamera,
+} from './storyTerrainGround';
 import {
   resolveAnchorBoneBinding,
   SpringBoneRuntime,
@@ -169,6 +179,8 @@ interface StoryViewport3DProps {
   } | null;
   draggingAssetRef: React.MutableRefObject<StoryAssetPreviewTarget | null>;
   viewportActionsRef: React.MutableRefObject<StoryViewportActions | null>;
+  initialCameraPose?: StoryWorldBridgeCamera | null;
+  onConsumeInitialCameraPose?: () => void;
   onSelectIds: (ids: string[]) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
   onUpdateLight: (id: string, patch: Partial<StoryLightItem>) => void;
@@ -1338,6 +1350,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   speakingMeta = null,
   draggingAssetRef,
   viewportActionsRef,
+  initialCameraPose = null,
+  onConsumeInitialCameraPose,
   onSelectIds,
   onUpdateSceneItem,
   onUpdateLight,
@@ -1919,18 +1933,27 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       getSurfaceHeightBelow: (x: number, z: number, startY = 20, excludeItemId?: string) => {
         const refs = stageRef.current;
         if (!refs) return 0;
-        _downRayOrigin.set(x, startY, z);
+        const cur = stateRef.current;
+        const hasImportedWorld = Boolean(cur.sceneState.worldImported && cur.currentLevel);
+        const analyticalTerrainY = hasImportedWorld
+          ? sampleStoryWorldGroundY(cur.currentLevel, x, z)
+          : 0;
+        const effectiveStartY = hasImportedWorld
+          ? Math.max(startY, analyticalTerrainY + 35)
+          : startY;
+
+        _downRayOrigin.set(x, effectiveStartY, z);
         _downRaycaster.set(_downRayOrigin, _downRayDir);
-        _downRaycaster.far = Math.max(10, startY + 25);
+        _downRaycaster.far = Math.max(20, effectiveStartY - analyticalTerrainY + 40);
         _downRayTargets.length = 0;
 
-        if (stateRef.current.sceneState.worldImported && refs.worldHandles?.group) {
-          _downRayTargets.push(refs.worldHandles.group);
+        if (hasImportedWorld && (refs.worldHandles?.terrainMesh || refs.worldHandles?.group)) {
+          _downRayTargets.push(refs.worldHandles.terrainMesh ?? refs.worldHandles.group);
         }
         const excludedIds = new Set<string>();
         if (excludeItemId) {
           excludedIds.add(excludeItemId);
-          for (const it of stateRef.current.sceneState.items) {
+          for (const it of cur.sceneState.items) {
             if (it.parentItemId === excludeItemId) excludedIds.add(it.id);
           }
         }
@@ -1940,7 +1963,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           }
         });
 
-        let bestY = stateRef.current.sceneState.worldImported ? -5 : 0;
+        let bestY = hasImportedWorld ? analyticalTerrainY : 0;
         if (_downRayTargets.length > 0) {
           const hits = _downRaycaster.intersectObjects(_downRayTargets, true);
           for (let i = 0; i < hits.length; i++) {
@@ -1951,7 +1974,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           }
         }
         _downRayTargets.length = 0;
-        return Math.round(Math.max(0, bestY) * 100) / 100;
+        const clampedY = hasImportedWorld ? bestY : Math.max(0, bestY);
+        return Math.round(clampedY * 100) / 100;
       },
       measureCharacterPinMetrics: (charId: string): CharacterPinMetrics => {
         const refs = stageRef.current;
@@ -2818,6 +2842,44 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       if (itemId) {
         const sceneItem = cur.sceneState.items.find((i) => i.id === itemId);
         if (sceneItem?.locked) return;
+        if (
+          sceneItem &&
+          cur.sceneState.worldImported &&
+          cur.currentLevel &&
+          refs.transformControls.mode === 'translate'
+        ) {
+          const axis = refs.transformControls.axis;
+          const isHorizontalDrag = axis === 'X' || axis === 'Z' || axis === 'XZ';
+          const terrainY = sampleStoryWorldGroundY(
+            cur.currentLevel,
+            obj.position.x,
+            obj.position.z,
+            obj.position.y
+          );
+          if (sceneItem.kind === 'character' && sceneItem.keepFeetPlanted !== false) {
+            if (isHorizontalDrag) {
+              const prevTerrainY = sampleStoryWorldGroundY(
+                cur.currentLevel,
+                sceneItem.position[0],
+                sceneItem.position[2],
+                sceneItem.position[1]
+              );
+              const elevAbove = Math.max(0, sceneItem.position[1] - prevTerrainY);
+              obj.position.y = elevAbove <= 0.15 ? terrainY : Math.max(terrainY, obj.position.y);
+            } else if (obj.position.y < terrainY) {
+              obj.position.y = terrainY;
+            }
+          } else if (sceneItem.kind === 'object' && isHorizontalDrag) {
+            const prevTerrainY = sampleStoryWorldGroundY(
+              cur.currentLevel,
+              sceneItem.position[0],
+              sceneItem.position[2]
+            );
+            if (Math.abs(sceneItem.position[1] - prevTerrainY) <= 0.15) {
+              obj.position.y = terrainY;
+            }
+          }
+        }
         cur.onUpdateSceneItem(itemId, {
           position: [round2(obj.position.x), round2(obj.position.y), round2(obj.position.z)],
           rotationDeg: [
@@ -2875,8 +2937,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           surfaceTargets.push(entry.group);
         }
       });
-      if (stateRef.current.sceneState.worldImported && refs.worldHandles?.group) {
-        surfaceTargets.push(refs.worldHandles.group);
+      if (
+        stateRef.current.sceneState.worldImported &&
+        (refs.worldHandles?.terrainMesh || refs.worldHandles?.group)
+      ) {
+        surfaceTargets.push(refs.worldHandles.terrainMesh ?? refs.worldHandles.group);
       }
 
       if (surfaceTargets.length > 0) {
@@ -2893,8 +2958,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             obj = obj.parent;
           }
           const r3 = (n: number) => Math.round(n * 1000) / 1000;
+          const clampedHitY = stateRef.current.sceneState.worldImported
+            ? hit.point.y
+            : Math.max(0, hit.point.y);
           return {
-            point: [r3(hit.point.x), r3(Math.max(0, hit.point.y)), r3(hit.point.z)],
+            point: [r3(hit.point.x), r3(clampedHitY), r3(hit.point.z)],
             targetItemId: hitItemId,
           };
         }
@@ -3878,8 +3946,17 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             refs.scene.fog.color.set(fogHex);
             refs.scene.fog.density = look.fogDensity * 0.06;
           }
-        } else {
+        } else if (!cur.sceneState.worldImported) {
           refs.scene.fog = null;
+        }
+
+        if (cur.sceneState.worldImported && cur.currentLevel) {
+          syncSkyDomeToCamera(refs.scene, camera.position);
+          updateSkyClouds(
+            refs.scene,
+            now * 0.001,
+            cur.currentLevel.wind ?? 0.4
+          );
         }
 
         refs.renderer.toneMappingExposure = THREE.MathUtils.clamp(look.exposure, 0.35, 2.2);
@@ -3975,15 +4052,22 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 travelX = tx;
                 travelZ = tz;
               }
+              const worldX = evalTr.position[0] + travelX;
+              const worldZ = evalTr.position[2] + travelZ;
               const plantedY =
-                item.kind === 'character' && item.keepFeetPlanted !== false
-                  ? Math.max(0, evalTr.position[1])
+                item.kind === 'character'
+                  ? resolvePlantedWorldY({
+                      worldImported: Boolean(cur.sceneState.worldImported),
+                      level: cur.currentLevel,
+                      baseX: evalTr.position[0],
+                      baseY: evalTr.position[1],
+                      baseZ: evalTr.position[2],
+                      worldX,
+                      worldZ,
+                      keepFeetPlanted: item.keepFeetPlanted !== false,
+                    })
                   : evalTr.position[1];
-              entry.group.position.set(
-                evalTr.position[0] + travelX,
-                plantedY,
-                evalTr.position[2] + travelZ
-              );
+              entry.group.position.set(worldX, plantedY, worldZ);
               entry.group.rotation.set(
                 THREE.MathUtils.degToRad(evalTr.rotationDeg[0]),
                 THREE.MathUtils.degToRad(evalTr.rotationDeg[1]),
@@ -4116,7 +4200,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     (typeof sbStart === 'number' && sbStart > 0.1) ||
                     (typeof sbEnd === 'number' && sbEnd > 0.1);
                   let px = _boxCenter.x;
-                  let py = 0;
+                  let py =
+                    cur.sceneState.worldImported && cur.currentLevel
+                      ? sampleStoryWorldGroundY(cur.currentLevel, _boxCenter.x, _boxCenter.z)
+                      : 0;
                   let pz = _boxCenter.z;
                   if (side === 'onTop') {
                     py = seatY;
@@ -4124,8 +4211,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     // Seamless Sit <-> Stand continuity: starts on top of prop facing forward (liveSitBlend=1),
                     // smoothly steps forward to stand in front of prop facing forward (liveSitBlend=0)!
                     const standAlpha = 1 - Math.max(0, Math.min(1, liveSitBlend));
-                    py = seatY * (1 - standAlpha);
                     pz = _boxCenter.z + padZ * standAlpha;
+                    const standFloorY =
+                      cur.sceneState.worldImported && cur.currentLevel
+                        ? sampleStoryWorldGroundY(cur.currentLevel, px, pz)
+                        : 0;
+                    py = seatY * (1 - standAlpha) + standFloorY * standAlpha;
                   } else if (side === 'behind') {
                     pz -= padZ;
                   } else if (side === 'left') {
@@ -4134,6 +4225,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     px += padX;
                   } else {
                     pz += padZ;
+                  }
+                  if (
+                    side !== 'onTop' &&
+                    !(isSitStandTransition && side === 'front') &&
+                    cur.sceneState.worldImported &&
+                    cur.currentLevel
+                  ) {
+                    py = sampleStoryWorldGroundY(cur.currentLevel, px, pz);
                   }
                   px += off[0];
                   py += off[1];
@@ -6255,9 +6354,29 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     refs.worldEntitiesContainer.clear();
 
     if (!sceneState.worldImported || !currentLevel) {
+      refs.camera.far = 450;
+      refs.camera.updateProjectionMatrix();
+      const skyDome = refs.scene.getObjectByName('maker-skydome');
+      if (skyDome) skyDome.visible = false;
+      const clouds = refs.scene.getObjectByName('maker-clouds');
+      if (clouds) clouds.visible = false;
       refs.scene.background = new THREE.Color(sceneState.look.skyColor || '#0A1F13');
       return;
     }
+
+    refs.camera.far = 4200;
+    refs.camera.updateProjectionMatrix();
+    ensureSkyDome(refs.scene);
+    const atmoSunScratch = new THREE.DirectionalLight('#FFF5E0', 1.6);
+    const atmoHemiScratch = new THREE.HemisphereLight('#B8E4FF', '#5F7844', 0.75);
+    applyAtmosphere(refs.scene, atmoSunScratch, atmoHemiScratch, currentLevel, refs.renderer);
+    const skyDome = refs.scene.getObjectByName('maker-skydome');
+    if (skyDome) skyDome.visible = true;
+    const clouds = refs.scene.getObjectByName('maker-clouds');
+    if (clouds) {
+      clouds.visible = currentLevel.cloudDensity !== 0 && currentLevel.cloudOpacity !== 0;
+    }
+    syncSkyDomeToCamera(refs.scene, refs.camera.position);
 
     const handles = buildIslandMesh(currentLevel, customAssets, refs.isSoftwareGl, {
       deferFoliage: true,
@@ -6275,6 +6394,22 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       refs.worldEntitiesContainer.add(mesh);
     }
 
+    // Keep the viewport orbit camera cleanly above the newly imported terraformed terrain
+    // (Skip when restoring a saved Story-World bridge return camera pose.)
+    if (!initialCameraPose) {
+      const targetTerrainY = sampleStoryWorldGroundY(
+        currentLevel,
+        refs.controls.target.x,
+        refs.controls.target.z
+      );
+      if (refs.controls.target.y < targetTerrainY + 0.5) {
+        const liftY = targetTerrainY + 1.0 - refs.controls.target.y;
+        refs.controls.target.y += liftY;
+        refs.camera.position.y += liftY;
+        refs.controls.update();
+      }
+    }
+
     if (refs.rendererReady) {
       sanitizeObjectMorphTargets(refs.scene, {
         maxLayers: getRendererMaxTextureArrayLayers(refs.renderer),
@@ -6286,6 +6421,37 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       abortController.abort();
     };
   }, [sceneState.worldImported, currentLevel, customAssets]);
+
+  // Restore exact Story camera framing after returning from World Mode live set editing
+  useEffect(() => {
+    if (!initialCameraPose) return;
+    const refs = stageRef.current;
+    if (!refs) return;
+    const adjusted = resolveReturnedStoryCameraPose(
+      initialCameraPose,
+      sceneState.worldImported ? currentLevel : null
+    );
+    refs.camera.position.set(
+      adjusted.position[0],
+      adjusted.position[1],
+      adjusted.position[2]
+    );
+    refs.controls.target.set(
+      adjusted.target[0],
+      adjusted.target[1],
+      adjusted.target[2]
+    );
+    refs.camera.fov = clampNum(adjusted.fov || 45, 18, 100);
+    refs.camera.updateProjectionMatrix();
+    refs.camGoalPos = null;
+    refs.camGoalTarget = null;
+    refs.camGoalDist = null;
+    const prevDamp = refs.controls.enableDamping;
+    refs.controls.enableDamping = false;
+    refs.controls.update();
+    refs.controls.enableDamping = prevDamp;
+    onConsumeInitialCameraPose?.();
+  }, [initialCameraPose, currentLevel, sceneState.worldImported, onConsumeInitialCameraPose]);
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     if (
@@ -6324,15 +6490,36 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     _ndc.y = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
     _raycaster.setFromCamera(_ndc, refs.camera);
 
-    const hit = _raycaster.ray.intersectPlane(_groundPlane, _groundHit);
     const round2 = (n: number) => Math.round(n * 100) / 100;
-    const dropPos: [number, number, number] = hit
-      ? [
-          THREE.MathUtils.clamp(round2(hit.x), -25, 25),
-          0,
-          THREE.MathUtils.clamp(round2(hit.z), -25, 25),
-        ]
-      : [0, 0, 0];
+    let dropPos: [number, number, number] | null = null;
+    if (
+      sceneState.worldImported &&
+      (refs.worldHandles?.terrainMesh || refs.worldHandles?.group)
+    ) {
+      const dropTargets: THREE.Object3D[] = [
+        refs.worldHandles.terrainMesh ?? refs.worldHandles.group,
+      ];
+      refs.itemGroups.forEach((entry) => {
+        if (entry.group.visible && entry.kind === 'object') {
+          dropTargets.push(entry.group);
+        }
+      });
+      const terrainHits = _raycaster.intersectObjects(dropTargets, true);
+      if (terrainHits.length > 0) {
+        const pt = terrainHits[0].point;
+        dropPos = [round2(pt.x), round2(pt.y), round2(pt.z)];
+      }
+    }
+    if (!dropPos) {
+      const hit = _raycaster.ray.intersectPlane(_groundPlane, _groundHit);
+      const x = hit ? THREE.MathUtils.clamp(round2(hit.x), -25, 25) : 0;
+      const z = hit ? THREE.MathUtils.clamp(round2(hit.z), -25, 25) : 0;
+      const y =
+        sceneState.worldImported && currentLevel
+          ? round2(sampleStoryWorldGroundY(currentLevel, x, z))
+          : 0;
+      dropPos = [x, y, z];
+    }
     onDropAssetAt(asset, dropPos);
   };
 

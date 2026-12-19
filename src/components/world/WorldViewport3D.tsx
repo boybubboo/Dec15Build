@@ -159,6 +159,16 @@ import { FX_DRAG_MIME } from './FxLibraryPanel';
 import { MAKER_ASSET_DRAG_MIME } from './LeftAssetsPanel';
 import { MAKER_HERO_DRAG_MIME } from './castSymbolUtils';
 import { PLATFORMER_MODULE_DRAG_MIME } from '../../data/platformerCatalog';
+import {
+  instantiateStudioActor,
+  type StudioActorRuntime,
+} from '../../three/animation/universalMotionAdapter';
+import { makeStoryPreviewLevelEntity, STORY_PUPPET_PARTS } from '../story/storyHelpers';
+import {
+  resolveReturnedStoryCameraPose,
+  resolveStoryStandInY,
+  type StoryWorldBridgeState,
+} from '../story/storyTerrainGround';
 
 export interface TerrainBrushStrokeMeta {
   isStart: boolean;
@@ -396,6 +406,8 @@ interface WorldViewport3DProps {
   immerseViewMode?: 'pov' | 'follow';
   immerseTorchOn?: boolean;
   onExitImmerse?: () => void;
+  /** Optional Story Mode live set-design bridge showing Story cast stand-ins & Story camera framing. */
+  storyWorldBridge?: StoryWorldBridgeState | null;
 }
 
 export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
@@ -462,6 +474,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   immerseViewMode = 'pov',
   immerseTorchOn = false,
   onExitImmerse,
+  storyWorldBridge = null,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const defaultTreePrefs = useDefaultTreeStyles();
@@ -636,6 +649,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     immerseViewMode,
     immerseTorchOn,
     onExitImmerse,
+    storyWorldBridge,
   });
   propsRef.current = {
     project,
@@ -696,6 +710,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     immerseViewMode,
     immerseTorchOn,
     onExitImmerse,
+    storyWorldBridge,
   };
 
   const sceneRefs = useRef<{
@@ -708,6 +723,17 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     hemi: THREE.HemisphereLight;
     islandContainer: THREE.Group;
     entitiesContainer: THREE.Group;
+    storyCastContainer: THREE.Group;
+    storyCastEntries: Array<{
+      id: string;
+      group: THREE.Group;
+      x: number;
+      z: number;
+      keepFeetPlanted: boolean;
+      elevationAboveTerrain: number;
+      fallbackY: number;
+      runtime?: StudioActorRuntime;
+    }>;
     fxContainer: THREE.Group;
     fxEmitters: Map<string, FxEmitterRuntime>;
     islandHandles: IslandSceneHandles | null;
@@ -887,8 +913,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
     const islandContainer = new THREE.Group();
     const entitiesContainer = new THREE.Group();
+    const storyCastContainer = new THREE.Group();
+    storyCastContainer.name = 'WorldStoryCastStandIns';
     const fxContainer = new THREE.Group();
-    scene.add(islandContainer, entitiesContainer, fxContainer);
+    scene.add(islandContainer, entitiesContainer, storyCastContainer, fxContainer);
 
     const selectionRing = new THREE.Mesh(
       new THREE.RingGeometry(0.95, 1.18, 28),
@@ -1121,6 +1149,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       hemi,
       islandContainer,
       entitiesContainer,
+      storyCastContainer,
+      storyCastEntries: [],
       fxContainer,
       fxEmitters: new Map(),
       islandHandles: null,
@@ -3466,6 +3496,19 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           }
           controls.update();
         }
+        if (refs && refs.storyCastContainer.visible && refs.storyCastEntries.length > 0) {
+          for (let si = 0; si < refs.storyCastEntries.length; si++) {
+            const se = refs.storyCastEntries[si];
+            se.group.position.y = resolveStoryStandInY(
+              curLevel,
+              se.x,
+              se.z,
+              se.keepFeetPlanted,
+              se.elevationAboveTerrain,
+              se.fallbackY
+            );
+          }
+        }
         refs?.islandHandles?.chunkedTerrain?.updateLOD(
           refs.camera.position,
           propsRef.current.terrainQuality ?? 'balanced'
@@ -3879,6 +3922,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         syncWorldRainWetness(0, 0, 0);
         sceneRefs.current.islandHandles = null;
         sceneRefs.current.groundMeshes = [];
+        sceneRefs.current.storyCastEntries = [];
         sceneRefs.current.animatedVillageGroups = [];
         sceneRefs.current.fxEmitters.forEach((fx) => fx.dispose());
         sceneRefs.current.fxEmitters.clear();
@@ -4185,8 +4229,28 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     }:${env}`;
     if (refs.lastFramedEnvKey !== frameKey) {
       refs.lastFramedEnvKey = frameKey;
+      const activeStoryBridge = propsRef.current.storyWorldBridge;
       const savedPose = savedCameraPoseMap.get(frameKey);
-      if (savedPose) {
+      if (activeStoryBridge?.active && !isWorldMapScope) {
+        const syncedCam = resolveReturnedStoryCameraPose(activeStoryBridge.camera, level);
+        refs.camera.position.set(
+          syncedCam.position[0],
+          syncedCam.position[1],
+          syncedCam.position[2]
+        );
+        refs.controls.target.set(
+          syncedCam.target[0],
+          syncedCam.target[1],
+          syncedCam.target[2]
+        );
+        refs.camera.fov = Math.max(18, Math.min(100, syncedCam.fov || 48));
+        refs.camera.updateProjectionMatrix();
+        refs.controls.minDistance = 1.0;
+        savedCameraPoseMap.set(frameKey, {
+          pos: [syncedCam.position[0], syncedCam.position[1], syncedCam.position[2]],
+          target: [syncedCam.target[0], syncedCam.target[1], syncedCam.target[2]],
+        });
+      } else if (savedPose) {
         refs.camera.position.set(savedPose.pos[0], savedPose.pos[1], savedPose.pos[2]);
         refs.controls.target.set(savedPose.target[0], savedPose.target[1], savedPose.target[2]);
       } else if (isWorldMapScope) {
@@ -4457,6 +4521,17 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           refs.islandHandles.updateTexturePaletteUniforms?.(liveTerrain.texturePaletteSettings);
           lastTerrainRevRef.current = curTerrainRev;
           lastWorldMapRevRef.current = curWorldMapRev;
+          for (let si = 0; si < refs.storyCastEntries.length; si++) {
+            const se = refs.storyCastEntries[si];
+            se.group.position.y = resolveStoryStandInY(
+              level,
+              se.x,
+              se.z,
+              se.keepFeetPlanted,
+              se.elevationAboveTerrain,
+              se.fallbackY
+            );
+          }
           refs.markShadowDirty();
           return;
         }
@@ -4481,6 +4556,17 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         );
         lastTerrainRevRef.current = curTerrainRev;
         lastWorldMapRevRef.current = curWorldMapRev;
+        for (let si = 0; si < refs.storyCastEntries.length; si++) {
+          const se = refs.storyCastEntries[si];
+          se.group.position.y = resolveStoryStandInY(
+            level,
+            se.x,
+            se.z,
+            se.keepFeetPlanted,
+            se.elevationAboveTerrain,
+            se.fallbackY
+          );
+        }
         didInPlaceUpdate = true;
       }
 
@@ -5978,6 +6064,232 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     }
     propsRef.current.onDropFxTemplate(templateId, boardPos, dropElev);
   };
+
+  // Apply exact Story Mode camera framing on Story->World jump or when clicking "Story Cam"
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs || !storyWorldBridge?.active) return;
+    if (worldEditorScope === 'worldMap') return;
+    const syncedCam = resolveReturnedStoryCameraPose(storyWorldBridge.camera, level);
+    refs.flyActive = false;
+    refs.camera.position.set(
+      syncedCam.position[0],
+      syncedCam.position[1],
+      syncedCam.position[2]
+    );
+    refs.controls.target.set(
+      syncedCam.target[0],
+      syncedCam.target[1],
+      syncedCam.target[2]
+    );
+    refs.camera.fov = Math.max(18, Math.min(100, syncedCam.fov || 48));
+    refs.camera.updateProjectionMatrix();
+    refs.controls.minDistance = 1.0;
+    const prevDamp = refs.controls.enableDamping;
+    refs.controls.enableDamping = false;
+    refs.controls.update();
+    refs.controls.enableDamping = prevDamp;
+    if (refs.lastFramedEnvKey) {
+      savedCameraPoseMap.set(refs.lastFramedEnvKey, {
+        pos: [syncedCam.position[0], syncedCam.position[1], syncedCam.position[2]],
+        target: [syncedCam.target[0], syncedCam.target[1], syncedCam.target[2]],
+      });
+    }
+  }, [storyWorldBridge?.active, storyWorldBridge?.cameraSyncNonce, worldEditorScope]);
+
+  // Toggle Story cast stand-in visibility cleanly without rebuilding meshes
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    refs.storyCastContainer.visible = Boolean(
+      storyWorldBridge?.active &&
+        storyWorldBridge.showCast &&
+        worldEditorScope !== 'worldMap'
+    );
+  }, [storyWorldBridge?.active, storyWorldBridge?.showCast, worldEditorScope]);
+
+  // Build non-destructive Story Mode character & prop stand-ins directly on scene
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    let cancelled = false;
+
+    const clearStandIns = () => {
+      disposeObject3D(refs.storyCastContainer);
+      refs.storyCastContainer.clear();
+      refs.storyCastEntries = [];
+    };
+
+    if (!storyWorldBridge?.active || storyWorldBridge.items.length === 0) {
+      clearStandIns();
+      return;
+    }
+
+    const buildStandIns = async () => {
+      clearStandIns();
+      const createdEntries: typeof refs.storyCastEntries = [];
+
+      for (const item of storyWorldBridge.items) {
+        if (cancelled) return;
+        const root = new THREE.Group();
+        root.name = `StoryStandIn_${item.id}`;
+        root.userData.isStoryStandIn = true;
+        root.userData.storyItemId = item.id;
+
+        const initialY = resolveStoryStandInY(
+          propsRef.current.level,
+          item.position[0],
+          item.position[2],
+          item.keepFeetPlanted,
+          item.elevationAboveTerrain,
+          item.position[1]
+        );
+        root.position.set(item.position[0], initialY, item.position[2]);
+        root.rotation.set(
+          THREE.MathUtils.degToRad(item.rotationDeg[0]),
+          THREE.MathUtils.degToRad(item.rotationDeg[1]),
+          THREE.MathUtils.degToRad(item.rotationDeg[2])
+        );
+        root.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+
+        let runtime: StudioActorRuntime | undefined;
+        if (item.kind === 'character' && item.actorTarget) {
+          if (item.actorTarget.kind === 'customAsset') {
+            const targetAssetId = item.actorTarget.assetId;
+            const meta = customAssets.find((a) => a.id === targetAssetId);
+            if (meta && !getCachedAssetSync(meta.id)) {
+              await loadCustomAssetToCache(meta.id, meta.category).catch(() => null);
+            }
+          }
+          if (cancelled) return;
+          const built = instantiateStudioActor(
+            {
+              id: `world_standin_${item.id}`,
+              label: item.name,
+              subtitle: item.subtitle ?? '',
+              category: item.actorTarget.category,
+              archetype: 'humanoid',
+              target: item.actorTarget,
+            },
+            project,
+            propsRef.current.level,
+            customAssets
+          );
+          if (built) {
+            runtime = built;
+            built.instance.setAction(item.animSlot ?? 'idle', 0);
+            built.instance.update(0, 1);
+            if (item.puppetPose && built.instance.proceduralRig) {
+              for (const partDef of STORY_PUPPET_PARTS) {
+                const jp = item.puppetPose[partDef.id];
+                if (!jp) continue;
+                if (
+                  Math.abs(jp.rxDeg) > 0.01 ||
+                  Math.abs(jp.ryDeg) > 0.01 ||
+                  Math.abs(jp.rzDeg) > 0.01
+                ) {
+                  built.instance.proceduralRig.applyCharSpaceAdditiveBoneAngles(
+                    partDef.role,
+                    [jp.rxDeg, jp.ryDeg, jp.rzDeg]
+                  );
+                }
+              }
+            }
+            root.add(built.instance.group);
+          }
+        } else if (item.kind === 'object') {
+          let objMesh: THREE.Object3D | null = null;
+          if (item.customAssetId) {
+            const meta = customAssets.find((a) => a.id === item.customAssetId);
+            if (meta && !getCachedAssetSync(meta.id)) {
+              await loadCustomAssetToCache(meta.id, meta.category).catch(() => null);
+            }
+            if (cancelled) return;
+            const inst = instantiateCustomModel(item.customAssetId, meta);
+            if (inst) objMesh = inst.group;
+          }
+          if (!objMesh) {
+            objMesh = buildEntityMesh(
+              makeStoryPreviewLevelEntity(
+                `story_standin_${item.id}`,
+                item.name,
+                item.entityKind ?? 'treasure',
+                item.styleTint
+              )
+            );
+          }
+          if (objMesh) root.add(objMesh);
+        }
+
+        if (cancelled) {
+          disposeObject3D(root);
+          return;
+        }
+
+        // Subtle emerald footprint ring using closed THREE.Line (WebGPU-safe, no LineLoop)
+        const ringSegs = 36;
+        const ringRadius = item.kind === 'character' ? 0.52 : 0.42;
+        const ringPts = new Float32Array((ringSegs + 1) * 3);
+        for (let k = 0; k <= ringSegs; k++) {
+          const theta = (k / ringSegs) * Math.PI * 2;
+          ringPts[k * 3] = Math.cos(theta) * ringRadius;
+          ringPts[k * 3 + 1] = 0.04;
+          ringPts[k * 3 + 2] = Math.sin(theta) * ringRadius;
+        }
+        const ringGeo = new THREE.BufferGeometry();
+        ringGeo.setAttribute('position', new THREE.BufferAttribute(ringPts, 3));
+        const ringMat = new THREE.LineBasicMaterial({
+          color: '#34D399',
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        });
+        const ringLine = new THREE.Line(ringGeo, ringMat);
+        ringLine.renderOrder = 22;
+        root.add(ringLine);
+
+        root.traverse((obj) => {
+          obj.userData.isStoryStandIn = true;
+          if (obj instanceof THREE.Mesh) {
+            obj.castShadow = !refs.isSoftwareGl;
+            obj.receiveShadow = true;
+          }
+        });
+
+        refs.storyCastContainer.add(root);
+        createdEntries.push({
+          id: item.id,
+          group: root,
+          x: item.position[0],
+          z: item.position[2],
+          keepFeetPlanted: item.keepFeetPlanted,
+          elevationAboveTerrain: item.elevationAboveTerrain,
+          fallbackY: item.position[1],
+          runtime,
+        });
+      }
+
+      if (cancelled) return;
+      refs.storyCastEntries = createdEntries;
+      refs.storyCastContainer.visible = Boolean(
+        storyWorldBridge.showCast && propsRef.current.worldEditorScope !== 'worldMap'
+      );
+      if (refs.rendererInitialized) {
+        sanitizeObjectMorphTargets(refs.storyCastContainer, {
+          maxLayers: getRendererMaxTextureArrayLayers(refs.renderer),
+          cloneSharedGeometries: true,
+        });
+      }
+      refs.markShadowDirty();
+    };
+
+    void buildStandIns();
+
+    return () => {
+      cancelled = true;
+      clearStandIns();
+    };
+  }, [storyWorldBridge?.active, storyWorldBridge?.items, project, level.id, customAssets]);
 
   return (
     <div

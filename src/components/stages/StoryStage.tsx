@@ -60,6 +60,13 @@ import {
   createDefaultPinPathPlan,
   synthesizePinPathAnimation,
 } from '../story/storyPinPathPlanner';
+import {
+  regroundStoryItemsForWorldToggle,
+  resolvePlantedWorldY,
+  sampleStoryWorldGroundY,
+  shiftStoryCamerasForWorldToggle,
+  type StoryWorldBridgeItem,
+} from '../story/storyTerrainGround';
 import { StoryRightPanel } from '../story/StoryRightPanel';
 import {
   StoryTimeline,
@@ -103,6 +110,7 @@ import {
   BASE_LAYER_ID,
   commitLayerPatchToItem,
   createDefaultBaseLayerMeta,
+  evaluateLayeredCharacterMotionAndFace,
   evaluateLayeredItemTransform,
   getActiveTargetLayer,
   getNormalizedItemLayers,
@@ -828,25 +836,42 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ? STORY_BACKDROPS.find((b) => b.id === preset.patch.backdropId)
         : undefined;
       updateStoryScene(
-        (prev) => ({
-          ...prev,
-          worldImported: bd ? Boolean(bd.worldImported) : prev.worldImported,
-          look: { ...prev.look, ...preset.patch, presetId: preset.id },
-          lights: prev.lights.map((l, idx) =>
-            idx === 0 || l.id === 'light_key_sun' || l.id === 'key_light'
-              ? {
-                  ...l,
-                  color: preset.keyColor,
-                  intensity: preset.keyIntensity,
-                  position: keyPos,
-                }
-              : l
-          ),
-        }),
+        (prev) => {
+          const nextWorldImported = bd ? Boolean(bd.worldImported) : prev.worldImported;
+          const nextItems = regroundStoryItemsForWorldToggle(
+            prev.items,
+            prev.worldImported,
+            nextWorldImported,
+            currentLevel
+          );
+          const nextCameras = shiftStoryCamerasForWorldToggle(
+            prev.cameras,
+            prev.worldImported,
+            nextWorldImported,
+            currentLevel
+          );
+          return {
+            ...prev,
+            worldImported: nextWorldImported,
+            items: nextItems,
+            cameras: nextCameras,
+            look: { ...prev.look, ...preset.patch, presetId: preset.id },
+            lights: prev.lights.map((l, idx) =>
+              idx === 0 || l.id === 'light_key_sun' || l.id === 'key_light'
+                ? {
+                    ...l,
+                    color: preset.keyColor,
+                    intensity: preset.keyIntensity,
+                    position: keyPos,
+                  }
+                : l
+            ),
+          };
+        },
         true
       );
     },
-    [updateStoryScene]
+    [currentLevel, updateStoryScene]
   );
 
   const activeCameraIdRef = useRef(sceneState.activeCameraId);
@@ -1425,20 +1450,35 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       const bd = STORY_BACKDROPS.find((b) => b.id === backdropId);
       if (!bd) return;
       updateStoryScene(
-        (prev) => ({
-          ...prev,
-          worldImported: Boolean(bd.worldImported),
-          look: {
-            ...prev.look,
-            backdropId: bd.id,
-            skyColor: bd.skyColor,
-            fogColor: bd.skyColor,
-          },
-        }),
+        (prev) => {
+          const nextWorldImported = Boolean(bd.worldImported);
+          return {
+            ...prev,
+            worldImported: nextWorldImported,
+            items: regroundStoryItemsForWorldToggle(
+              prev.items,
+              prev.worldImported,
+              nextWorldImported,
+              currentLevel
+            ),
+            cameras: shiftStoryCamerasForWorldToggle(
+              prev.cameras,
+              prev.worldImported,
+              nextWorldImported,
+              currentLevel
+            ),
+            look: {
+              ...prev.look,
+              backdropId: bd.id,
+              skyColor: bd.skyColor,
+              fogColor: bd.skyColor,
+            },
+          };
+        },
         true
       );
     },
-    [updateStoryScene]
+    [currentLevel, updateStoryScene]
   );
 
   const handleAddAssetToScene = useCallback(
@@ -1457,9 +1497,18 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       const freeX = candidateX.find((x) => !isOccupied(x, 0));
       const defaultX =
         freeX !== undefined ? freeX : ((nonAudioItems.length % 5) - 2) * 1.25;
-      const spawnPos: [number, number, number] = dropPosition
-        ? [dropPosition[0], 0, dropPosition[2]]
-        : [defaultX, 0, 0];
+      const spawnX = dropPosition ? dropPosition[0] : defaultX;
+      const spawnZ = dropPosition ? dropPosition[2] : 0;
+      const defaultTerrainY =
+        sceneState.worldImported && currentLevel
+          ? Math.round(sampleStoryWorldGroundY(currentLevel, spawnX, spawnZ) * 1000) / 1000
+          : 0;
+      const spawnY = dropPosition
+        ? sceneState.worldImported
+          ? dropPosition[1]
+          : 0
+        : defaultTerrainY;
+      const spawnPos: [number, number, number] = [spawnX, spawnY, spawnZ];
 
       let newItem: StorySceneItem;
       if (asset.kind === 'character') {
@@ -3241,14 +3290,17 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         viewportActionsRef.current?.getSurfaceHeightBelow(
           cur.position[0],
           cur.position[2],
-          cur.position[1] + 5,
+          Math.max(cur.position[1] + 5, 60),
           itemId
-        ) ?? 0;
+        ) ??
+        (sceneState.worldImported && currentLevel
+          ? sampleStoryWorldGroundY(currentLevel, cur.position[0], cur.position[2])
+          : 0);
       handleUpdateSceneItem(itemId, {
         position: [cur.position[0], Number(groundY.toFixed(3)), cur.position[2]],
       });
     },
-    [handleUpdateSceneItem, sceneState.duration, sceneState.items]
+    [currentLevel, handleUpdateSceneItem, sceneState.duration, sceneState.items, sceneState.worldImported]
   );
 
   const handleQuickWalkToTarget = useCallback(
@@ -4146,9 +4198,115 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           worldImported={sceneState.worldImported}
           onToggleWorldImport={() =>
             updateStoryScene(
-              (prev) => ({ ...prev, worldImported: !prev.worldImported }),
+              (prev) => {
+                const nextWorldImported = !prev.worldImported;
+                return {
+                  ...prev,
+                  worldImported: nextWorldImported,
+                  items: regroundStoryItemsForWorldToggle(
+                    prev.items,
+                    prev.worldImported,
+                    nextWorldImported,
+                    currentLevel
+                  ),
+                  cameras: shiftStoryCamerasForWorldToggle(
+                    prev.cameras,
+                    prev.worldImported,
+                    nextWorldImported,
+                    currentLevel
+                  ),
+                };
+              },
               true
             )
+          }
+          onEditWorldFromStory={
+            currentLevel
+              ? () => {
+                  const livePose = viewportActionsRef.current?.getCameraPose();
+                  const activeCam =
+                    sceneState.activeCameraId !== 'studio'
+                      ? sceneState.cameras.find((c) => c.id === sceneState.activeCameraId)
+                      : undefined;
+                  const camPos: [number, number, number] = livePose?.position ??
+                    activeCam?.position ?? [4.8, 3.2, 6.2];
+                  const camTarget: [number, number, number] = livePose?.target ??
+                    activeCam?.target ?? [0, 1.0, 0];
+                  const camFov = livePose?.fov ?? activeCam?.fov ?? 45;
+                  const refTerrainY = sampleStoryWorldGroundY(
+                    currentLevel,
+                    camTarget[0],
+                    camTarget[2]
+                  );
+
+                  const bridgeItems: StoryWorldBridgeItem[] = [];
+                  for (const item of sceneState.items) {
+                    if (item.kind === 'audio' || !item.visible || item.parentItemId) continue;
+                    const tr = evaluateLayeredItemTransform(item, playhead, sceneState.duration);
+                    const keepFeetPlanted =
+                      item.kind === 'character' ? item.keepFeetPlanted !== false : true;
+                    const plantedY = resolvePlantedWorldY({
+                      worldImported: true,
+                      level: currentLevel,
+                      baseX: tr.position[0],
+                      baseY: tr.position[1],
+                      baseZ: tr.position[2],
+                      worldX: tr.position[0],
+                      worldZ: tr.position[2],
+                      keepFeetPlanted,
+                    });
+                    const gndY = sampleStoryWorldGroundY(
+                      currentLevel,
+                      tr.position[0],
+                      tr.position[2],
+                      plantedY
+                    );
+                    const elevationAboveTerrain = Math.max(0, plantedY - gndY);
+                    const evalMotion =
+                      item.kind === 'character'
+                        ? evaluateLayeredCharacterMotionAndFace(
+                            item,
+                            playhead,
+                            sceneState.duration
+                          )
+                        : null;
+                    bridgeItems.push({
+                      id: item.id,
+                      name: item.name,
+                      subtitle: item.subtitle,
+                      kind: item.kind,
+                      position: [tr.position[0], plantedY, tr.position[2]],
+                      rotationDeg: [...tr.rotationDeg] as [number, number, number],
+                      scale: [...tr.scale] as [number, number, number],
+                      keepFeetPlanted,
+                      elevationAboveTerrain,
+                      animSlot:
+                        item.kind === 'character'
+                          ? evalMotion?.slot ?? item.animSlot
+                          : undefined,
+                      puppetPose:
+                        item.kind === 'character'
+                          ? evalMotion?.puppetPose ?? item.puppetPose
+                          : undefined,
+                      actorTarget: item.actorTarget,
+                      customAssetId: item.customAssetId,
+                      entityKind: item.entityKind,
+                      styleTint: item.styleTint,
+                    });
+                  }
+
+                  store.openWorldFromStory({
+                    levelId: currentLevel.id,
+                    camera: {
+                      position: camPos,
+                      target: camTarget,
+                      fov: camFov,
+                      refTerrainY,
+                    },
+                    items: bridgeItems,
+                  });
+                }
+              : undefined
           }
           showGrid={sceneState.showGrid}
           onToggleGrid={() =>
@@ -4503,6 +4661,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             speakingMeta={speakingMeta}
             draggingAssetRef={draggingAssetRef}
             viewportActionsRef={viewportActionsRef}
+            initialCameraPose={store.pendingStoryCameraPose}
+            onConsumeInitialCameraPose={store.consumePendingStoryCameraPose}
             onSelectIds={handleViewportSelectIds}
             onUpdateSceneItem={handleUpdateSceneItem}
             onUpdateLight={handleUpdateLight}

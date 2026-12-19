@@ -10,6 +10,7 @@ import {
   Maximize2,
   MousePointer2,
   Move,
+  Pencil,
   Play,
   Plus,
   Redo2,
@@ -45,6 +46,7 @@ interface StoryToolbarProps {
   onSelectCamera: (id: string) => void;
   worldImported: boolean;
   onToggleWorldImport: () => void;
+  onEditWorldFromStory?: () => void;
   showGrid: boolean;
   onToggleGrid: () => void;
   showCameraIcons?: boolean;
@@ -85,7 +87,7 @@ const SymbolButton: React.FC<{
 }> = ({ label, active = false, disabled = false, accent = 'yellow', onClick, children }) => {
   const activeStyle =
     accent === 'green'
-      ? 'bg-[#2BB673] text-[#09150E] border-[#F3C454]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]'
+      ? 'bg-[#22C55E] text-[#052010] border-[#86EFAC] shadow-[0_0_10px_rgba(34,197,94,0.45),inset_0_1px_0_rgba(255,255,255,0.4)]'
       : 'bg-[#F3C454] text-[#171C18] border-[#2F503B] shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]';
 
   return (
@@ -167,6 +169,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   onSelectCamera,
   worldImported,
   onToggleWorldImport,
+  onEditWorldFromStory,
   showGrid,
   onToggleGrid,
   showCameraIcons = true,
@@ -354,7 +357,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         <ThickDivider />
 
-        {/* World Globe Import + Grid Toggle + Zoom / Pan */}
+        {/* World Globe Import + Live Edit World Bridge + Grid Toggle + Zoom / Pan */}
         <SymbolButton
           label={worldImported ? 'Hide World in Viewfinder' : 'Bring World into Viewfinder'}
           active={worldImported}
@@ -363,6 +366,27 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
         >
           <Globe size={14} strokeWidth={2.3} />
         </SymbolButton>
+
+        {worldImported && onEditWorldFromStory && (
+          <div className="relative group shrink-0">
+            <button
+              type="button"
+              onClick={onEditWorldFromStory}
+              title="Open World Mode with your Story cast & exact camera framing to sculpt terrain, flora & weather"
+              aria-label="Edit World with Story Cast"
+              className="h-7 px-2 rounded-lg border-2 border-[#86EFAC] bg-[#22C55E] hover:bg-[#16A34A] text-[#052010] font-extrabold text-[11px] tracking-tight flex items-center gap-1 transition-all shadow-[0_0_12px_rgba(34,197,94,0.45),inset_0_1px_0_rgba(255,255,255,0.4)] cursor-pointer whitespace-nowrap"
+            >
+              <Pencil size={12} strokeWidth={2.6} />
+              <span>Edit World</span>
+            </button>
+            <span
+              role="tooltip"
+              className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 px-2 py-0.5 rounded-md bg-[#0B1710] border border-[#22C55E]/80 text-[#F4EFE4] text-[10px] font-extrabold whitespace-nowrap shadow-lg"
+            >
+              Edit World with Story Cast &amp; Camera
+            </span>
+          </div>
+        )}
 
         <SymbolButton
           label={showGrid ? 'Hide Yellow Grid' : 'Show Yellow Grid'}
