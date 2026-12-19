@@ -2578,6 +2578,75 @@ export class StylizedGrassSystem {
     return { ...this.lastStats };
   }
 
+  private sampleBakedTerrainHeight(wx: number, wz: number): number {
+    const texSize = this.terrainTexSize;
+    const maxIdx = texSize - 1;
+    const worldRadius = this.terrainWorldRadius;
+    const invSpan = maxIdx / (2 * worldRadius);
+    const fx = (wx + worldRadius) * invSpan;
+    const fz = (wz + worldRadius) * invSpan;
+    const c = fx <= 0 ? 0 : fx >= maxIdx ? maxIdx : fx | 0;
+    const r = fz <= 0 ? 0 : fz >= maxIdx ? maxIdx : fz | 0;
+    return this.terrainTexData[(r * texSize + c) * 4];
+  }
+
+  /**
+   * Conservative 3-ray terrain-horizon occlusion test.
+   * Returns true only when the chunk's near-left, center, and near-right sightlines
+   * (with a generous +2.2m vertical safety buffer above the chunk's tallest grass blade)
+   * are all strictly blocked behind intervening terrain hills/ridges.
+   */
+  private isChunkOccludedByTerrain(
+    camX: number,
+    camY: number,
+    camZ: number,
+    minX: number,
+    minZ: number,
+    maxX: number,
+    maxZ: number,
+    chunkMaxY: number,
+    minDistXZ: number
+  ): boolean {
+    if (minDistXZ < GRASS_CHUNK_SIZE * 1.65) return false;
+    if (this.terrainTexSize < 4) return false;
+
+    const midX = (minX + maxX) * 0.5;
+    const midZ = (minZ + maxZ) * 0.5;
+    const dx = midX - camX;
+    const dz = midZ - camZ;
+    const distCenter = Math.hypot(dx, dz);
+    if (distCenter < GRASS_CHUNK_SIZE * 1.65) return false;
+
+    // Perpendicular unit vector across chunk width for left/center/right rays
+    const invD = 1 / distCenter;
+    const px = -dz * invD * (GRASS_CHUNK_SIZE * 0.52);
+    const pz = dx * invD * (GRASS_CHUNK_SIZE * 0.52);
+    const targetTopY = chunkMaxY + 2.2;
+
+    for (let ray = -1; ray <= 1; ray++) {
+      const tx = midX + px * ray;
+      const tz = midZ + pz * ray;
+      const rdx = tx - camX;
+      const rdz = tz - camZ;
+      const dy = targetTopY - camY;
+      let rayBlocked = false;
+      // 6 interior heightfield samples from t=0.22..0.84 (skips near-camera lips)
+      for (let s = 0; s < 6; s++) {
+        const t = 0.22 + s * 0.124;
+        const sx = camX + rdx * t;
+        const sz = camZ + rdz * t;
+        const ridgeH = this.sampleBakedTerrainHeight(sx, sz);
+        const lineY = camY + dy * t;
+        if (ridgeH - 0.9 > lineY) {
+          rayBlocked = true;
+          break;
+        }
+      }
+      if (!rayBlocked) return false;
+    }
+    return true;
+  }
+
   public update(
     camera: THREE.PerspectiveCamera,
     sun: THREE.DirectionalLight,
@@ -2657,6 +2726,25 @@ export class StylizedGrassSystem {
       this._tileBox.min.set(minX - padXZ, this.worldCellMinY[cellIdx], minZ - padXZ);
       this._tileBox.max.set(maxX + padXZ, this.worldCellMaxY[cellIdx], maxZ + padXZ);
       if (!this._frustum.intersectsBox(this._tileBox)) {
+        tile.nearMesh.visible = false;
+        tile.farMesh.visible = false;
+        culledChunks++;
+        continue;
+      }
+
+      if (
+        this.isChunkOccludedByTerrain(
+          camX,
+          camera.position.y,
+          camZ,
+          minX,
+          minZ,
+          maxX,
+          maxZ,
+          this.worldCellMaxY[cellIdx],
+          minDistXZ
+        )
+      ) {
         tile.nearMesh.visible = false;
         tile.farMesh.visible = false;
         culledChunks++;

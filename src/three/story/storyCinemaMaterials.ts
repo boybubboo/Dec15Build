@@ -27,6 +27,142 @@ import type { StoryCinemaRenderSettings } from '../../types/maker';
 
 export type StoryCinemaMaterialRole = 'skin' | 'furCloth' | 'eye' | 'rigid';
 
+export interface StoryIsolatedLightInput {
+  isDirectional: boolean;
+  position: [number, number, number];
+  dirToLight: [number, number, number];
+  colorR: number;
+  colorG: number;
+  colorB: number;
+  falloffDist: number;
+}
+
+const MAX_ISO_LIGHT_SLOTS = 4;
+
+function createIsolatedLightSlot() {
+  return {
+    uPos: uniform(new THREE.Vector3(0, 2, 2)),
+    uDir: uniform(new THREE.Vector3(0, 0.7, 0.7).normalize()),
+    uColor: uniform(new THREE.Vector3(0, 0, 0)),
+    /** x = active (0|1), y = isDirectional (0|1), z = falloffDist, w = reserved */
+    uParams: uniform(new THREE.Vector4(0, 0, 12, 0)),
+  };
+}
+
+type StoryIsolatedLightSlot = ReturnType<typeof createIsolatedLightSlot>;
+
+interface StoryIsolatedLightsBundle {
+  slots: StoryIsolatedLightSlot[];
+  nodes: Map<string, TslVec3Node>;
+}
+
+function getOrCreateIsolatedLightsBundle(root: THREE.Object3D): StoryIsolatedLightsBundle {
+  const existing = root.userData.__storyIsoLightsBundle as StoryIsolatedLightsBundle | undefined;
+  if (existing) return existing;
+  const bundle: StoryIsolatedLightsBundle = {
+    slots: Array.from({ length: MAX_ISO_LIGHT_SLOTS }, () => createIsolatedLightSlot()),
+    nodes: new Map<string, TslVec3Node>(),
+  };
+  root.userData.__storyIsoLightsBundle = bundle;
+  return bundle;
+}
+
+function getIsolatedLightsEmissiveNode(
+  bundle: StoryIsolatedLightsBundle,
+  role: StoryCinemaMaterialRole,
+  isEyelid: boolean
+): TslVec3Node {
+  const key = `${role}::${isEyelid ? 'lid' : 'std'}`;
+  const cached = bundle.nodes.get(key);
+  if (cached) return cached;
+
+  const viewDir = normalize(cameraPosition.sub(positionWorld).add(vec3(0.0001)));
+  const nW = normalize(normalWorld);
+  const ndv = clamp(abs(dot(nW, viewDir)), 0.0, 1.0);
+  const fresnelSoft = pow(float(1.0).sub(ndv), 2.35);
+
+  let total: TslVec3Node = vec3(0.0);
+
+  for (let i = 0; i < bundle.slots.length; i++) {
+    const slot = bundle.slots[i];
+    const active = slot.uParams.x;
+    const isDir = slot.uParams.y;
+    const falloff = max(slot.uParams.z, 0.5);
+
+    const toLight = slot.uPos.sub(positionWorld);
+    const dist = max(dot(toLight, toLight), 0.0001).sqrt();
+    const ptDir = toLight.div(dist);
+    const lDir = normalize(mix(ptDir, slot.uDir, isDir));
+    const ptAtten = pow(clamp(float(1.0).sub(dist.div(falloff)), 0.0, 1.0), 1.65);
+    const atten = mix(ptAtten, float(1.0), isDir).mul(active);
+
+    if (role === 'eye') {
+      // Wet cornea specular catchlight only (no chalky diffuse blow-out over iris/pupil)
+      const halfV = normalize(lDir.add(viewDir));
+      const glint = pow(max(0.0, dot(nW, halfV)), 84.0).mul(0.95);
+      total = total.add(slot.uColor.mul(glint).mul(atten));
+    } else {
+      const ndl = dot(nW, lDir);
+      const wrap = isEyelid ? 0.16 : role === 'furCloth' ? 0.28 : 0.24;
+      const wrappedNdl = clamp(ndl.add(wrap).div(float(1.0).add(wrap)), 0.0, 1.0);
+      const litDiffuse = diffuseColor.rgb.mul(slot.uColor).mul(wrappedNdl).mul(0.55);
+
+      if (isEyelid) {
+        // Eyelids stay strictly matte: diffuse only, zero rim/specular boost
+        total = total.add(litDiffuse.mul(atten));
+      } else {
+        const rimMask = smoothstep(-0.45, 0.55, ndl).mul(fresnelSoft);
+        const rimTint = mix(diffuseColor.rgb.mul(1.15).add(vec3(0.08)), vec3(1.0), 0.45);
+        const rimBoost = rimTint
+          .mul(slot.uColor)
+          .mul(rimMask)
+          .mul(role === 'furCloth' ? 0.55 : 0.38);
+        total = total.add(litDiffuse.add(rimBoost).mul(atten));
+      }
+    }
+  }
+
+  const clamped = role === 'eye' ? min(total, vec3(1.8)) : min(total, vec3(2.8));
+  bundle.nodes.set(key, clamped);
+  return clamped;
+}
+
+/**
+ * Updates per-character isolated lights (max 4 active slots) in place with zero allocations.
+ */
+export function syncStoryCharacterIsolatedLights(
+  root: THREE.Object3D,
+  lights: readonly StoryIsolatedLightInput[]
+): void {
+  const bundle = root.userData.__storyIsoLightsBundle as StoryIsolatedLightsBundle | undefined;
+  if (!bundle) return;
+
+  const count = Math.min(lights.length, bundle.slots.length);
+  for (let i = 0; i < count; i++) {
+    const src = lights[i];
+    const slot = bundle.slots[i];
+    slot.uPos.value.set(src.position[0], src.position[1], src.position[2]);
+    slot.uDir.value.set(src.dirToLight[0], src.dirToLight[1], src.dirToLight[2]);
+    if (slot.uDir.value.lengthSq() > 0.00001) {
+      slot.uDir.value.normalize();
+    } else {
+      slot.uDir.value.set(0, 0.7, 0.7).normalize();
+    }
+    slot.uColor.value.set(src.colorR, src.colorG, src.colorB);
+    slot.uParams.value.set(
+      1.0,
+      src.isDirectional ? 1.0 : 0.0,
+      Math.max(0.5, src.falloffDist),
+      0.0
+    );
+  }
+  for (let i = count; i < bundle.slots.length; i++) {
+    const slot = bundle.slots[i];
+    slot.uParams.value.set(0.0, 0.0, 12.0, 0.0);
+    slot.uColor.value.set(0, 0, 0);
+  }
+}
+
 function createSharedUniforms() {
   return {
     uKeyDir: uniform(new THREE.Vector3(0.45, 0.72, 0.52).normalize()),
@@ -332,6 +468,7 @@ function copyStandardPropsToPhysicalNode(
  */
 export function upgradeStoryCharacterCinemaMaterials(root: THREE.Object3D): void {
   const upgradedMap = new Map<string, MeshPhysicalNodeMaterial>();
+  const isoBundle = getOrCreateIsolatedLightsBundle(root);
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -392,11 +529,13 @@ export function upgradeStoryCharacterCinemaMaterials(root: THREE.Object3D): void
       }
 
       const extraNode = getRoleCinemaEmissiveNode(role);
+      const isoNode = getIsolatedLightsEmissiveNode(isoBundle, role, isEyelid);
+      const combinedExtra = extraNode.add(isoNode);
       const prevEmissive = phys.emissiveNode;
       if (prevEmissive && (prevEmissive as unknown as { isNode?: boolean }).isNode) {
-        phys.emissiveNode = vec3(prevEmissive as unknown as TslVec3Node).add(extraNode);
+        phys.emissiveNode = vec3(prevEmissive as unknown as TslVec3Node).add(combinedExtra);
       } else {
-        phys.emissiveNode = materialEmissive.add(extraNode);
+        phys.emissiveNode = materialEmissive.add(combinedExtra);
       }
 
       const roughDelta = getRoleCinemaRoughnessDeltaNode(role);

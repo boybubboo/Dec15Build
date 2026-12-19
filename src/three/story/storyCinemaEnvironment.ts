@@ -221,7 +221,7 @@ export class StoryCinemaEnvironmentRig {
       }
     }
 
-    const intensity = THREE.MathUtils.clamp(cinema.iblIntensity ?? 1.0, 0.15, 2.5);
+    const intensity = THREE.MathUtils.clamp(cinema.iblIntensity ?? 1.0, 0, 2.5);
     const rotRad = THREE.MathUtils.degToRad(cinema.iblRotationDeg ?? 0);
     if (typeof scene.environmentIntensity === 'number') {
       scene.environmentIntensity = intensity;

@@ -14,6 +14,7 @@ import {
 } from '../../three/animation/voiceDirector';
 import {
   createDefaultLivingLife,
+  createDefaultStoryLightShaft,
   createDefaultStoryLights,
   createDefaultStoryLook,
   createDefaultStoryScene,
@@ -27,6 +28,7 @@ import {
   type StoryHandPose,
   type StoryLeftTab,
   type StoryLightItem,
+  type StoryLightShaft,
   type StoryLookSettings,
   type StoryMotionChainStep,
   type StoryPinPathPlan,
@@ -221,18 +223,104 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [selectedSpringJointIndex, setSelectedSpringJointIndex] = useState<number | null>(null);
   const [springBoneDrawSegments, setSpringBoneDrawSegments] = useState<number>(4);
   const [springResetNonce, setSpringResetNonce] = useState<number>(0);
+  const [shaftDrawState, setShaftDrawState] = useState<{
+    shaftId: string;
+    step: 'target' | 'source';
+    targetPos?: [number, number, number];
+  } | null>(null);
 
-  // Press Esc to cleanly exit Spring Bone Draw Mode
+  // Press Esc to cleanly exit Spring Bone Draw Mode or Light Shaft Draw Mode
   useEffect(() => {
-    if (!springBoneDrawMode) return;
+    if (!springBoneDrawMode && !shaftDrawState) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSpringBoneDrawMode(false);
+        setShaftDrawState(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [springBoneDrawMode]);
+  }, [springBoneDrawMode, shaftDrawState]);
+
+  const handleAddLightShaftForCharacter = useCallback(
+    (charId: string) => {
+      const charItem = sceneState.items.find((i) => i.id === charId);
+      const basePos: [number, number, number] = charItem
+        ? [charItem.position[0], charItem.position[1], charItem.position[2]]
+        : [0, 0, 0];
+      const existingCount = (sceneState.lightShafts ?? []).filter(
+        (s) => s.anchorItemId === charId
+      ).length;
+      const newShaft = createDefaultStoryLightShaft({
+        id: `shaft_${uid()}`,
+        name: existingCount === 0 ? 'Light Shaft' : `Light Shaft ${existingCount + 1}`,
+        anchorItemId: charId,
+        sourceMode: 'sun',
+        targetPos: basePos,
+        sourcePos: [basePos[0] + 3.2, basePos[1] + 7.5, basePos[2] + 2.8],
+      });
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          lightShafts: [...(prev.lightShafts ?? []), newShaft],
+        }),
+        { label: 'Add Light Shaft' }
+      );
+    },
+    [sceneState.items, sceneState.lightShafts, updateStoryScene]
+  );
+
+  const handleUpdateLightShaft = useCallback(
+    (id: string, patch: Partial<StoryLightShaft>) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          lightShafts: (prev.lightShafts ?? []).map((s) =>
+            s.id === id ? { ...s, ...patch } : s
+          ),
+        }),
+        { label: 'Edit Light Shaft', coalesceKey: `story:shaft:${id}` }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleDeleteLightShaft = useCallback(
+    (id: string) => {
+      setShaftDrawState((prev) => (prev?.shaftId === id ? null : prev));
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          lightShafts: (prev.lightShafts ?? []).filter((s) => s.id !== id),
+        }),
+        { label: 'Delete Light Shaft' }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handlePickShaftDrawPoint = useCallback(
+    (point: [number, number, number]) => {
+      setShaftDrawState((prev) => {
+        if (!prev) return null;
+        if (prev.step === 'target') {
+          handleUpdateLightShaft(prev.shaftId, {
+            sourceMode: 'customLine',
+            targetPos: point,
+          });
+          return { shaftId: prev.shaftId, step: 'source', targetPos: point };
+        }
+        handleUpdateLightShaft(prev.shaftId, {
+          sourceMode: 'customLine',
+          targetPos: prev.targetPos ?? point,
+          sourcePos: point,
+          enabled: true,
+        });
+        return null;
+      });
+    },
+    [handleUpdateLightShaft]
+  );
 
   const handleCreateSpringBoneChain = useCallback(
     (
@@ -1430,12 +1518,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   );
 
   const handleSelectAndFocus = useCallback(
-    (id: string, kind: 'sceneItem' | 'light' | 'camera') => {
+    (id: string, kind: 'sceneItem' | 'light' | 'camera', shouldFocus = false) => {
       setSelectedIds([id]);
       if (kind === 'sceneItem') setModifyContext({ kind: 'sceneItem', itemId: id });
       else if (kind === 'light') setModifyContext({ kind: 'light', lightId: id });
       else setModifyContext({ kind: 'camera', cameraId: id });
-      viewportActionsRef.current?.focusTarget(id);
+      if (shouldFocus) {
+        viewportActionsRef.current?.focusTarget(id);
+      }
     },
     []
   );
@@ -1713,6 +1803,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             kind === 'camera' && prev.activeCameraId === id ? 'studio' : prev.activeCameraId,
           cameras: kind === 'camera' ? prev.cameras.filter((c) => c.id !== id) : prev.cameras,
           lights: kind === 'light' ? prev.lights.filter((l) => l.id !== id) : prev.lights,
+          look:
+            kind === 'light' && prev.look.soloLightId === id
+              ? { ...prev.look, soloLightId: null }
+              : prev.look,
           items:
             kind === 'sceneItem'
               ? prev.items
@@ -3595,16 +3689,29 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         (prev) => {
           const nextLook = { ...prev.look, ...patch };
           let nextLights = prev.lights;
-          if (typeof patch.sunAngleDeg === 'number') {
-            const rad = (patch.sunAngleDeg * Math.PI) / 180;
-            const keyPos: [number, number, number] = [
-              Number((Math.cos(rad) * 8).toFixed(2)),
-              8.5,
-              Number((Math.sin(rad) * 8).toFixed(2)),
-            ];
-            nextLights = prev.lights.map((l) =>
-              l.id === 'light_key_sun' ? { ...l, position: keyPos } : l
-            );
+          if (
+            typeof patch.sunAngleDeg === 'number' ||
+            typeof patch.sunElevationDeg === 'number'
+          ) {
+            const keyIdx = prev.lights.findIndex((l) => l.id === 'light_key_sun');
+            const fallbackDirIdx = prev.lights.findIndex((l) => l.kind === 'directional');
+            const targetIdx = keyIdx >= 0 ? keyIdx : fallbackDirIdx;
+            if (targetIdx >= 0) {
+              const targetLight = prev.lights[targetIdx];
+              const azRad = ((nextLook.sunAngleDeg ?? 42) * Math.PI) / 180;
+              const elRad = (Math.max(8, Math.min(85, nextLook.sunElevationDeg ?? 46)) * Math.PI) / 180;
+              const dist = prev.worldImported ? 18 : 12;
+              const horiz = Math.cos(elRad) * dist;
+              const t = targetLight.target ?? [0, 0.8, 0];
+              const keyPos: [number, number, number] = [
+                Number((t[0] + Math.sin(azRad) * horiz).toFixed(2)),
+                Number((t[1] + Math.sin(elRad) * dist).toFixed(2)),
+                Number((t[2] + Math.cos(azRad) * horiz).toFixed(2)),
+              ];
+              nextLights = prev.lights.map((l, i) =>
+                i === targetIdx ? { ...l, position: keyPos } : l
+              );
+            }
           }
           return { ...prev, look: nextLook, lights: nextLights };
         },
@@ -3612,6 +3719,54 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       );
     },
     [updateStoryScene]
+  );
+
+  const handleApplySunPreset = useCallback(
+    (azimuthDeg: number, elevationDeg: number) => {
+      updateStoryScene(
+        (prev) => {
+          const charItem =
+            prev.items.find((it) => it.kind === 'character' && selectedIds.includes(it.id)) ??
+            prev.items.find((it) => it.kind === 'character' && it.visible);
+          const center: [number, number, number] = charItem
+            ? [charItem.position[0], charItem.position[1] + 0.9, charItem.position[2]]
+            : [0, 0.8, 0];
+          const rotRad = charItem ? (charItem.rotationDeg[1] * Math.PI) / 180 : 0;
+          const worldAzDeg = azimuthDeg + (charItem ? charItem.rotationDeg[1] : 0);
+          const normAz = ((worldAzDeg % 360) + 360) % 360;
+          const azRad = (normAz * Math.PI) / 180;
+          const elRad = (Math.max(8, Math.min(85, elevationDeg)) * Math.PI) / 180;
+          const dist = prev.worldImported ? 18 : 12;
+          const horiz = Math.cos(elRad) * dist;
+          void rotRad;
+          const keyPos: [number, number, number] = [
+            Number((center[0] + Math.sin(azRad) * horiz).toFixed(2)),
+            Number((center[1] + Math.sin(elRad) * dist).toFixed(2)),
+            Number((center[2] + Math.cos(azRad) * horiz).toFixed(2)),
+          ];
+          const keyIdx = prev.lights.findIndex((l) => l.id === 'light_key_sun');
+          const fallbackDirIdx = prev.lights.findIndex((l) => l.kind === 'directional');
+          const targetIdx = keyIdx >= 0 ? keyIdx : fallbackDirIdx;
+          const nextLights =
+            targetIdx >= 0
+              ? prev.lights.map((l, i) =>
+                  i === targetIdx ? { ...l, position: keyPos, target: center, visible: true } : l
+                )
+              : prev.lights;
+          return {
+            ...prev,
+            look: {
+              ...prev.look,
+              sunAngleDeg: Math.round(normAz),
+              sunElevationDeg: Math.round(elevationDeg),
+            },
+            lights: nextLights,
+          };
+        },
+        { label: 'Set Key Sun Angle' }
+      );
+    },
+    [selectedIds, updateStoryScene]
   );
 
   const handleApplyCameraFraming = useCallback(
@@ -4989,6 +5144,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onUpdateHandPose={handleUpdateHandPose}
               onApplyLookPreset={handleApplyLookPreset}
               onUpdateLook={handleUpdateLook}
+              onUpdateLight={handleUpdateLight}
+              onApplySunPreset={handleApplySunPreset}
               onApplyCameraFraming={handleApplyCameraFraming}
               onChangeActiveFov={handleChangeActiveFov}
               activeViewportFov={activeViewportFov}
@@ -5100,6 +5257,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             viewportActionsRef={viewportActionsRef}
             initialCameraPose={store.pendingStoryCameraPose}
             onConsumeInitialCameraPose={store.consumePendingStoryCameraPose}
+            onCameraPoseChange={store.setLastStoryCameraPose}
             onSelectIds={handleViewportSelectIds}
             onUpdateSceneItem={handleUpdateSceneItem}
             onUpdateLight={handleUpdateLight}
@@ -5144,6 +5302,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onSelectSpringBoneJoint={setSelectedSpringJointIndex}
             onUpdateSpringBoneJoint={handleUpdateSpringBoneJoint}
             onCancelSpringBoneDrawMode={() => setSpringBoneDrawMode(false)}
+            shaftDrawState={shaftDrawState}
+            onPickShaftDrawPoint={handlePickShaftDrawPoint}
+            onCancelShaftDraw={() => setShaftDrawState(null)}
             onHeadPuppetViewportClick={(action) => {
               if (action === 'start') {
                 setHeadPuppet((prev) => ({ ...prev, mode: 'record' }));
@@ -5465,6 +5626,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onStartVideoRender={handleStartVideoRender}
               onCancelVideoRender={handleCancelVideoRender}
               onClearRenderResult={handleClearRenderResult}
+              shaftDrawState={shaftDrawState}
+              onAddLightShaftForCharacter={handleAddLightShaftForCharacter}
+              onUpdateLightShaft={handleUpdateLightShaft}
+              onDeleteLightShaft={handleDeleteLightShaft}
+              onStartDrawLightShaft={(shaftId) => {
+                handleUpdateLightShaft(shaftId, { sourceMode: 'customLine' });
+                setShaftDrawState({ shaftId, step: 'target' });
+              }}
+              onCancelDrawLightShaft={() => setShaftDrawState(null)}
             />
           )}
         </div>

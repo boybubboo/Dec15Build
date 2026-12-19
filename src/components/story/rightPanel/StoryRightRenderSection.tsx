@@ -334,10 +334,26 @@ export const StoryRightRenderSection: React.FC<StoryRightRenderSectionProps> = (
               })}
             </div>
 
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateLook({
+                    soloLightId: sceneState.look.soloLightId === 'ibl' ? null : 'ibl',
+                  })
+                }
+                className={`px-2 py-0.5 rounded text-[9px] font-black uppercase ${EMBOSSED_TAB_BASE} ${
+                  sceneState.look.soloLightId === 'ibl' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                }`}
+                title="Solo Environment Light / IBL (turn all other lights off)"
+              >
+                {sceneState.look.soloLightId === 'ibl' ? 'Solo On' : 'Solo IBL'}
+              </button>
+            </div>
             <SliderNumericPair
               label="IBL Brightness"
               value={cinema.iblIntensity}
-              min={0.2}
+              min={0}
               max={2.2}
               step={0.05}
               onChange={(iblIntensity) => patchCinema({ iblIntensity })}
@@ -492,6 +508,22 @@ export const StoryRightRenderSection: React.FC<StoryRightRenderSectionProps> = (
               Silhouette Rim &amp; Shadows
             </div>
 
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateLook({
+                    soloLightId: sceneState.look.soloLightId === 'rim' ? null : 'rim',
+                  })
+                }
+                className={`px-2 py-0.5 rounded text-[9px] font-black uppercase ${EMBOSSED_TAB_BASE} ${
+                  sceneState.look.soloLightId === 'rim' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                }`}
+                title="Solo Cinema Rim Light (turn all other lights off)"
+              >
+                {sceneState.look.soloLightId === 'rim' ? 'Solo On' : 'Solo Rim'}
+              </button>
+            </div>
             <SliderNumericPair
               label="Rim Light Strength"
               value={cinema.rimLightIntensity}

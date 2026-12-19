@@ -17,7 +17,7 @@ import {
   updateSkyClouds,
   type IslandSceneHandles,
 } from '../../three/islandScene';
-import type { ComputedAtmosphere } from '../../three/island/types';
+import type { ComputedAtmosphere, WorldMapRenderContext } from '../../three/island/types';
 import {
   PostProcessingPipeline,
   type CinemaOpticsRenderConfig,
@@ -125,10 +125,16 @@ import { computeAutoTravelOffsetAtTime } from './storyWalkGait';
 import type { HeadPuppetSettings } from './rightPanel/StoryRightFaceStudio';
 import {
   applyStoryCharacterCinemaPhysicalProps,
+  syncStoryCharacterIsolatedLights,
   syncStoryCinemaMaterialUniforms,
   upgradeStoryCharacterCinemaMaterials,
+  type StoryIsolatedLightInput,
 } from '../../three/story/storyCinemaMaterials';
-import { StoryVolumetricLightRig } from '../../three/story/storyVolumetricLight';
+import {
+  StoryCustomShaftRig,
+  StoryVolumetricLightRig,
+} from '../../three/story/storyVolumetricLight';
+import type { StoryShaftDrawState } from './rightPanel/StoryLightShaftSection';
 import {
   computeStoryExportDimensions,
   type StoryRenderExportSettings,
@@ -222,6 +228,7 @@ interface StoryViewport3DProps {
   viewportActionsRef: React.MutableRefObject<StoryViewportActions | null>;
   initialCameraPose?: StoryWorldBridgeCamera | null;
   onConsumeInitialCameraPose?: () => void;
+  onCameraPoseChange?: (pose: StoryWorldBridgeCamera) => void;
   onSelectIds: (ids: string[]) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
   onUpdateLight: (id: string, patch: Partial<StoryLightItem>) => void;
@@ -280,6 +287,9 @@ interface StoryViewport3DProps {
     anchorBinding?: AnchorBoneBinding
   ) => void;
   onCancelSpringBoneDrawMode?: () => void;
+  shaftDrawState?: StoryShaftDrawState | null;
+  onPickShaftDrawPoint?: (point: [number, number, number]) => void;
+  onCancelShaftDraw?: () => void;
   onCommitHeadPuppetFrames?: (
     charId: string,
     frames: { time: number; faceHeadPose: StoryFaceHeadPose }[]
@@ -435,6 +445,14 @@ const _nonSittingBaseSlots = new Set([
 ]);
 const _storySunDir = new THREE.Vector3(0.45, 0.72, 0.42);
 const _storySunColor = new THREE.Color('#FFF5E0');
+const _storyIsoLightsByChar = new Map<string, StoryIsolatedLightInput[]>();
+const _storyEmptyIsoLights: readonly StoryIsolatedLightInput[] = [];
+const _storyIsoTempColor = new THREE.Color();
+const _storyBlackColor = new THREE.Color(0, 0, 0);
+const _storyGrassSunScratch = new THREE.DirectionalLight('#FFF5E0', 1.8);
+const _storyCullFrustum = new THREE.Frustum();
+const _storyCullProjScreen = new THREE.Matrix4();
+const _storyCharSphere = new THREE.Sphere(new THREE.Vector3(), 3.5);
 const _storyVolFogColor = new THREE.Color('#132B1E');
 const _storyVolInscatter = new THREE.Color('#FFE2A8');
 const _storyVolFogCfg: VolumetricFogRenderConfig = {
@@ -740,8 +758,17 @@ function buildLightFixtureMesh(lightDef: StoryLightItem): {
     dirLight.shadow.mapSize.set(1024, 1024);
     dirLight.shadow.radius = 1 + lightDef.softness * 5;
     dirLight.target.position.set(lightDef.target[0], lightDef.target[1], lightDef.target[2]);
+    dirLight.shadow.camera.left = -16;
+    dirLight.shadow.camera.right = 16;
+    dirLight.shadow.camera.top = 16;
+    dirLight.shadow.camera.bottom = -16;
+    dirLight.shadow.camera.near = 0.5;
+    dirLight.shadow.camera.far = 90;
+    dirLight.shadow.bias = -0.0005;
+    dirLight.shadow.normalBias = 0.035;
     group.add(dirLight);
-    group.add(dirLight.target);
+    // NOTE: dirLight.target MUST live in world space (added to lightsContainer), not inside group,
+    // otherwise moving the light moves its target with it and makes the sun point straight up!
     // Directional ray stem
     const stem = new THREE.Mesh(
       new THREE.CylinderGeometry(0.018, 0.018, 0.55, 8),
@@ -1413,6 +1440,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   viewportActionsRef,
   initialCameraPose = null,
   onConsumeInitialCameraPose,
+  onCameraPoseChange,
   onSelectIds,
   onUpdateSceneItem,
   onUpdateLight,
@@ -1452,6 +1480,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onSelectSpringBoneJoint,
   onUpdateSpringBoneJoint,
   onCancelSpringBoneDrawMode,
+  shaftDrawState = null,
+  onPickShaftDrawPoint,
+  onCancelShaftDraw,
   onCommitHeadPuppetFrames,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -1497,6 +1528,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onUpdateCamera,
     onUserOrbitStart,
     onStatsChange,
+    onCameraPoseChange,
     onCollisionTriggered,
     activePinCharId,
     pinClickMode,
@@ -1523,6 +1555,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onSelectSpringBoneJoint,
     onUpdateSpringBoneJoint,
     onCancelSpringBoneDrawMode,
+    shaftDrawState,
+    onPickShaftDrawPoint,
+    onCancelShaftDraw,
     onCommitHeadPuppetFrames,
   });
 
@@ -1552,6 +1587,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onUpdateCamera,
     onUserOrbitStart,
     onStatsChange,
+    onCameraPoseChange,
     onCollisionTriggered,
     activePinCharId,
     pinClickMode,
@@ -1578,6 +1614,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onSelectSpringBoneJoint,
     onUpdateSpringBoneJoint,
     onCancelSpringBoneDrawMode,
+    shaftDrawState,
+    onPickShaftDrawPoint,
+    onCancelShaftDraw,
     onCommitHeadPuppetFrames,
   };
 
@@ -1676,6 +1715,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     postPipeline: PostProcessingPipeline | null;
     stageVolAtmo: VolumetricAtmosphereSystem | null;
     volumetricLightRig: StoryVolumetricLightRig | null;
+    customShaftRig: StoryCustomShaftRig | null;
     isSoftwareGl: boolean;
     rendererReady: boolean;
     syncModKeys: (ctrlHeld: boolean) => void;
@@ -1685,6 +1725,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     offlinePlayheadNorm: number | null;
     offlineElapsedSec: number | null;
     offlineAllowBreath: boolean;
+    liveGrassScale: number;
     springOverlay: SpringBoneOverlayManager | null;
     executeOfflineFrame: ((dtSec: number, allowBreath: boolean) => void) | null;
   } | null>(null);
@@ -2168,6 +2209,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         const prevPinVis = refs.pinRig.root.visible;
         const prevCamContainerVis = refs.camerasContainer.visible;
         const prevSpringVis = refs.springOverlay?.rootGroup.visible ?? false;
+        const prevShaftPreviewVis = refs.customShaftRig?.previewGroup.visible ?? false;
         const gizmoHelper = refs.transformControls?.getHelper?.();
         const prevGizmoVis = gizmoHelper?.visible ?? false;
         const prevFixtureVis = new Map<string, boolean>();
@@ -2183,6 +2225,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           refs.pinRig.root.visible = false;
           refs.camerasContainer.visible = false;
           if (refs.springOverlay) refs.springOverlay.rootGroup.visible = false;
+          if (refs.customShaftRig) refs.customShaftRig.previewGroup.visible = false;
           if (gizmoHelper) gizmoHelper.visible = false;
           refs.lightGroups.forEach((lEntry) => {
             lEntry.fixtureVisuals.visible = false;
@@ -2197,6 +2240,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           refs.pinRig.root.visible = prevPinVis;
           refs.camerasContainer.visible = prevCamContainerVis;
           if (refs.springOverlay) refs.springOverlay.rootGroup.visible = prevSpringVis;
+          if (refs.customShaftRig) refs.customShaftRig.previewGroup.visible = prevShaftPreviewVis;
           if (gizmoHelper) gizmoHelper.visible = prevGizmoVis;
           refs.lightGroups.forEach((lEntry, id) => {
             const v = prevFixtureVis.get(id);
@@ -2238,12 +2282,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
         refs.offlineRenderBusy = true;
         try {
+          refs.worldHandles?.grassSystem?.setDynamicViewScale(1.0);
           refs.camera.aspect = dims.aspect;
           refs.camera.updateProjectionMatrix();
           refs.renderer.setPixelRatio(1);
           refs.renderer.setSize(dims.internalWidth, dims.internalHeight, false);
           refs.postPipeline?.setSize(dims.internalWidth, dims.internalHeight);
         } catch (err) {
+          refs.worldHandles?.grassSystem?.setDynamicViewScale(refs.liveGrassScale);
           refs.offlineRenderBusy = false;
           throw err;
         }
@@ -2353,6 +2399,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               refs.renderer.setPixelRatio(prevPixelRatio);
               refs.renderer.setSize(restoreW, restoreH, false);
               refs.postPipeline?.setSize(restoreW, restoreH);
+              refs.worldHandles?.grassSystem?.setDynamicViewScale(refs.liveGrassScale);
             } finally {
               refs.offlineRenderBusy = false;
             }
@@ -2564,6 +2611,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     const volumetricLightRig = new StoryVolumetricLightRig();
     scene.add(volumetricLightRig.group);
 
+    const customShaftRig = new StoryCustomShaftRig();
+    scene.add(customShaftRig.group);
+
     const cinemaEnvRig = new StoryCinemaEnvironmentRig();
     const canopyGoboRig = new StoryCanopyGoboRig();
     scene.add(canopyGoboRig.group);
@@ -2645,6 +2695,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       postPipeline: null as PostProcessingPipeline | null,
       stageVolAtmo: stageVolAtmo as VolumetricAtmosphereSystem | null,
       volumetricLightRig: volumetricLightRig as StoryVolumetricLightRig | null,
+      customShaftRig: customShaftRig as StoryCustomShaftRig | null,
       cinemaEnvRig: cinemaEnvRig as StoryCinemaEnvironmentRig | null,
       canopyGoboRig: canopyGoboRig as StoryCanopyGoboRig | null,
       isSoftwareGl,
@@ -2656,6 +2707,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       offlinePlayheadNorm: null as number | null,
       offlineElapsedSec: null as number | null,
       offlineAllowBreath: false,
+      liveGrassScale: 1.0,
       springOverlay: springOverlay as SpringBoneOverlayManager | null,
       executeOfflineFrame: null as ((dtSec: number, allowBreath: boolean) => void) | null,
     };
@@ -3305,8 +3357,40 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       } else if (lightId) {
         const sceneLight = cur.sceneState.lights.find((l) => l.id === lightId);
         if (sceneLight?.locked) return;
+        const nextPos: [number, number, number] = [
+          round2(obj.position.x),
+          round2(obj.position.y),
+          round2(obj.position.z),
+        ];
+        if (sceneLight?.assignedItemId) {
+          const targetEntry = refs.itemGroups.get(sceneLight.assignedItemId);
+          if (targetEntry) {
+            const scaleY = Math.max(0.25, Math.abs(targetEntry.group.scale.y || 1));
+            const dx = obj.position.x - targetEntry.group.position.x;
+            const dy = obj.position.y - (targetEntry.group.position.y + 1.0 * scaleY);
+            const dz = obj.position.z - targetEntry.group.position.z;
+            const dist = Math.max(0.8, Math.min(18, Math.hypot(dx, dy, dz)));
+            const elDeg = THREE.MathUtils.clamp(
+              THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(dy / dist, -1, 1))),
+              -25,
+              85
+            );
+            const worldAzDeg = THREE.MathUtils.radToDeg(Math.atan2(dx, dz));
+            const relAzDeg =
+              (((worldAzDeg - THREE.MathUtils.radToDeg(targetEntry.group.rotation.y)) % 360) +
+                360) %
+              360;
+            cur.onUpdateLight(lightId, {
+              position: nextPos,
+              orbitAzimuthDeg: round1(relAzDeg),
+              orbitElevationDeg: round1(elDeg),
+              orbitDistance: round2(dist),
+            });
+            return;
+          }
+        }
         cur.onUpdateLight(lightId, {
-          position: [round2(obj.position.x), round2(obj.position.y), round2(obj.position.z)],
+          position: nextPos,
         });
       } else if (camId) {
         const sceneCam = cur.sceneState.cameras.find((c) => c.id === camId);
@@ -3389,6 +3473,55 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         };
       }
       return null;
+    };
+
+    const _shaftCamForward = new THREE.Vector3();
+    const _shaftAirPlane = new THREE.Plane();
+    const _shaftAirAnchor = new THREE.Vector3();
+    const _shaftAirHit = new THREE.Vector3();
+
+    const raycastShaftDrawPoint = (
+      clientX: number,
+      clientY: number,
+      drawState: StoryShaftDrawState
+    ): [number, number, number] | null => {
+      const hitSurf = raycastPinSurface(clientX, clientY);
+      if (drawState.step === 'target' && hitSurf) {
+        return hitSurf.point;
+      }
+      if (drawState.step === 'source') {
+        if (hitSurf && drawState.targetPos) {
+          const dy = hitSurf.point[1] - drawState.targetPos[1];
+          const dist = Math.hypot(
+            hitSurf.point[0] - drawState.targetPos[0],
+            dy,
+            hitSurf.point[2] - drawState.targetPos[2]
+          );
+          if (dist > 0.6 && dy > 0.25) {
+            return hitSurf.point;
+          }
+        }
+        // Fallback: intersect a vertical camera-facing plane through the target so users can aim upwards into open sky/windows/bulbs!
+        const rect = refs.renderer.domElement.getBoundingClientRect();
+        _ndc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+        _ndc.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+        _raycaster.setFromCamera(_ndc, camera);
+        const tgt = drawState.targetPos ?? [0, 0.2, 0];
+        _shaftAirAnchor.set(tgt[0], tgt[1], tgt[2]);
+        camera.getWorldDirection(_shaftCamForward);
+        _shaftCamForward.y = 0;
+        if (_shaftCamForward.lengthSq() < 0.001) _shaftCamForward.set(0, 0, -1);
+        _shaftCamForward.normalize();
+        _shaftAirPlane.setFromNormalAndCoplanarPoint(_shaftCamForward, _shaftAirAnchor);
+        if (_raycaster.ray.intersectPlane(_shaftAirPlane, _shaftAirHit)) {
+          return [
+            round2(THREE.MathUtils.clamp(_shaftAirHit.x, -40, 40)),
+            round2(THREE.MathUtils.clamp(_shaftAirHit.y, -5, 36)),
+            round2(THREE.MathUtils.clamp(_shaftAirHit.z, -40, 40)),
+          ];
+        }
+      }
+      return hitSurf?.point ?? null;
     };
 
     const onPointerDown = (ev: PointerEvent) => {
@@ -3826,6 +3959,20 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         return;
       }
 
+      const curShaft = stateRef.current;
+      if (!curShaft.isPreviewMode && curShaft.shaftDrawState && refs.customShaftRig) {
+        const hitPt = raycastShaftDrawPoint(ev.clientX, ev.clientY, curShaft.shaftDrawState);
+        if (hitPt) {
+          refs.customShaftRig.updateDrawPreview({
+            active: true,
+            step: curShaft.shaftDrawState.step,
+            targetPos: curShaft.shaftDrawState.targetPos,
+            hoverPos: hitPt,
+          });
+        }
+        return;
+      }
+
       if (!dotDragState) return;
       const dx = ev.clientX - dotDragState.startClientX;
       const dy = ev.clientY - dotDragState.startClientY;
@@ -3918,6 +4065,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       if (ev.button !== 0) return;
 
       const cur = stateRef.current;
+      // Armed 2-click Volumetric Light Shaft line drawing (Target -> Source)
+      if (!cur.isPreviewMode && cur.shaftDrawState && cur.onPickShaftDrawPoint) {
+        const hitPt = raycastShaftDrawPoint(ev.clientX, ev.clientY, cur.shaftDrawState);
+        if (hitPt) {
+          cur.onPickShaftDrawPoint(hitPt);
+          return;
+        }
+      }
       // Armed 3D Click-to-Place Red Marker or Ground Waypoint
       if (!cur.isPreviewMode && cur.pinClickMode && cur.pinClickMode !== 'none' && cur.onUpdatePinPathPlan) {
         const pinCharId =
@@ -4178,6 +4333,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     let lastStatsSelKey = '';
     let cpuWorkAccMs = 0;
     let cpuWindowStartMs = lastTime;
+    let govFrames = 0;
+    let govWindowStartMs = lastTime;
+    let govLowStreak = 0;
+    let govHighStreak = 0;
+    let lastCullCamId = refs.activeCameraIdApplied;
+    let lastCamPoseEmitMs = 0;
 
     function afterDraw(cb: () => void) {
       const activeRenderer = refs.renderer;
@@ -4380,8 +4541,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           refs.renderer.toneMapping = targetTm;
         }
         refs.renderer.toneMappingExposure = THREE.MathUtils.clamp(look.exposure, 0.35, 2.2);
-        refs.hemiLight.intensity = Math.max(0.05, look.ambientFill / Math.max(0.65, look.contrast));
-        refs.rimLight.intensity = Math.max(0, cinema.rimLightIntensity) * look.contrast;
+        const soloLightId = look.soloLightId || null;
+        const allowAmbientLight = !soloLightId || soloLightId === 'ambient';
+        const allowRimLight = !soloLightId || soloLightId === 'rim';
+        const allowIblLight = !soloLightId || soloLightId === 'ibl';
+        refs.hemiLight.intensity = allowAmbientLight
+          ? Math.max(0, look.ambientFill / Math.max(0.65, look.contrast))
+          : 0;
+        refs.rimLight.intensity = allowRimLight
+          ? Math.max(0, cinema.rimLightIntensity) * look.contrast
+          : 0;
         refs.rimLight.color.set(cinema.rimLightColor || '#F3C454');
 
         const targetShadowRes = refs.isSoftwareGl
@@ -4398,20 +4567,64 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         for (const lDef of cur.sceneState.lights) {
           const lEntry = refs.lightGroups.get(lDef.id);
           if (!lEntry) continue;
-          lEntry.group.visible = lDef.visible;
+          const isSoloed = Boolean(soloLightId && soloLightId === lDef.id);
+          const effectiveVisible = lDef.visible || isSoloed;
+          const isLinked = Boolean(lDef.assignedItemId && refs.itemGroups.has(lDef.assignedItemId));
+          const isIsolated = Boolean(effectiveVisible && lDef.isolateToTarget && isLinked);
+          const mutedBySolo = Boolean(soloLightId && soloLightId !== lDef.id);
+          lEntry.group.visible = effectiveVisible;
           lEntry.fixtureVisuals.visible = !cur.isPreviewMode;
-          if (!refs.gizmoDragging || cur.selectedIds[0] !== lDef.id) {
+          if (!isLinked && (!refs.gizmoDragging || cur.selectedIds[0] !== lDef.id)) {
             lEntry.group.position.set(lDef.position[0], lDef.position[1], lDef.position[2]);
           }
           lEntry.bulbMat.color.set(lDef.color);
           lEntry.light.color.set(lDef.color);
           const contrastScale = lDef.kind === 'directional' ? look.contrast : 1;
           lEntry.light.intensity =
-            (lDef.kind === 'point' ? lDef.intensity * 3.2 : lDef.intensity) * contrastScale;
-          lEntry.light.castShadow = lDef.castShadow;
+            isIsolated || mutedBySolo
+              ? 0
+              : (lDef.kind === 'point' ? lDef.intensity * 3.2 : lDef.intensity) * contrastScale;
+          lEntry.light.castShadow = isIsolated || mutedBySolo ? false : lDef.castShadow;
+          if (lEntry.light instanceof THREE.PointLight) {
+            const ptDist = Math.max(1, lDef.falloffDistance ?? 18);
+            lEntry.light.distance = ptDist;
+            lEntry.light.shadow.bias = -0.0008;
+            lEntry.light.shadow.normalBias = 0.03;
+            if (Math.abs(lEntry.light.shadow.camera.far - ptDist) > 0.5) {
+              lEntry.light.shadow.camera.far = Math.max(6, ptDist);
+              lEntry.light.shadow.camera.updateProjectionMatrix();
+            }
+          }
           if (lEntry.light instanceof THREE.DirectionalLight) {
-            lEntry.light.target.position.set(lDef.target[0], lDef.target[1], lDef.target[2]);
+            if (!isLinked) {
+              lEntry.light.target.position.set(lDef.target[0], lDef.target[1], lDef.target[2]);
+              lEntry.light.target.updateMatrixWorld();
+              lEntry.fixtureVisuals.lookAt(lDef.target[0], lDef.target[1], lDef.target[2]);
+            }
             lEntry.light.shadow.radius = 1 + lDef.softness * 5;
+            const spread = THREE.MathUtils.clamp(
+              look.shadowSpread ?? (cur.sceneState.worldImported ? 22 : 10),
+              4,
+              60
+            );
+            const sc = lEntry.light.shadow.camera;
+            if (
+              sc.left !== -spread ||
+              sc.right !== spread ||
+              sc.top !== spread ||
+              sc.bottom !== -spread
+            ) {
+              sc.left = -spread;
+              sc.right = spread;
+              sc.top = spread;
+              sc.bottom = -spread;
+              sc.near = 0.5;
+              sc.far = Math.max(95, spread * 4.5);
+              sc.updateProjectionMatrix();
+              lEntry.light.shadow.needsUpdate = true;
+            }
+            lEntry.light.shadow.bias = -0.0005;
+            lEntry.light.shadow.normalBias = cur.sceneState.worldImported ? 0.04 : 0.025;
             if (lEntry.light.shadow.mapSize.x !== targetShadowRes) {
               lEntry.light.shadow.map?.dispose();
               lEntry.light.shadow.map = null;
@@ -4427,6 +4640,22 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         refs.groundMesh.visible = !cur.sceneState.worldImported;
 
         // Pass 1: Update Characters & Unparented Props
+        const camSwitchedThisFrame = lastCullCamId !== cur.sceneState.activeCameraId;
+        lastCullCamId = cur.sceneState.activeCameraId;
+        let hasLiveCullFrustum = false;
+        if (!isOffline && !camSwitchedThisFrame) {
+          _storyCullProjScreen.multiplyMatrices(
+            refs.camera.projectionMatrix,
+            refs.camera.matrixWorldInverse
+          );
+          const camWithDepth = refs.camera as THREE.PerspectiveCamera & { reversedDepth?: boolean };
+          _storyCullFrustum.setFromProjectionMatrix(
+            _storyCullProjScreen,
+            refs.camera.coordinateSystem,
+            camWithDepth.reversedDepth
+          );
+          hasLiveCullFrustum = true;
+        }
         const useShotCompiled = Boolean(cur.previewCompiledScene && !cur.isPlaying && !isOffline);
         const evalPlayhead = useShotCompiled
           ? (cur.previewShotStartNorm ?? 0) +
@@ -4696,10 +4925,13 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
             // Facial expression + Viseme / Dialogue Performance / Living-Life Saccades & Look-At
             if (rig) {
-              const teethSig = JSON.stringify(item.faceTeethConfig ?? null);
-              if (entry.group.userData._lastTeethSig !== teethSig) {
-                entry.group.userData._lastTeethSig = teethSig;
-                const curRigSettings = rig.getFaceRigSettings();
+              const nextTeethRef = item.faceTeethConfig ?? null;
+              if (entry.group.userData._lastTeethRef !== nextTeethRef) {
+                entry.group.userData._lastTeethRef = nextTeethRef;
+                const teethSig = JSON.stringify(nextTeethRef);
+                if (entry.group.userData._lastTeethSig !== teethSig) {
+                  entry.group.userData._lastTeethSig = teethSig;
+                  const curRigSettings = rig.getFaceRigSettings();
                 if (curRigSettings) {
                   if (!entry.group.userData._baseTeethSettings) {
                     entry.group.userData._baseTeethSettings = {
@@ -4725,6 +4957,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     ...entry.group.userData._baseTeethSettings,
                     ...(item.faceTeethConfig ?? {}),
                   });
+                }
                 }
               }
 
@@ -4833,7 +5066,19 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               let targetTorsoYaw = 0;
               let targetTorsoPitch = 0;
               let targetTorsoRoll = 0;
-              if (life.enabled && life.lookAtTargetId) {
+              // Skip expensive look-at bone world-matrix walks for unselected characters far outside the camera view
+              const skipOffscreenLook =
+                hasLiveCullFrustum &&
+                !cur.selectedIds.includes(item.id) &&
+                (() => {
+                  _storyCharSphere.center.set(
+                    entry.group.position.x,
+                    entry.group.position.y + 1.0,
+                    entry.group.position.z
+                  );
+                  return !_storyCullFrustum.intersectsSphere(_storyCharSphere);
+                })();
+              if (life.enabled && life.lookAtTargetId && !skipOffscreenLook) {
                 let hasTarget = false;
                 if (life.lookAtTargetId === 'camera') {
                   _lookTargetPos.copy(refs.camera.position);
@@ -4882,7 +5127,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 } else {
                   rig.setHeadLookTarget(0, 0, 0);
                 }
-              } else {
+              } else if (!skipOffscreenLook) {
                 rig.setHeadLookTarget(0, 0, 0);
               }
 
@@ -4892,10 +5137,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 lfState = { torsoYaw: 0, torsoPitch: 0, torsoRoll: 0 };
                 refs.lookFollowStates.set(item.id, lfState);
               }
-              const torsoDamp = 1 - Math.exp(-5.2 * (cur.isPlaying || isOffline ? dt : Math.max(dt, 0.032)));
-              lfState.torsoYaw += (targetTorsoYaw - lfState.torsoYaw) * torsoDamp;
-              lfState.torsoPitch += (targetTorsoPitch - lfState.torsoPitch) * torsoDamp;
-              lfState.torsoRoll += (targetTorsoRoll - lfState.torsoRoll) * torsoDamp;
+              if (!skipOffscreenLook) {
+                const torsoDamp = 1 - Math.exp(-5.2 * (cur.isPlaying || isOffline ? dt : Math.max(dt, 0.032)));
+                lfState.torsoYaw += (targetTorsoYaw - lfState.torsoYaw) * torsoDamp;
+                lfState.torsoPitch += (targetTorsoPitch - lfState.torsoPitch) * torsoDamp;
+                lfState.torsoRoll += (targetTorsoRoll - lfState.torsoRoll) * torsoDamp;
+              }
 
               faceParams.browRaise = THREE.MathUtils.clamp(
                 (faceParams.browRaise ?? 0) + speechBrowMod,
@@ -6310,6 +6557,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
         // Volumetric sun shafts & sunlit dust motes for Forest Glade / atmospheric lighting
         const keyLightDef =
+          cur.sceneState.lights.find(
+            (l) => l.kind === 'directional' && l.visible && !l.isolateToTarget
+          ) ??
           cur.sceneState.lights.find((l) => l.kind === 'directional' && l.visible) ??
           cur.sceneState.lights[0];
         const keyLightEntry = keyLightDef ? refs.lightGroups.get(keyLightDef.id) : undefined;
@@ -6367,13 +6617,114 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         _storyRimDir.copy(refs.rimLight.position);
         if (_storyRimDir.lengthSq() < 0.01) _storyRimDir.set(-6, 4.5, -5.5);
         _storyRimDir.normalize();
+        const allowKeyCinema = !soloLightId || Boolean(keyLightDef && soloLightId === keyLightDef.id);
+        const cinemaForUniforms = soloLightId
+          ? {
+              ...cinema,
+              groundBounceEnabled:
+                allowAmbientLight || allowIblLight ? cinema.groundBounceEnabled : false,
+              skinSssEnabled: allowKeyCinema || allowRimLight ? cinema.skinSssEnabled : false,
+              velvetSheenEnabled: allowKeyCinema || allowRimLight ? cinema.velvetSheenEnabled : false,
+              wetEyesEnabled: allowKeyCinema || allowRimLight ? cinema.wetEyesEnabled : false,
+            }
+          : cinema;
         syncStoryCinemaMaterialUniforms(
-          cinema,
+          cinemaForUniforms,
           _storySunDir,
-          _storySunColor,
+          allowKeyCinema ? _storySunColor : _storyBlackColor,
           _storyRimDir,
-          refs.rimLight.color
+          allowRimLight ? refs.rimLight.color : _storyBlackColor
         );
+
+        // Zero-lag character-linked lights + true per-character isolated TSL lighting
+        for (const list of _storyIsoLightsByChar.values()) {
+          list.length = 0;
+        }
+        for (const lDef of cur.sceneState.lights) {
+          const lEntry = refs.lightGroups.get(lDef.id);
+          if (!lEntry) continue;
+          const targetEntry = lDef.assignedItemId
+            ? refs.itemGroups.get(lDef.assignedItemId)
+            : undefined;
+
+          let posX = lDef.position[0];
+          let posY = lDef.position[1];
+          let posZ = lDef.position[2];
+          let tgtX = lDef.target[0];
+          let tgtY = lDef.target[1];
+          let tgtZ = lDef.target[2];
+
+          if (targetEntry) {
+            const scaleY = Math.max(0.25, Math.abs(targetEntry.group.scale.y || 1));
+            tgtX = targetEntry.group.position.x;
+            tgtY = targetEntry.group.position.y + 1.0 * scaleY;
+            tgtZ = targetEntry.group.position.z;
+            const azRad = THREE.MathUtils.degToRad(
+              (lDef.orbitAzimuthDeg ?? 145) + THREE.MathUtils.radToDeg(targetEntry.group.rotation.y)
+            );
+            const elRad = THREE.MathUtils.degToRad(lDef.orbitElevationDeg ?? 30);
+            const dist = Math.max(0.5, lDef.orbitDistance ?? 3.4);
+            const cosEl = Math.cos(elRad);
+            posX = tgtX + Math.sin(azRad) * cosEl * dist;
+            posY = tgtY + Math.sin(elRad) * dist;
+            posZ = tgtZ + Math.cos(azRad) * cosEl * dist;
+
+            if (!refs.gizmoDragging || cur.selectedIds[0] !== lDef.id) {
+              lEntry.group.position.set(posX, posY, posZ);
+            } else {
+              posX = lEntry.group.position.x;
+              posY = lEntry.group.position.y;
+              posZ = lEntry.group.position.z;
+            }
+            lEntry.fixtureVisuals.lookAt(tgtX, tgtY, tgtZ);
+            if (lEntry.light instanceof THREE.DirectionalLight) {
+              lEntry.light.target.position.set(tgtX, tgtY, tgtZ);
+              lEntry.light.target.updateMatrixWorld();
+            }
+          }
+
+          const mutedBySolo = Boolean(soloLightId && soloLightId !== lDef.id);
+          const effectiveVisible = lDef.visible || Boolean(soloLightId && soloLightId === lDef.id);
+          if (
+            effectiveVisible &&
+            lDef.isolateToTarget &&
+            lDef.assignedItemId &&
+            targetEntry &&
+            !mutedBySolo
+          ) {
+            lEntry.light.intensity = 0;
+            lEntry.light.castShadow = false;
+            _storyIsoTempColor.set(lDef.color);
+            const isoIntensity =
+              lDef.kind === 'directional'
+                ? lDef.intensity * look.contrast
+                : lDef.intensity * 1.05;
+            if (isoIntensity > 0.001) {
+              let bucket = _storyIsoLightsByChar.get(lDef.assignedItemId);
+              if (!bucket) {
+                bucket = [];
+                _storyIsoLightsByChar.set(lDef.assignedItemId, bucket);
+              }
+              bucket.push({
+                isDirectional: lDef.kind === 'directional',
+                position: [posX, posY, posZ],
+                dirToLight: [posX - tgtX, posY - tgtY, posZ - tgtZ],
+                colorR: _storyIsoTempColor.r * isoIntensity,
+                colorG: _storyIsoTempColor.g * isoIntensity,
+                colorB: _storyIsoTempColor.b * isoIntensity,
+                falloffDist: Math.max(0.5, lDef.falloffDistance ?? 8),
+              });
+            }
+          }
+        }
+        for (const [itemId, entry] of refs.itemGroups) {
+          if (entry.kind === 'character') {
+            syncStoryCharacterIsolatedLights(
+              entry.group,
+              _storyIsoLightsByChar.get(itemId) ?? _storyEmptyIsoLights
+            );
+          }
+        }
 
         // Locate primary hero character (selected character -> first visible character) for volumetric shafts & auto-focus DoF
         let heroCharEntry:
@@ -6404,6 +6755,35 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           _storyBeamCenter.copy(refs.controls.target);
         }
 
+        // Sync imported World terrain LOD, shader time, and 3D Stylized Grass System
+        // (grass chunks initialize hidden until grassSystem.update() positions & culls them for the active camera)
+        if (cur.sceneState.worldImported && refs.worldHandles) {
+          const wh = refs.worldHandles;
+          if (wh.timeUniform) {
+            wh.timeUniform.value = effElapsedSec;
+          }
+          wh.chunkedTerrain?.updateLOD(camera.position, 'balanced');
+          if (wh.grassSystem) {
+            let grassSun = dirSunLight;
+            if (!grassSun) {
+              _storyGrassSunScratch.position.copy(_storySunDir);
+              _storyGrassSunScratch.target.position.set(0, 0, 0);
+              _storyGrassSunScratch.color.copy(_storySunColor);
+              _storyGrassSunScratch.intensity = keyLightDef?.intensity ?? 1.8;
+              grassSun = _storyGrassSunScratch;
+            }
+            wh.grassSystem.update(
+              camera,
+              grassSun,
+              refs.hemiLight,
+              refs.scene,
+              effElapsedSec,
+              wh.windUniform?.value ?? 1.0,
+              heroCharEntry?.group.position ?? null
+            );
+          }
+        }
+
         // Phase 2: Update 3D Volumetric Canopy Light Shafts & Sunlit Woodland Dust Motes
         if (refs.volumetricLightRig && !refs.isSoftwareGl) {
           refs.volumetricLightRig.update(
@@ -6414,10 +6794,26 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             effElapsedSec
           );
         }
+        // Custom shaped volumetric light shafts (sun-linked OR drawn Target -> Source line)
+        if (refs.customShaftRig && !refs.isSoftwareGl) {
+          refs.customShaftRig.update(
+            cur.sceneState.lightShafts,
+            refs.itemGroups,
+            camera,
+            _storySunDir,
+            effElapsedSec
+          );
+          if (cur.isPreviewMode || !cur.shaftDrawState) {
+            refs.customShaftRig.updateDrawPreview(null);
+          }
+        }
 
         // Phase 3: Dynamic Cinema Studio IBL Dome & Dappled Woodland Canopy Shadow Gobo
         if (refs.cinemaEnvRig && refs.rendererReady) {
           refs.cinemaEnvRig.applyToScene(refs.scene, refs.renderer, cinema, envTex);
+          if (!allowIblLight && typeof refs.scene.environmentIntensity === 'number') {
+            refs.scene.environmentIntensity = 0;
+          }
         }
         if (refs.canopyGoboRig && !refs.isSoftwareGl) {
           refs.canopyGoboRig.update(
@@ -6622,6 +7018,66 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         if (!isOffline) {
           cpuWorkAccMs += performance.now() - now;
           emitTelemetryIfDue(cur, now);
+          // Adaptive live grass view-distance governor (never affects resolution or offline renders)
+          if (
+            cur.sceneState.worldImported &&
+            refs.worldHandles?.grassSystem &&
+            !refs.isSoftwareGl &&
+            !refs.postPipeline?.isPrecompiling()
+          ) {
+            govFrames++;
+            const govSpan = now - govWindowStartMs;
+            if (govSpan >= 650) {
+              const liveFps = (govFrames * 1000) / govSpan;
+              govFrames = 0;
+              govWindowStartMs = now;
+              if (liveFps < 40) {
+                govLowStreak++;
+                govHighStreak = 0;
+                if (govLowStreak >= 3 && refs.liveGrassScale > 0.72) {
+                  govLowStreak = 0;
+                  refs.liveGrassScale = refs.liveGrassScale > 0.88 ? 0.84 : 0.72;
+                  refs.worldHandles.grassSystem.setDynamicViewScale(refs.liveGrassScale);
+                }
+              } else if (liveFps >= 54 && refs.liveGrassScale < 1.0) {
+                govHighStreak++;
+                govLowStreak = 0;
+                if (govHighStreak >= 6) {
+                  govHighStreak = 0;
+                  refs.liveGrassScale = refs.liveGrassScale < 0.78 ? 0.84 : 1.0;
+                  refs.worldHandles.grassSystem.setDynamicViewScale(refs.liveGrassScale);
+                }
+              } else {
+                govLowStreak = Math.max(0, govLowStreak - 1);
+              }
+            }
+          }
+          // Continuously report current Story camera pose so World Mode always matches it
+          if (cur.onCameraPoseChange && now - lastCamPoseEmitMs >= 160) {
+            lastCamPoseEmitMs = now;
+            const refTerrainY =
+              cur.sceneState.worldImported && cur.currentLevel
+                ? sampleStoryWorldGroundY(
+                    cur.currentLevel,
+                    refs.controls.target.x,
+                    refs.controls.target.z
+                  )
+                : 0;
+            cur.onCameraPoseChange({
+              position: [
+                Number(camera.position.x.toFixed(2)),
+                Number(camera.position.y.toFixed(2)),
+                Number(camera.position.z.toFixed(2)),
+              ],
+              target: [
+                Number(refs.controls.target.x.toFixed(2)),
+                Number(refs.controls.target.y.toFixed(2)),
+                Number(refs.controls.target.z.toFixed(2)),
+              ],
+              fov: Math.round(camera.fov),
+              refTerrainY,
+            });
+          }
         }
       } catch (err) {
         if (isOffline) {
@@ -6744,6 +7200,31 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     return () => {
       active = false;
       refs.executeOfflineFrame = null;
+      const latestCur = stateRef.current;
+      if (latestCur.onCameraPoseChange) {
+        const refTerrainY =
+          latestCur.sceneState.worldImported && latestCur.currentLevel
+            ? sampleStoryWorldGroundY(
+                latestCur.currentLevel,
+                refs.controls.target.x,
+                refs.controls.target.z
+              )
+            : 0;
+        latestCur.onCameraPoseChange({
+          position: [
+            Number(refs.camera.position.x.toFixed(2)),
+            Number(refs.camera.position.y.toFixed(2)),
+            Number(refs.camera.position.z.toFixed(2)),
+          ],
+          target: [
+            Number(refs.controls.target.x.toFixed(2)),
+            Number(refs.controls.target.y.toFixed(2)),
+            Number(refs.controls.target.z.toFixed(2)),
+          ],
+          fov: Math.round(refs.camera.fov),
+          refTerrainY,
+        });
+      }
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('keydown', onKeyDown);
@@ -6757,6 +7238,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       refs.stageVolAtmo = null;
       refs.volumetricLightRig?.dispose();
       refs.volumetricLightRig = null;
+      refs.customShaftRig?.dispose();
+      refs.customShaftRig = null;
       refs.cinemaEnvRig?.dispose();
       refs.cinemaEnvRig = null;
       refs.canopyGoboRig?.dispose();
@@ -6851,6 +7334,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         if (refs.transformControls.object === entry.group) {
           refs.transformControls.detach();
         }
+        if (entry.light instanceof THREE.DirectionalLight) {
+          refs.lightsContainer.remove(entry.light.target);
+        }
         refs.lightsContainer.remove(entry.group);
         disposeObject3D(entry.group);
         refs.lightGroups.delete(id);
@@ -6862,6 +7348,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         built.group.userData.storyLightId = lDef.id;
         built.group.position.set(lDef.position[0], lDef.position[1], lDef.position[2]);
         refs.lightsContainer.add(built.group);
+        if (built.light instanceof THREE.DirectionalLight) {
+          refs.lightsContainer.add(built.light.target);
+          built.light.target.position.set(lDef.target[0], lDef.target[1], lDef.target[2]);
+          built.light.target.updateMatrixWorld();
+          built.fixtureVisuals.lookAt(lDef.target[0], lDef.target[1], lDef.target[2]);
+        }
         refs.lightGroups.set(lDef.id, { ...built, kind: lDef.kind });
       }
     }
@@ -6987,6 +7479,19 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
 
         if (cancelled) return;
+        // Ensure opaque character & prop meshes cast and receive real directional sun shadows
+        root.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const isTransparentOverlay = mats.some(
+            (m) => m && m.transparent && (m.opacity ?? 1) < 0.75
+          );
+          if (!isTransparentOverlay) {
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+          }
+        });
         refs.itemsContainer.add(root);
         refs.itemGroups.set(item.id, {
           group: root,
@@ -7079,10 +7584,22 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     }
     syncSkyDomeToCamera(refs.scene, refs.camera.position);
 
+    const wm = project?.worldMap;
+    const activeRegion = wm?.regions.find((r) => r.levelId === currentLevel.id);
+    const worldMapContext: WorldMapRenderContext | undefined = wm
+      ? {
+          worldMap: wm,
+          mode: 'land',
+          activeRegionCode: activeRegion?.code,
+          activeRegionOrigin: activeRegion?.origin,
+        }
+      : undefined;
+
     const handles = buildIslandMesh(currentLevel, customAssets, refs.isSoftwareGl, {
       deferFoliage: true,
       deferFoliageSignal: abortController.signal,
       terrainQuality: 'balanced',
+      worldMapContext,
     });
     refs.worldHandles = handles;
     refs.worldContainer.add(handles.group);
@@ -7121,7 +7638,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     return () => {
       abortController.abort();
     };
-  }, [sceneState.worldImported, currentLevel, customAssets]);
+  }, [
+    sceneState.worldImported,
+    currentLevel,
+    currentLevel?.terrain?.revision,
+    project?.worldMap,
+    project?.worldMap?.revision,
+    customAssets,
+  ]);
 
   // Restore exact Story camera framing after returning from World Mode live set editing
   useEffect(() => {

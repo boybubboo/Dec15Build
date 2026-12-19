@@ -299,6 +299,18 @@ export interface StoryLightItem {
   target: [number, number, number];
   visible: boolean;
   locked?: boolean;
+  /** Optional scene character/item ID this light follows & orbits */
+  assignedItemId?: string | null;
+  /** When true (and assignedItemId is set), isolate light strictly to that character with zero spill or shadows on others */
+  isolateToTarget?: boolean;
+  /** Orbit azimuth angle around the assigned character (degrees, 0 = front, 90/270 = sides, 180 = behind) */
+  orbitAzimuthDeg?: number;
+  /** Orbit elevation angle around the assigned character (degrees, -25..85) */
+  orbitElevationDeg?: number;
+  /** Distance from the assigned character center (meters) */
+  orbitDistance?: number;
+  /** Falloff range for point lights (meters) */
+  falloffDistance?: number;
 }
 
 export type StoryRenderStyle = 'pbr' | 'matte' | 'stylized';
@@ -412,6 +424,8 @@ export interface StoryLookSettings {
   presetId: string;
   backdropId: string;
   sunAngleDeg: number;
+  sunElevationDeg?: number;
+  shadowSpread?: number;
   exposure: number;
   ambientFill: number;
   fogDensity: number;
@@ -430,6 +444,8 @@ export interface StoryLookSettings {
   customAspectHeight?: number;
   framingRuleOfThirds?: boolean;
   framingMatteOpacity?: number;
+  /** When set, solos only this light source ('ambient' | 'ibl' | 'rim' | StoryLightItem.id) and mutes all others */
+  soloLightId?: string | null;
   cinema?: StoryCinemaRenderSettings;
 }
 
@@ -777,6 +793,83 @@ export interface StorySceneState {
   customExpressionOverrides?: Record<string, Partial<FaceParams>>;
   pinPathPlans?: Record<string, StoryPinPathPlan>;
   storyboardDraft?: StoryStoryboardDraft;
+  /** Custom shaped volumetric light shafts attached to characters or drawn in 3D */
+  lightShafts?: StoryLightShaft[];
+}
+
+export interface StoryLightShaft {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** Character or item ID this shaft anchors to in 'sun' mode (and tracks when moving) */
+  anchorItemId?: string | null;
+  /** 'sun' follows active key sun direction; 'customLine' spans targetPos -> sourcePos */
+  sourceMode: 'sun' | 'customLine';
+  /** Landing/bottom point of the shaft in world space (used in 'customLine' mode) */
+  targetPos: [number, number, number];
+  /** Origin/top point of the shaft in world space (used in 'customLine' mode) */
+  sourcePos: [number, number, number];
+  color: string;
+  intensity: number; // 0.05..2.0
+  /** Top/source tube or cone radius (meters) */
+  sourceRadius: number; // 0.06..4.5
+  /** Bottom/target tube or cone radius (meters) */
+  targetRadius: number; // 0.15..8.0
+  /** Shaft length in 'sun' mode (meters) */
+  length: number; // 2..28
+  /** Longitudinal brightness falloff (0.25 = even tube, 2.5 = dramatic top-to-bottom falloff) */
+  falloff: number; // 0.25..2.8
+  /** Edge Fresnel softness (0.6 = crisp theatrical beam, 4.0 = dreamy haze) */
+  edgeSoftness: number; // 0.6..4.0
+  /** Canopy/blinds streak contrast inside the shaft (0..1) */
+  dappleAmount: number;
+  /** Streak frequency across the shaft circumference (1..12) */
+  dappleScale: number;
+  /** Organic turbulence, shifting wisps & cluster jitter (0..1) */
+  randomness: number;
+  /** Number of overlapping rays in the shaft cluster (1..7) */
+  shaftCount: number;
+  dustEnabled: boolean;
+  dustDensity: number; // 0.05..2.0
+  /** Particle size multiplier (0.12 = ultra-fine realistic specks, 1.8 = soft thick bokeh) */
+  dustSize: number;
+  /** Random flight speed multiplier (0 = still, 2.5 = brisk breeze) */
+  dustSpeed: number;
+  /** Random meandering/curl drift amplitude (0..2.0) */
+  dustRandomness: number;
+  /** Keep dust motes strictly sparkling inside the shaped shaft volume */
+  dustConfineToShaft: boolean;
+}
+
+export function createDefaultStoryLightShaft(
+  overrides: Partial<StoryLightShaft> & { id: string }
+): StoryLightShaft {
+  return {
+    name: 'Light Shaft',
+    enabled: true,
+    anchorItemId: null,
+    sourceMode: 'sun',
+    targetPos: [0, 0.2, 0],
+    sourcePos: [3.2, 7.5, 2.8],
+    color: '#FFE6A8',
+    intensity: 0.95,
+    sourceRadius: 0.45,
+    targetRadius: 1.85,
+    length: 12,
+    falloff: 1.0,
+    edgeSoftness: 1.85,
+    dappleAmount: 0.55,
+    dappleScale: 4.5,
+    randomness: 0.45,
+    shaftCount: 1,
+    dustEnabled: true,
+    dustDensity: 0.85,
+    dustSize: 0.38,
+    dustSpeed: 0.55,
+    dustRandomness: 0.7,
+    dustConfineToShaft: true,
+    ...overrides,
+  };
 }
 
 export type StoryTimelineTrackCategory = 'camLook' | 'audio' | 'character' | 'emotions' | 'prop';
@@ -915,6 +1008,8 @@ export function createDefaultStoryLook(): StoryLookSettings {
     presetId: 'studioNeutral',
     backdropId: 'darkStudio',
     sunAngleDeg: 42,
+    sunElevationDeg: 46,
+    shadowSpread: 20,
     exposure: 1.0,
     ambientFill: 0.95,
     fogDensity: 0.0,

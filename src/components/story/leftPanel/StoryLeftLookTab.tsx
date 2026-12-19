@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeftRight, Camera, Crop, Image as ImageIcon, Sparkles, Sun } from 'lucide-react';
-import type { StoryLookSettings, StoryRenderStyle, StorySceneState } from '../../../types/maker';
+import {
+  createDefaultStoryCinemaRender,
+  type StoryLightItem,
+  type StoryLookSettings,
+  type StoryRenderStyle,
+  type StorySceneState,
+} from '../../../types/maker';
 import {
   EMBOSSED_TAB_BASE,
   EMBOSSED_TAB_DARK,
@@ -22,6 +28,9 @@ export interface StoryLeftLookTabProps {
   activeViewportFov: number;
   onApplyLookPreset: (presetId: string) => void;
   onUpdateLook: (patch: Partial<StoryLookSettings>) => void;
+  onUpdateLight?: (id: string, patch: Partial<StoryLightItem>) => void;
+  onApplySunPreset?: (azimuthDeg: number, elevationDeg: number) => void;
+  onSelectLight?: (id: string) => void;
   onApplyCameraFraming: (preset: StoryCameraFramingPreset) => void;
   onChangeActiveFov: (fov: number) => void;
 }
@@ -31,9 +40,19 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
   activeViewportFov,
   onApplyLookPreset,
   onUpdateLook,
+  onUpdateLight,
+  onApplySunPreset,
+  onSelectLight,
   onApplyCameraFraming,
   onChangeActiveFov,
 }) => {
+  const keyLight =
+    sceneState.lights.find((l) => l.id === 'light_key_sun') ??
+    sceneState.lights.find((l) => l.kind === 'directional') ??
+    null;
+  const cinema = sceneState.look.cinema ?? createDefaultStoryCinemaRender();
+  const patchCinema = (patch: Partial<typeof cinema>) =>
+    onUpdateLook({ cinema: { ...cinema, ...patch } });
   const customW = sceneState.look.customAspectWidth ?? 16;
   const customH = sceneState.look.customAspectHeight ?? 9;
   const [customWDraft, setCustomWDraft] = useState(String(customW));
@@ -47,8 +66,33 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
     setCustomHDraft(String(customH));
   }, [customH]);
 
+  const soloLightId = sceneState.look.soloLightId ?? null;
+  const toggleSolo = (id: string) =>
+    onUpdateLook({ soloLightId: soloLightId === id ? null : id });
+  const soloLabel = (() => {
+    if (!soloLightId) return null;
+    if (soloLightId === 'ambient') return 'Ambient Fill';
+    if (soloLightId === 'ibl') return 'Environment Light (IBL)';
+    if (soloLightId === 'rim') return 'Cinema Rim Light';
+    return sceneState.lights.find((l) => l.id === soloLightId)?.name ?? 'Light';
+  })();
+
   return (
   <div className="space-y-4">
+    {soloLightId && (
+      <div className="px-2.5 py-2 rounded-xl bg-[#F3C454]/20 border-2 border-[#F3C454] flex items-center justify-between gap-2">
+        <span className="text-[11px] font-extrabold text-amber-950 dark:text-[#FFF3C4] truncate">
+          Solo: {soloLabel}
+        </span>
+        <button
+          type="button"
+          onClick={() => onUpdateLook({ soloLightId: null })}
+          className={`px-2 py-1 rounded-lg text-[10px] font-black shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
+        >
+          Show All
+        </button>
+      </div>
+    )}
     {/* Lighting & Atmosphere Presets */}
     <section className="space-y-2">
       <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
@@ -87,11 +131,63 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
       </div>
     </section>
 
-    {/* Quick Environment Controls */}
+    {/* Direct Sunlight & Shadow Controls */}
     <section className="p-3 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
-      <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-        Environment Controls
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+          <Sun size={13} />
+          <span>Direct Sun &amp; Shadows</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {keyLight && (
+            <button
+              type="button"
+              onClick={() => {
+                if (soloLightId !== keyLight.id && !keyLight.visible && onUpdateLight) {
+                  onUpdateLight(keyLight.id, { visible: true });
+                }
+                toggleSolo(keyLight.id);
+              }}
+              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${EMBOSSED_TAB_BASE} ${
+                soloLightId === keyLight.id ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+              }`}
+              title="Solo Direct Sun (turn all other lights off)"
+            >
+              {soloLightId === keyLight.id ? 'Solo On' : 'Solo'}
+            </button>
+          )}
+          {keyLight && onSelectLight && (
+            <button
+              type="button"
+              onClick={() => onSelectLight(keyLight.id)}
+              className="text-[10px] font-extrabold text-emerald-800 dark:text-[#8EF0B3] underline underline-offset-2"
+            >
+              Select Sun
+            </button>
+          )}
+        </div>
       </div>
+
+      {onApplySunPreset && (
+        <div className="grid grid-cols-2 gap-1.5">
+          {[
+            { label: '3/4 Front-Right', az: 38, el: 48 },
+            { label: '3/4 Front-Left', az: 322, el: 48 },
+            { label: 'High Overhead', az: 30, el: 74 },
+            { label: 'Back Rim', az: 160, el: 34 },
+          ].map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => onApplySunPreset(preset.az, preset.el)}
+              className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <CompactSliderRow
         label="Sun / Key Angle"
         value={sceneState.look.sunAngleDeg}
@@ -102,6 +198,66 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
         onChange={(sunAngleDeg) => onUpdateLook({ sunAngleDeg })}
       />
       <CompactSliderRow
+        label="Sun Height"
+        value={sceneState.look.sunElevationDeg ?? 46}
+        min={8}
+        max={85}
+        step={1}
+        unit="°"
+        onChange={(sunElevationDeg) => onUpdateLook({ sunElevationDeg })}
+      />
+
+      {keyLight && onUpdateLight && (
+        <>
+          <CompactSliderRow
+            label="Sun Strength"
+            value={keyLight.intensity}
+            min={0}
+            max={5}
+            step={0.05}
+            onChange={(intensity) => onUpdateLight(keyLight.id, { intensity })}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
+              Sun Color
+            </span>
+            <input
+              type="color"
+              value={keyLight.color}
+              onChange={(e) => onUpdateLight(keyLight.id, { color: e.target.value })}
+              className="w-7 h-6 rounded cursor-pointer border border-[#365B43] bg-transparent p-0"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => onUpdateLight(keyLight.id, { castShadow: !keyLight.castShadow })}
+            className={`w-full py-1.5 rounded-lg text-[11px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+              keyLight.castShadow ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+            }`}
+          >
+            Cast Shadows: {keyLight.castShadow ? 'On' : 'Off'}
+          </button>
+          <CompactSliderRow
+            label="Shadow Softness"
+            value={keyLight.softness}
+            min={0}
+            max={1}
+            step={0.05}
+            onChange={(softness) => onUpdateLight(keyLight.id, { softness })}
+          />
+        </>
+      )}
+
+      <CompactSliderRow
+        label="Shadow Area"
+        value={sceneState.look.shadowSpread ?? (sceneState.worldImported ? 22 : 10)}
+        min={6}
+        max={50}
+        step={1}
+        unit="m"
+        onChange={(shadowSpread) => onUpdateLook({ shadowSpread })}
+      />
+      <CompactSliderRow
         label="Exposure / Brightness"
         value={sceneState.look.exposure}
         min={0.4}
@@ -109,14 +265,72 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
         step={0.05}
         onChange={(exposure) => onUpdateLook({ exposure })}
       />
-      <CompactSliderRow
-        label="Ambient Fill"
-        value={sceneState.look.ambientFill}
-        min={0.1}
-        max={2.0}
-        step={0.05}
-        onChange={(ambientFill) => onUpdateLook({ ambientFill })}
-      />
+      <div className="space-y-1">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => toggleSolo('ambient')}
+            className={`px-2 py-0.5 rounded text-[9px] font-black uppercase ${EMBOSSED_TAB_BASE} ${
+              soloLightId === 'ambient' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+            }`}
+            title="Solo Ambient Fill (turn all other lights off)"
+          >
+            {soloLightId === 'ambient' ? 'Solo On' : 'Solo Ambient'}
+          </button>
+        </div>
+        <CompactSliderRow
+          label="Ambient Fill"
+          value={sceneState.look.ambientFill}
+          min={0}
+          max={2.0}
+          step={0.05}
+          onChange={(ambientFill) => onUpdateLook({ ambientFill })}
+        />
+      </div>
+      <div className="space-y-1">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => toggleSolo('ibl')}
+            className={`px-2 py-0.5 rounded text-[9px] font-black uppercase ${EMBOSSED_TAB_BASE} ${
+              soloLightId === 'ibl' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+            }`}
+            title="Solo Environment Light / IBL (turn all other lights off)"
+          >
+            {soloLightId === 'ibl' ? 'Solo On' : 'Solo IBL'}
+          </button>
+        </div>
+        <CompactSliderRow
+          label="Environment Light (IBL)"
+          value={cinema.iblIntensity}
+          min={0}
+          max={2.2}
+          step={0.05}
+          onChange={(iblIntensity) => patchCinema({ iblIntensity })}
+        />
+      </div>
+      <div className="space-y-1">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => toggleSolo('rim')}
+            className={`px-2 py-0.5 rounded text-[9px] font-black uppercase ${EMBOSSED_TAB_BASE} ${
+              soloLightId === 'rim' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+            }`}
+            title="Solo Cinema Rim Light (turn all other lights off)"
+          >
+            {soloLightId === 'rim' ? 'Solo On' : 'Solo Rim'}
+          </button>
+        </div>
+        <CompactSliderRow
+          label="Cinema Rim Light"
+          value={cinema.rimLightIntensity}
+          min={0}
+          max={2.2}
+          step={0.05}
+          onChange={(rimLightIntensity) => patchCinema({ rimLightIntensity })}
+        />
+      </div>
       <CompactSliderRow
         label="Fog / Depth"
         value={sceneState.look.fogDensity}

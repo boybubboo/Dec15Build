@@ -426,14 +426,35 @@ export function useMakerStore() {
   storyWorldBridgeRef.current = storyWorldBridge;
   const [pendingStoryCameraPose, setPendingStoryCameraPose] =
     useState<StoryWorldBridgeCamera | null>(null);
+  const lastStoryCameraPoseRef = useRef<StoryWorldBridgeCamera | null>(null);
+  const [pendingWorldCameraPose, setPendingWorldCameraPose] = useState<{
+    camera: StoryWorldBridgeCamera;
+    nonce: number;
+  } | null>(null);
+
+  const setLastStoryCameraPose = useCallback((pose: StoryWorldBridgeCamera) => {
+    lastStoryCameraPoseRef.current = pose;
+  }, []);
+
+  const consumePendingWorldCameraPose = useCallback(() => {
+    setPendingWorldCameraPose(null);
+  }, []);
 
   const setSelectedTab = useCallback((nextTab: StageTab) => {
     const activeBridge = storyWorldBridgeRef.current;
+    if (nextTab === 'world' && !activeBridge?.active && lastStoryCameraPoseRef.current) {
+      setPendingWorldCameraPose({
+        camera: lastStoryCameraPoseRef.current,
+        nonce: Date.now(),
+      });
+    }
     if (activeBridge?.active && nextTab !== 'world') {
       if (nextTab === 'story') {
         setPendingStoryCameraPose(activeBridge.camera);
       }
       setStoryWorldBridge(null);
+    } else if (nextTab === 'story' && lastStoryCameraPoseRef.current) {
+      setPendingStoryCameraPose(lastStoryCameraPoseRef.current);
     }
     setSelectedTabRaw(nextTab);
   }, []);
@@ -5806,6 +5827,9 @@ export function useMakerStore() {
     setSelectedTab,
     storyWorldBridge,
     pendingStoryCameraPose,
+    pendingWorldCameraPose,
+    setLastStoryCameraPose,
+    consumePendingWorldCameraPose,
     openWorldFromStory,
     snapWorldToStoryCamera,
     toggleStoryWorldBridgeCast,

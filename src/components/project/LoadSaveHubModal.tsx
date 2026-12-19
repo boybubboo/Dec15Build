@@ -3,6 +3,7 @@ import {
   Activity,
   Box,
   CheckCircle2,
+  Clapperboard,
   CloudSun,
   Download,
   FileArchive,
@@ -32,6 +33,7 @@ import type {
   MotionPackExport,
   MotionSequencePreset,
 } from '../../types/motion';
+import type { StorySceneState } from '../../types/story';
 import { formatBytes, getAssetBlob } from '../../utils/vaults/assetVault';
 import {
   buildCharacterArchive,
@@ -190,6 +192,7 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
 
   const defaultCategory: LoadSaveHubCategory = useMemo(() => {
     if (initialCategory) return initialCategory;
+    if (store.selectedTab === 'story') return 'animation';
     if (store.selectedTab === 'motion') return 'character';
     if (store.selectedTab === 'world') return 'world';
     return 'project';
@@ -323,6 +326,22 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
     'character'
   );
   const animLoadInputRef = useRef<HTMLInputElement | null>(null);
+  const storyAnimLoadInputRef = useRef<HTMLInputElement | null>(null);
+  const [storyAnimName, setStoryAnimName] = useState<string>(
+    `${currentProject?.name ?? 'Story'} Animation`
+  );
+
+  const storySummary = useMemo(() => {
+    const scene = currentProject?.storyScene;
+    if (!scene) return null;
+    const items = Array.isArray(scene.items) ? scene.items : [];
+    const characters = items.filter((it) => it.kind === 'character').length;
+    const props = items.filter((it) => it.kind === 'object').length;
+    const audio = items.filter((it) => it.kind === 'audio').length;
+    const cameras = Array.isArray(scene.cameras) ? scene.cameras.length : 0;
+    const duration = typeof scene.duration === 'number' && Number.isFinite(scene.duration) ? scene.duration : 0;
+    return { characters, props, audio, cameras, duration, itemCount: items.length };
+  }, [currentProject?.storyScene]);
 
   const allAvailableMotions = useMemo(() => {
     const map = new Map<string, CustomMotionPreset>();
@@ -690,6 +709,108 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
   // =========================================================================
   // ANIMATION HANDLERS
   // =========================================================================
+  const handleSaveCurrentStoryAnimation = async () => {
+    const scene = currentProject?.storyScene;
+    if (!scene) {
+      setFeedback({
+        kind: 'error',
+        text: 'No active Story animation found in this project yet. Open the Story tab to create or edit your animation first.',
+      });
+      return;
+    }
+    setBusy('story-anim-save');
+    setFeedback(null);
+    try {
+      const label = storyAnimName.trim() || `${currentProject?.name ?? 'Story'} Animation`;
+      const payload = {
+        version: 1,
+        kind: 'maker-story-animation' as const,
+        name: label,
+        projectName: currentProject?.name,
+        exportedAt: new Date().toISOString(),
+        storyScene: scene,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const filename = `${slugifyName(label, 'story-animation')}.story.json`;
+      const outcome = await saveBlobToDesktop(blob, filename, {
+        description: 'Maker Story Animation (.story.json)',
+        accept: { 'application/json': ['.json'] },
+      });
+      if (outcome !== 'cancelled') {
+        setFeedback({
+          kind: 'ok',
+          text: `Saved current animation "${filename}" to Desktop.`,
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to save current animation.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleLoadStoryAnimation = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusy('story-anim-load');
+    setFeedback(null);
+    try {
+      const text = await readMakerFileAsText(file);
+      const parsed = JSON.parse(text) as unknown;
+      let incomingScene: StorySceneState | null = null;
+      let label = file.name.replace(/\.story\.json$/i, '').replace(/\.json$/i, '');
+      if (parsed && typeof parsed === 'object') {
+        const obj = parsed as {
+          kind?: unknown;
+          name?: unknown;
+          storyScene?: unknown;
+          items?: unknown;
+          duration?: unknown;
+        };
+        if (
+          obj.storyScene &&
+          typeof obj.storyScene === 'object' &&
+          Array.isArray((obj.storyScene as StorySceneState).items)
+        ) {
+          incomingScene = obj.storyScene as StorySceneState;
+          if (typeof obj.name === 'string' && obj.name.trim()) label = obj.name.trim();
+        } else if (Array.isArray(obj.items) && typeof obj.duration === 'number') {
+          incomingScene = parsed as StorySceneState;
+        }
+      }
+      if (!incomingScene) {
+        throw new Error('That file does not contain a valid Story animation (.story.json).');
+      }
+      store.updateProject(`load story animation "${label}"`, (proj) => ({
+        ...proj,
+        storyScene: incomingScene,
+      }));
+      setStoryAnimName(label);
+      setFeedback({
+        kind: 'ok',
+        text: `Loaded Story animation "${label}" (${incomingScene.items.length} item${
+          incomingScene.items.length === 1 ? '' : 's'
+        }, ${incomingScene.duration.toFixed(1)}s).`,
+        actionLabel: 'Open Story',
+        onAction: () => {
+          onClose();
+          store.setSelectedTab('story');
+        },
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not load that Story animation file.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleSaveAnimationPack = async (overridePresets?: CustomMotionPreset[], overrideLabel?: string) => {
     setBusy('anim-save');
     setFeedback(null);
@@ -1621,13 +1742,83 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
           {/* ===================== 3. ANIMATION ===================== */}
           {category === 'animation' && (
             <div className="space-y-4">
+              {/* Save Current Story Animation Section */}
+              <section className="rounded-xl border border-[#20B46A]/35 bg-[#20B46A]/[0.06] dark:bg-[#101C18] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Clapperboard size={15} className="text-[#20B46A]" />
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                      Save Current Animation
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-[#9FD6B9]">
+                    {storySummary
+                      ? `${storySummary.characters} char${storySummary.characters === 1 ? '' : 's'} · ${
+                          storySummary.cameras
+                        } cam${storySummary.cameras === 1 ? '' : 's'} · ${storySummary.duration.toFixed(1)}s`
+                      : 'No active story animation yet'}
+                  </span>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-[#A3ACBF]">
+                    Animation Name
+                  </label>
+                  <input
+                    type="text"
+                    value={storyAnimName}
+                    onChange={(e) => setStoryAnimName(e.target.value)}
+                    placeholder="my-story-animation"
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#1F2430] border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold"
+                  />
+                </div>
+
+                <input
+                  ref={storyAnimLoadInputRef}
+                  type="file"
+                  accept=".json,.story.json"
+                  onChange={(e) => void handleLoadStoryAnimation(e)}
+                  className="hidden"
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={busy !== null || !storySummary}
+                    onClick={() => void handleSaveCurrentStoryAnimation()}
+                    className="w-full flex items-center justify-center gap-2 p-3 rounded-xl bg-[#20B46A] hover:bg-[#1B9E5C] text-white text-xs font-extrabold disabled:opacity-50"
+                  >
+                    <Download size={14} />
+                    <span>
+                      {busy === 'story-anim-save'
+                        ? 'Saving Animation…'
+                        : 'Save Current Animation to Desktop'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => storyAnimLoadInputRef.current?.click()}
+                    className="w-full flex items-center justify-center gap-2 p-3 rounded-xl bg-white dark:bg-[#1F2430] hover:bg-slate-100 dark:hover:bg-[#272D3C] border border-slate-200/80 dark:border-white/[0.08] text-xs font-extrabold disabled:opacity-50"
+                  >
+                    <Upload size={14} className="text-[#20B46A]" />
+                    <span>
+                      {busy === 'story-anim-load'
+                        ? 'Loading Animation…'
+                        : 'Load Story Animation (.story.json)'}
+                    </span>
+                  </button>
+                </div>
+              </section>
+
               {/* Save Animation Section */}
               <section className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#12151E] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Save size={15} className="text-[#7C5CFF]" />
                     <h3 className="text-xs font-extrabold uppercase tracking-wider">
-                      Save Animations
+                      Save Motion Library Packs
                     </h3>
                   </div>
                   <span className="text-[11px] font-semibold text-slate-500 dark:text-[#949BB0]">

@@ -23,7 +23,7 @@ import {
   vec2,
   vec3,
 } from 'three/tsl';
-import type { StoryCinemaRenderSettings } from '../../types/maker';
+import type { StoryCinemaRenderSettings, StoryLightShaft } from '../../types/maker';
 
 interface BeamDef {
   offsetX: number;
@@ -324,5 +324,670 @@ export class StoryVolumetricLightRig {
     for (const mat of this.beamMats) mat.dispose();
     this.moteGeo.dispose();
     this.moteMat.dispose();
+  }
+}
+
+// =========================================================================
+// CUSTOM SHAPED VOLUMETRIC LIGHT SHAFTS (per-character or custom 3D line)
+// =========================================================================
+
+export interface ShaftDrawPreviewState {
+  active: boolean;
+  step: 'target' | 'source';
+  targetPos?: [number, number, number];
+  hoverPos?: [number, number, number];
+}
+
+const CUSTOM_MAX_SUB_SHAFTS = 7;
+const CUSTOM_RADIAL_SEGS = 32;
+const CUSTOM_MOTE_MAX = 220;
+
+interface CustomMoteSeed {
+  heightFrac: number; // 0 (target) .. 1 (source)
+  radialFrac: number; // 0..1 inside radius
+  angle: number;
+  size: number;
+  speed: number;
+  phaseX: number;
+  phaseY: number;
+  phaseZ: number;
+  freqX: number;
+  freqY: number;
+  freqZ: number;
+}
+
+interface CustomSubOffset {
+  offX: number;
+  offZ: number;
+  rScale: number;
+  opacityScale: number;
+  phase: number;
+}
+
+const CUSTOM_SUB_OFFSETS: CustomSubOffset[] = [
+  { offX: 0, offZ: 0, rScale: 1.0, opacityScale: 1.0, phase: 0.2 },
+  { offX: -0.68, offZ: -0.45, rScale: 0.62, opacityScale: 0.65, phase: 1.55 },
+  { offX: 0.72, offZ: -0.35, rScale: 0.66, opacityScale: 0.68, phase: 2.9 },
+  { offX: -0.42, offZ: 0.68, rScale: 0.56, opacityScale: 0.55, phase: 4.15 },
+  { offX: 0.54, offZ: 0.62, rScale: 0.58, opacityScale: 0.58, phase: 5.3 },
+  { offX: -1.05, offZ: 0.14, rScale: 0.5, opacityScale: 0.44, phase: 2.1 },
+  { offX: 1.02, offZ: -0.78, rScale: 0.52, opacityScale: 0.46, phase: 0.85 },
+];
+
+interface ShellDef {
+  radiusFrac: number;
+  crispWeight: number;
+  softWeight: number;
+}
+
+const PRIMARY_SHELL_DEFS: ShellDef[] = [
+  { radiusFrac: 1.0, crispWeight: 0.34, softWeight: 0.04 },
+  { radiusFrac: 0.84, crispWeight: 0.24, softWeight: 0.09 },
+  { radiusFrac: 0.68, crispWeight: 0.16, softWeight: 0.15 },
+  { radiusFrac: 0.52, crispWeight: 0.11, softWeight: 0.21 },
+  { radiusFrac: 0.36, crispWeight: 0.08, softWeight: 0.25 },
+  { radiusFrac: 0.22, crispWeight: 0.07, softWeight: 0.26 },
+];
+
+const SECONDARY_SHELL_DEFS: ShellDef[] = [
+  { radiusFrac: 1.0, crispWeight: 0.48, softWeight: 0.1 },
+  { radiusFrac: 0.7, crispWeight: 0.3, softWeight: 0.36 },
+  { radiusFrac: 0.4, crispWeight: 0.22, softWeight: 0.54 },
+];
+
+interface CustomShaftShell {
+  mesh: THREE.Mesh;
+  geo: THREE.CylinderGeometry;
+  mat: MeshBasicNodeMaterial;
+  radiusFrac: number;
+}
+
+interface CustomSubShaft {
+  group: THREE.Group;
+  shells: CustomShaftShell[];
+}
+
+type ShaftFloatUniform = ReturnType<typeof makeShaftFloatUniform>;
+type ShaftColorUniform = ReturnType<typeof makeShaftColorUniform>;
+type ShaftVec3Uniform = ReturnType<typeof makeShaftVec3Uniform>;
+const makeShaftFloatUniform = (v: number) => uniform(v);
+const makeShaftColorUniform = (c: THREE.Color) => uniform(c);
+const makeShaftVec3Uniform = (v: THREE.Vector3) => uniform(v);
+
+interface CustomShaftInstance {
+  group: THREE.Group;
+  beamAnchor: THREE.Group;
+  subShafts: CustomSubShaft[];
+  lastTopR: number;
+  lastBotR: number;
+  lastLen: number;
+  lastRand: number;
+  motesMesh: THREE.InstancedMesh;
+  moteGeo: THREE.PlaneGeometry;
+  moteMat: MeshBasicNodeMaterial;
+  moteSeeds: CustomMoteSeed[];
+  uTime: ShaftFloatUniform;
+  uColor: ShaftColorUniform;
+  uIntensity: ShaftFloatUniform;
+  uFalloff: ShaftFloatUniform;
+  uEdgeSoftness: ShaftFloatUniform;
+  uDappleAmount: ShaftFloatUniform;
+  uDappleScale: ShaftFloatUniform;
+  uRandomness: ShaftFloatUniform;
+  uLightDir: ShaftVec3Uniform;
+  uMoteColor: ShaftColorUniform;
+  uMoteOpacity: ShaftFloatUniform;
+}
+
+function updateCylinderRadiiInPlace(
+  geo: THREE.CylinderGeometry,
+  topRadius: number,
+  bottomRadius: number
+): void {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const segs = CUSTOM_RADIAL_SEGS;
+  // CylinderGeometry(openEnded=true, heightSegments=1) puts top ring [0..segs], bottom ring [segs+1..2*segs+1]
+  const slope = bottomRadius - topRadius;
+  const normLen = Math.hypot(1, slope);
+  const ny = slope / normLen;
+  const nr = 1 / normLen;
+  for (let i = 0; i <= segs; i++) {
+    const theta = (i / segs) * Math.PI * 2;
+    const sinT = Math.sin(theta);
+    const cosT = Math.cos(theta);
+    // Top ring (y = +0.5)
+    pos.setXYZ(i, sinT * topRadius, 0.5, cosT * topRadius);
+    nrm.setXYZ(i, sinT * nr, ny, cosT * nr);
+    // Bottom ring (y = -0.5)
+    const bIdx = segs + 1 + i;
+    pos.setXYZ(bIdx, sinT * bottomRadius, -0.5, cosT * bottomRadius);
+    nrm.setXYZ(bIdx, sinT * nr, ny, cosT * nr);
+  }
+  pos.needsUpdate = true;
+  nrm.needsUpdate = true;
+  geo.computeBoundingSphere();
+}
+
+const _cStart = new THREE.Vector3();
+const _cEnd = new THREE.Vector3();
+const _cDir = new THREE.Vector3();
+const _cMid = new THREE.Vector3();
+const _cQuat = new THREE.Quaternion();
+const _cRight = new THREE.Vector3();
+const _cFwd = new THREE.Vector3();
+const _cMoteLocal = new THREE.Vector3();
+const _cMoteWorld = new THREE.Vector3();
+const _cMoteScale = new THREE.Vector3();
+const _cMoteMatrix = new THREE.Matrix4();
+const _cMoteTint = new THREE.Color('#FFFBF0');
+const _cFallbackX = new THREE.Vector3(1, 0, 0);
+const _cFallbackZ = new THREE.Vector3(0, 0, 1);
+
+/**
+ * Renders any number of custom user-shaped volumetric light shafts (sun-linked OR drawn 3D line),
+ * plus an interactive preview line/rings while drawing Target -> Source in the viewport.
+ */
+export class StoryCustomShaftRig {
+  public readonly group = new THREE.Group();
+  private readonly shafts = new Map<string, CustomShaftInstance>();
+
+  // Interactive 2-click drawing preview visuals
+  public readonly previewGroup = new THREE.Group();
+  private readonly previewLineGeo: THREE.BufferGeometry;
+  private readonly previewLine: THREE.Line;
+  private readonly previewTargetRing: THREE.Mesh;
+  private readonly previewSourceRing: THREE.Mesh;
+  private readonly previewDisposables: Array<{ dispose: () => void }> = [];
+
+  constructor() {
+    this.group.name = 'StoryCustomShaftRig';
+    this.previewGroup.name = 'StoryShaftDrawPreview';
+    this.previewGroup.visible = false;
+
+    const linePositions = new Float32Array(6);
+    this.previewLineGeo = new THREE.BufferGeometry();
+    this.previewLineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+    const lineMat = new THREE.LineBasicMaterial({
+      color: '#F3C454',
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    });
+    this.previewLine = new THREE.Line(this.previewLineGeo, lineMat);
+    this.previewLine.renderOrder = 1002;
+    this.previewLine.frustumCulled = false;
+    this.previewGroup.add(this.previewLine);
+
+    const ringGeo = new THREE.RingGeometry(0.14, 0.24, 28);
+    ringGeo.rotateX(-Math.PI / 2);
+    const targetMat = new THREE.MeshBasicMaterial({
+      color: '#6EE7B7',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: false,
+    });
+    const sourceMat = new THREE.MeshBasicMaterial({
+      color: '#F3C454',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    });
+    this.previewTargetRing = new THREE.Mesh(ringGeo, targetMat);
+    this.previewTargetRing.renderOrder = 1003;
+    this.previewSourceRing = new THREE.Mesh(ringGeo, sourceMat);
+    this.previewSourceRing.renderOrder = 1003;
+    this.previewGroup.add(this.previewTargetRing, this.previewSourceRing);
+
+    this.previewDisposables.push(this.previewLineGeo, lineMat, ringGeo, targetMat, sourceMat);
+    this.group.add(this.previewGroup);
+  }
+
+  private buildShaftInstance(id: string): CustomShaftInstance {
+    const group = new THREE.Group();
+    group.name = `CustomLightShaft_${id}`;
+    const beamAnchor = new THREE.Group();
+    group.add(beamAnchor);
+
+    const uTime = uniform(0);
+    const uColor = uniform(new THREE.Color('#FFE6A8'));
+    const uIntensity = uniform(0.95);
+    const uFalloff = uniform(1.0);
+    const uEdgeSoftness = uniform(1.85);
+    const uDappleAmount = uniform(0.55);
+    const uDappleScale = uniform(4.5);
+    const uRandomness = uniform(0.45);
+    const uLightDir = uniform(new THREE.Vector3(0.4, 0.8, 0.4).normalize());
+    const uMoteColor = uniform(new THREE.Color('#FFF4D4'));
+    const uMoteOpacity = uniform(0.75);
+
+    const subShafts: CustomSubShaft[] = [];
+
+    for (let i = 0; i < CUSTOM_MAX_SUB_SHAFTS; i++) {
+      const sub = CUSTOM_SUB_OFFSETS[i];
+      const subGroup = new THREE.Group();
+      subGroup.visible = i === 0;
+      const shellDefs = i === 0 ? PRIMARY_SHELL_DEFS : SECONDARY_SHELL_DEFS;
+      const shells: CustomShaftShell[] = [];
+
+      for (let sIdx = 0; sIdx < shellDefs.length; sIdx++) {
+        const sDef = shellDefs[sIdx];
+        const geo = new THREE.CylinderGeometry(
+          0.45 * sDef.radiusFrac,
+          1.85 * sDef.radiusFrac,
+          1,
+          CUSTOM_RADIAL_SEGS,
+          1,
+          true
+        );
+        const mat = new MeshBasicNodeMaterial();
+        mat.transparent = true;
+        mat.depthWrite = false;
+        mat.depthTest = true;
+        mat.side = THREE.DoubleSide;
+        mat.blending = THREE.AdditiveBlending;
+
+        const uvCoord = uv();
+        const viewDir = normalize(positionView.negate());
+        const nV = normalize(normalView);
+
+        // Normalized Edge Softness slider (0 = crisp theatrical beam, 1 = ultra-soft mist)
+        const softNorm = clamp(uEdgeSoftness.sub(0.6).div(3.4), 0.0, 1.0);
+
+        // True silhouette zero-derivative feather so the physical outer edge melts to 0 before the rim
+        const ndotv = clamp(abs(dot(nV, viewDir)), 0.0, 1.0);
+        const rimShoulder = smoothstep(float(0.0), mix(float(0.05), float(0.5), softNorm), ndotv);
+        const edgeSoft = rimShoulder.mul(pow(ndotv, mix(float(0.55), float(3.4), softNorm)));
+
+        // Concentric Gaussian weight shift: high softness dims outer shells into a faint veil
+        // and gathers luminous volume inside so grass/terrain intersections lose harsh borders
+        const shellWeight = mix(float(sDef.crispWeight), float(sDef.softWeight), softNorm);
+
+        // Longitudinal falloff: uv.y = 1 at source (top), 0 at target (bottom)
+        // Both ends feather progressively wider as Edge Softness increases
+        const endFeather = mix(float(0.12), float(0.38), softNorm);
+        const topSoft = smoothstep(1.0, float(1.0).sub(endFeather), uvCoord.y);
+        const botSoft = smoothstep(0.0, endFeather, uvCoord.y);
+        const beamDecay = pow(clamp(uvCoord.y.mul(0.92).add(0.08), 0.0, 1.0), uFalloff.mul(0.75));
+        const verticalGrad = topSoft
+          .mul(botSoft)
+          .mul(mix(float(1.0), beamDecay, clamp(uFalloff.mul(0.55), 0.0, 1.0)));
+
+        // Seamless integer-harmonic dappled streaks (eliminates any uv.x = 0/1 vertical seam)
+        const streakAngle = uvCoord.x.mul(Math.PI * 2.0);
+        const s1 = sin(
+          streakAngle.mul(uDappleScale).add(sub.phase + sIdx * 0.41).add(uTime.mul(0.14).mul(uRandomness.add(0.25)))
+        )
+          .mul(0.5)
+          .add(0.5);
+        const s2 = cos(
+          streakAngle
+            .mul(uDappleScale.mul(2.0))
+            .sub(uvCoord.y.mul(2.8))
+            .add(sub.phase * 1.7 + sIdx * 0.67)
+            .sub(uTime.mul(0.1).mul(uRandomness.add(0.2)))
+        )
+          .mul(0.5)
+          .add(0.5);
+        const dappleRaw = pow(clamp(s1.mul(0.62).add(s2.mul(0.38)), 0.0, 1.0), 1.35);
+        const dappleMask = mix(float(1.0), float(0.18).add(dappleRaw.mul(1.12)), clamp(uDappleAmount, 0.0, 1.0));
+
+        // Organic drifting volumetric wisps driven by Randomness (also softens outer mist contour)
+        const wispA = sin(
+          positionWorld.y.mul(1.1).sub(uTime.mul(0.42)).add(positionWorld.x.mul(0.75)).add(sub.phase + sIdx * 0.5)
+        )
+          .mul(0.5)
+          .add(0.5);
+        const wispB = cos(
+          positionWorld.z.mul(0.95).add(uTime.mul(0.28)).sub(positionWorld.y.mul(0.65)).add(sub.phase * 2.1 + sIdx * 0.8)
+        )
+          .mul(0.5)
+          .add(0.5);
+        const wispAmt = clamp(uRandomness.add(softNorm.mul(0.25)), 0.0, 1.0);
+        const turbMask = mix(float(1.0), float(0.42).add(wispA.mul(wispB).mul(1.12)), wispAmt);
+
+        // Forward Mie scatter boost when camera looks across/towards light source
+        const camToFrag = normalize(positionWorld.sub(cameraPosition).add(vec3(0.0001)));
+        const cosTheta = dot(camToFrag, uLightDir);
+        const miePhase = float(0.72).add(pow(max(0.0, cosTheta.mul(0.5).add(0.5)), 2.8).mul(0.52));
+
+        // Smooth fade right in front of lens so camera inside beam doesn't clip harshly
+        const camDist = length(positionWorld.sub(cameraPosition));
+        const nearFade = smoothstep(0.55, 2.25, camDist);
+
+        // Soft volumetric lift compensated for concentric shell integration
+        const alpha = clamp(
+          edgeSoft
+            .mul(shellWeight)
+            .mul(verticalGrad)
+            .mul(dappleMask)
+            .mul(turbMask)
+            .mul(miePhase)
+            .mul(nearFade)
+            .mul(uIntensity)
+            .mul(sub.opacityScale * 0.34),
+          0.0,
+          0.42
+        );
+
+        mat.colorNode = uColor.mul(float(0.92).add(wispA.mul(uRandomness).mul(0.22)));
+        mat.opacityNode = alpha;
+
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.frustumCulled = false;
+        mesh.renderOrder = 14;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        subGroup.add(mesh);
+        shells.push({ mesh, geo, mat, radiusFrac: sDef.radiusFrac });
+      }
+
+      beamAnchor.add(subGroup);
+      subShafts.push({ group: subGroup, shells });
+    }
+
+    // Fine-to-thick optical dust motes (billboarded circular pinpoint/bokeh discs)
+    const moteGeo = new THREE.PlaneGeometry(1, 1);
+    const moteMat = new MeshBasicNodeMaterial();
+    moteMat.transparent = true;
+    moteMat.depthWrite = false;
+    moteMat.depthTest = true;
+    moteMat.side = THREE.DoubleSide;
+    moteMat.blending = THREE.AdditiveBlending;
+
+    const mUv = uv();
+    const mCentered = mUv.sub(vec2(0.5, 0.5)).mul(2.0);
+    const r2 = dot(mCentered, mCentered);
+    const crispCore = exp(r2.mul(-16.0));
+    const softHalo = exp(r2.mul(-5.0)).mul(smoothstep(1.0, 0.28, r2)).mul(0.55);
+    const twinkle = sin(uTime.mul(2.4).add(positionWorld.x.mul(5.7)).add(positionWorld.y.mul(4.3)).add(positionWorld.z.mul(5.1)))
+      .mul(0.38)
+      .add(0.62);
+    const mCamDist = length(positionWorld.sub(cameraPosition));
+    const mNearFade = smoothstep(0.3, 0.95, mCamDist);
+    const mFarFade = float(1.0).sub(smoothstep(14.0, 32.0, mCamDist));
+    moteMat.colorNode = mix(uMoteColor, vec3(1.0, 0.99, 0.96), crispCore);
+    moteMat.opacityNode = clamp(
+      crispCore.add(softHalo).mul(twinkle).mul(mNearFade).mul(mFarFade).mul(uMoteOpacity).mul(0.85),
+      0.0,
+      0.95
+    );
+
+    const motesMesh = new THREE.InstancedMesh(moteGeo, moteMat, CUSTOM_MOTE_MAX);
+    motesMesh.frustumCulled = false;
+    motesMesh.renderOrder = 15;
+    motesMesh.castShadow = false;
+    motesMesh.receiveShadow = false;
+    group.add(motesMesh);
+
+    const seedBase = id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0) * 13, 17);
+    const moteSeeds: CustomMoteSeed[] = [];
+    for (let i = 0; i < CUSTOM_MOTE_MAX; i++) {
+      const k = seedBase + i * 37;
+      moteSeeds.push({
+        heightFrac: 0.04 + hash01(k + 1) * 0.92,
+        radialFrac: Math.sqrt(hash01(k + 3)) * 0.96,
+        angle: hash01(k + 5) * Math.PI * 2,
+        // Much finer baseline so dustSize ~0.2-0.5 reads as crisp delicate floating specks!
+        size: 0.0065 + Math.pow(hash01(k + 7), 1.65) * 0.022,
+        speed: 0.35 + hash01(k + 11) * 0.95,
+        phaseX: hash01(k + 13) * Math.PI * 2,
+        phaseY: hash01(k + 17) * Math.PI * 2,
+        phaseZ: hash01(k + 19) * Math.PI * 2,
+        freqX: 0.45 + hash01(k + 23) * 0.95,
+        freqY: 0.3 + hash01(k + 29) * 0.85,
+        freqZ: 0.4 + hash01(k + 31) * 0.9,
+      });
+    }
+
+    const inst: CustomShaftInstance = {
+      group,
+      beamAnchor,
+      subShafts,
+      lastTopR: 0.45,
+      lastBotR: 1.85,
+      lastLen: -1,
+      lastRand: -1,
+      motesMesh,
+      moteGeo,
+      moteMat,
+      moteSeeds,
+      uTime,
+      uColor,
+      uIntensity,
+      uFalloff,
+      uEdgeSoftness,
+      uDappleAmount,
+      uDappleScale,
+      uRandomness,
+      uLightDir,
+      uMoteColor,
+      uMoteOpacity,
+    };
+    this.group.add(group);
+    return inst;
+  }
+
+  public updateDrawPreview(preview: ShaftDrawPreviewState | null): void {
+    if (!preview || !preview.active) {
+      this.previewGroup.visible = false;
+      return;
+    }
+    this.previewGroup.visible = true;
+    const target = preview.targetPos ?? preview.hoverPos;
+    const source = preview.step === 'source' ? preview.hoverPos : undefined;
+
+    if (target) {
+      this.previewTargetRing.visible = true;
+      this.previewTargetRing.position.set(target[0], target[1] + 0.03, target[2]);
+    } else {
+      this.previewTargetRing.visible = false;
+    }
+
+    if (target && source) {
+      this.previewSourceRing.visible = true;
+      this.previewSourceRing.position.set(source[0], source[1], source[2]);
+      const posAttr = this.previewLineGeo.getAttribute('position') as THREE.BufferAttribute;
+      posAttr.setXYZ(0, target[0], target[1], target[2]);
+      posAttr.setXYZ(1, source[0], source[1], source[2]);
+      posAttr.needsUpdate = true;
+      this.previewLine.visible = true;
+    } else {
+      this.previewSourceRing.visible = false;
+      this.previewLine.visible = false;
+    }
+  }
+
+  public update(
+    shaftDefs: readonly StoryLightShaft[] | undefined,
+    itemGroups: ReadonlyMap<string, { group: THREE.Group }>,
+    camera: THREE.Camera,
+    sunDirToLight: THREE.Vector3,
+    elapsedSec: number
+  ): void {
+    const defs = shaftDefs ?? [];
+    const activeIds = new Set<string>();
+    for (const d of defs) activeIds.add(d.id);
+
+    // Dispose removed shafts
+    for (const [id, inst] of this.shafts) {
+      if (!activeIds.has(id)) {
+        this.disposeInstance(inst);
+        this.shafts.delete(id);
+      }
+    }
+
+    const camQuat = camera.quaternion;
+
+    for (const def of defs) {
+      let inst = this.shafts.get(def.id);
+      if (!def.enabled || def.intensity <= 0.005) {
+        if (inst) inst.group.visible = false;
+        continue;
+      }
+      if (!inst) {
+        inst = this.buildShaftInstance(def.id);
+        this.shafts.set(def.id, inst);
+      }
+      inst.group.visible = true;
+
+      // Resolve target (bottom) and source (top) world endpoints
+      if (def.sourceMode === 'customLine') {
+        _cStart.set(def.targetPos[0], def.targetPos[1], def.targetPos[2]);
+        _cEnd.set(def.sourcePos[0], def.sourcePos[1], def.sourcePos[2]);
+        _cDir.subVectors(_cEnd, _cStart);
+        if (_cDir.lengthSq() < 0.05) {
+          _cDir.set(0, Math.max(1, def.length || 6), 0);
+          _cEnd.copy(_cStart).add(_cDir);
+        }
+      } else {
+        const anchorEntry = def.anchorItemId ? itemGroups.get(def.anchorItemId) : undefined;
+        if (anchorEntry) {
+          _cStart.set(
+            anchorEntry.group.position.x,
+            anchorEntry.group.position.y,
+            anchorEntry.group.position.z
+          );
+        } else {
+          _cStart.set(def.targetPos[0], def.targetPos[1], def.targetPos[2]);
+        }
+        _cDir.copy(sunDirToLight);
+        if (_cDir.lengthSq() < 0.01) _cDir.set(0.4, 0.85, 0.35);
+        _cDir.normalize();
+        const len = Math.max(1.5, def.length || 12);
+        _cEnd.copy(_cStart).addScaledVector(_cDir, len);
+      }
+
+      const shaftLen = Math.max(0.8, _cDir.length());
+      _cDir.normalize();
+      _cMid.copy(_cStart).addScaledVector(_cDir, shaftLen * 0.5);
+      _cQuat.setFromUnitVectors(_upAxis, _cDir);
+
+      inst.beamAnchor.position.copy(_cMid);
+      inst.beamAnchor.quaternion.copy(_cQuat);
+      inst.beamAnchor.scale.set(1, shaftLen, 1);
+
+      // Update uniforms
+      inst.uTime.value = elapsedSec;
+      inst.uColor.value.set(def.color || '#FFE6A8');
+      inst.uIntensity.value = THREE.MathUtils.clamp(def.intensity, 0, 2.5);
+      inst.uFalloff.value = THREE.MathUtils.clamp(def.falloff ?? 1.0, 0.15, 3.0);
+      inst.uEdgeSoftness.value = THREE.MathUtils.clamp(def.edgeSoftness ?? 1.85, 0.35, 4.5);
+      inst.uDappleAmount.value = THREE.MathUtils.clamp(def.dappleAmount ?? 0.55, 0, 1);
+      // Integer-locked dapple scale ensures seamless 360° wrapping with zero vertical UV seam
+      inst.uDappleScale.value = Math.max(1, Math.round(THREE.MathUtils.clamp(def.dappleScale ?? 4, 1, 14)));
+      inst.uRandomness.value = THREE.MathUtils.clamp(def.randomness ?? 0.45, 0, 1);
+      inst.uLightDir.value.copy(_cDir);
+
+      const topR = Math.max(0.05, def.sourceRadius ?? 0.45);
+      const botR = Math.max(0.08, def.targetRadius ?? 1.85);
+      const count = THREE.MathUtils.clamp(Math.round(def.shaftCount ?? 1), 1, CUSTOM_MAX_SUB_SHAFTS);
+      const rand = THREE.MathUtils.clamp(def.randomness ?? 0.45, 0, 1);
+
+      const radiiDirty =
+        Math.abs(topR - inst.lastTopR) > 0.005 ||
+        Math.abs(botR - inst.lastBotR) > 0.005 ||
+        Math.abs(rand - inst.lastRand) > 0.01;
+
+      for (let i = 0; i < CUSTOM_MAX_SUB_SHAFTS; i++) {
+        const subShaft = inst.subShafts[i];
+        subShaft.group.visible = i < count;
+        if (!subShaft.group.visible) continue;
+        const sub = CUSTOM_SUB_OFFSETS[i];
+        const spread = Math.max(botR, topR) * (0.42 + rand * 0.65);
+        subShaft.group.position.set(sub.offX * spread, 0, sub.offZ * spread);
+        if (radiiDirty || inst.lastLen < 0) {
+          const rScale = i === 0 ? 1.0 : sub.rScale * (0.85 + rand * 0.3);
+          for (const shell of subShaft.shells) {
+            updateCylinderRadiiInPlace(
+              shell.geo,
+              topR * rScale * shell.radiusFrac,
+              botR * rScale * shell.radiusFrac
+            );
+          }
+        }
+      }
+      inst.lastTopR = topR;
+      inst.lastBotR = botR;
+      inst.lastLen = shaftLen;
+      inst.lastRand = rand;
+
+      // Dust motes (fine specks to lush bokeh, randomly flying inside or around the shaft)
+      const dustOn = Boolean(def.dustEnabled && (def.dustDensity ?? 0) > 0.01);
+      inst.motesMesh.visible = dustOn;
+      if (dustOn) {
+        const density = THREE.MathUtils.clamp(def.dustDensity ?? 0.85, 0.05, 2.0);
+        const sizeMul = THREE.MathUtils.clamp(def.dustSize ?? 0.38, 0.12, 2.2);
+        const speedMul = THREE.MathUtils.clamp(def.dustSpeed ?? 0.55, 0, 3.0);
+        const driftRand = THREE.MathUtils.clamp(def.dustRandomness ?? 0.7, 0, 2.5);
+        const confine = def.dustConfineToShaft !== false;
+
+        inst.uMoteColor.value.set(def.color || '#FFE6A8').lerp(_cMoteTint, 0.45);
+        inst.uMoteOpacity.value = THREE.MathUtils.clamp(0.45 + density * 0.35, 0.25, 1.0);
+
+        const activeMotes = Math.min(
+          CUSTOM_MOTE_MAX,
+          Math.max(12, Math.round(CUSTOM_MOTE_MAX * Math.min(1, density / 1.4)))
+        );
+        inst.motesMesh.count = activeMotes;
+
+        // Orthonormal basis perpendicular to shaft axis
+        const refAxis = Math.abs(_cDir.y) > 0.92 ? _cFallbackX : _cFallbackZ;
+        _cRight.crossVectors(_cDir, refAxis).normalize();
+        _cFwd.crossVectors(_cRight, _cDir).normalize();
+
+        for (let i = 0; i < activeMotes; i++) {
+          const s = inst.moteSeeds[i];
+          const t = elapsedSec * s.speed * speedMul;
+          const h = s.heightFrac;
+          const baseRadiusAtH = THREE.MathUtils.lerp(botR, topR, h);
+          const spanScale = confine ? (count > 1 ? 1.45 : 0.98) : 2.8;
+          const rad = baseRadiusAtH * s.radialFrac * spanScale;
+
+          const wobbleX = Math.sin(t * s.freqX + s.phaseX) * 0.16 * driftRand * Math.max(0.4, baseRadiusAtH);
+          const wobbleZ = Math.cos(t * s.freqZ + s.phaseZ) * 0.16 * driftRand * Math.max(0.4, baseRadiusAtH);
+          const wobbleY = Math.sin(t * s.freqY + s.phaseY) * 0.22 * driftRand;
+
+          const lx = Math.cos(s.angle + t * 0.08 * driftRand) * rad + wobbleX;
+          const lz = Math.sin(s.angle + t * 0.08 * driftRand) * rad + wobbleZ;
+          const ly = h * shaftLen + wobbleY;
+
+          _cMoteLocal.set(lx, ly, lz);
+          _cMoteWorld
+            .copy(_cStart)
+            .addScaledVector(_cDir, THREE.MathUtils.clamp(_cMoteLocal.y, 0.05, shaftLen - 0.05))
+            .addScaledVector(_cRight, _cMoteLocal.x)
+            .addScaledVector(_cFwd, _cMoteLocal.z);
+
+          const twinkleScale = s.size * sizeMul * (0.8 + 0.3 * Math.sin(t * 1.9 + s.phaseX));
+          _cMoteScale.set(twinkleScale, twinkleScale, twinkleScale);
+          _cMoteMatrix.compose(_cMoteWorld, camQuat, _cMoteScale);
+          inst.motesMesh.setMatrixAt(i, _cMoteMatrix);
+        }
+        inst.motesMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
+
+  private disposeInstance(inst: CustomShaftInstance): void {
+    this.group.remove(inst.group);
+    for (const subShaft of inst.subShafts) {
+      for (const shell of subShaft.shells) {
+        shell.geo.dispose();
+        shell.mat.dispose();
+      }
+    }
+    inst.moteGeo.dispose();
+    inst.moteMat.dispose();
+  }
+
+  public dispose(): void {
+    for (const inst of this.shafts.values()) {
+      this.disposeInstance(inst);
+    }
+    this.shafts.clear();
+    for (const d of this.previewDisposables) d.dispose();
   }
 }

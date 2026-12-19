@@ -3569,6 +3569,8 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               immerseTorchOn={immerseTorchOn}
               onExitImmerse={() => setImmerseActive(false)}
               storyWorldBridge={store.storyWorldBridge}
+              pendingStoryCam={store.pendingWorldCameraPose}
+              onConsumePendingStoryCam={store.consumePendingWorldCameraPose}
               customAssets={store.customAssets}
               selectedEntityID={store.selectedEntityID}
               playerPin={store.playFromPoint}

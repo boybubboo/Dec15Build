@@ -53,7 +53,7 @@ interface StoryLeftPanelProps {
   activeCharacter: StorySceneItem | null;
   transformTool: StoryTransformTool;
   onSelectTransformTool: (tool: StoryTransformTool) => void;
-  onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera', shouldFocus?: boolean) => void;
   onToggleVisibility: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
   onToggleShowCameraIcons?: () => void;
   onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
@@ -106,6 +106,8 @@ interface StoryLeftPanelProps {
   ) => void;
   onApplyLookPreset: (presetId: string) => void;
   onUpdateLook: (patch: Partial<StoryLookSettings>) => void;
+  onUpdateLight?: (id: string, patch: Partial<import('../../types/maker').StoryLightItem>) => void;
+  onApplySunPreset?: (azimuthDeg: number, elevationDeg: number) => void;
   onApplyCameraFraming: (preset: StoryCameraFramingPreset) => void;
   onChangeActiveFov: (fov: number) => void;
   activeViewportFov: number;
@@ -213,6 +215,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onUpdateHandPose: _onUpdateHandPose,
   onApplyLookPreset,
   onUpdateLook,
+  onUpdateLight,
+  onApplySunPreset,
   onApplyCameraFraming,
   onChangeActiveFov,
   activeViewportFov,
@@ -367,6 +371,16 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onLoadStorySet={onLoadStorySet}
             onDeleteStorySet={onDeleteStorySet}
             onResetAnimationKeepSet={onResetAnimationKeepSet}
+            onToggleSoloLight={(lightId) => {
+              const turningOn = sceneState.look.soloLightId !== lightId;
+              const target = sceneState.lights.find((l) => l.id === lightId);
+              if (turningOn && target && !target.visible && onUpdateLight) {
+                onUpdateLight(lightId, { visible: true });
+              }
+              onUpdateLook({
+                soloLightId: turningOn ? lightId : null,
+              });
+            }}
           />
         )}
 
@@ -468,6 +482,9 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             activeViewportFov={activeViewportFov}
             onApplyLookPreset={onApplyLookPreset}
             onUpdateLook={onUpdateLook}
+            onUpdateLight={onUpdateLight}
+            onApplySunPreset={onApplySunPreset}
+            onSelectLight={(id) => onSelectAndFocus(id, 'light')}
             onApplyCameraFraming={onApplyCameraFraming}
             onChangeActiveFov={onChangeActiveFov}
           />

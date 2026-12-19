@@ -20,6 +20,7 @@ import type {
   StoryCinemaPresetId,
   StoryHandPose,
   StoryLightItem,
+  StoryLightShaft,
   StoryLookSettings,
   StoryMotionChainStep,
   StoryPbrChannelPreview,
@@ -61,6 +62,10 @@ import type {
   StoryStillPreviewResult,
 } from '../../three/story/storyCinemaExport';
 import { StoryRightSceneItemSection } from './rightPanel/StoryRightSceneItemSection';
+import {
+  StoryLightShaftSection,
+  type StoryShaftDrawState,
+} from './rightPanel/StoryLightShaftSection';
 import {
   StoryRightAnimLayerSection,
   StoryRightBeatSection,
@@ -186,6 +191,12 @@ interface StoryRightPanelProps {
   onStartVideoRender?: () => void;
   onCancelVideoRender?: () => void;
   onClearRenderResult?: () => void;
+  shaftDrawState?: StoryShaftDrawState | null;
+  onAddLightShaftForCharacter?: (charId: string) => void;
+  onUpdateLightShaft?: (id: string, patch: Partial<StoryLightShaft>) => void;
+  onDeleteLightShaft?: (id: string) => void;
+  onStartDrawLightShaft?: (shaftId: string) => void;
+  onCancelDrawLightShaft?: () => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -279,6 +290,12 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onStartVideoRender,
   onCancelVideoRender,
   onClearRenderResult,
+  shaftDrawState = null,
+  onAddLightShaftForCharacter,
+  onUpdateLightShaft,
+  onDeleteLightShaft,
+  onStartDrawLightShaft,
+  onCancelDrawLightShaft,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [smoothStrength, setSmoothStrength] = useState(
@@ -485,26 +502,45 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             )}
 
             {resolvedContext?.kind === 'sceneItem' && sceneItem && (
-              <StoryRightSceneItemSection
-                sceneState={sceneState}
-                sceneItem={sceneItem}
-                characters={characters}
-                nonAudioTargets={nonAudioTargets}
-                audioClips={audioClips}
-                smoothStrength={smoothStrength}
-                onChangeSmoothStrength={setSmoothStrength}
-                onUpdateSceneItem={onUpdateSceneItem}
-                onSelectPuppetPart={onSelectPuppetPart}
-                onBakePropPhysics={onBakePropPhysics}
-                onSmoothItemPath={onSmoothItemPath}
-                onDropItemToSurface={onDropItemToSurface}
-                onQuickWalkToTarget={onQuickWalkToTarget}
-                onQuickSitOnProp={onQuickSitOnProp}
-                onQuickConverseOverlay={onQuickConverseOverlay}
-                onOpenPinPathPlanner={onOpenPinPathPlanner}
-                inspectItemPbrChannels={inspectItemPbrChannels}
-                inspectItemPbrMaterials={inspectItemPbrMaterials}
-              />
+              <>
+                <StoryRightSceneItemSection
+                  sceneState={sceneState}
+                  sceneItem={sceneItem}
+                  characters={characters}
+                  nonAudioTargets={nonAudioTargets}
+                  audioClips={audioClips}
+                  smoothStrength={smoothStrength}
+                  onChangeSmoothStrength={setSmoothStrength}
+                  onUpdateSceneItem={onUpdateSceneItem}
+                  onSelectPuppetPart={onSelectPuppetPart}
+                  onBakePropPhysics={onBakePropPhysics}
+                  onSmoothItemPath={onSmoothItemPath}
+                  onDropItemToSurface={onDropItemToSurface}
+                  onQuickWalkToTarget={onQuickWalkToTarget}
+                  onQuickSitOnProp={onQuickSitOnProp}
+                  onQuickConverseOverlay={onQuickConverseOverlay}
+                  onOpenPinPathPlanner={onOpenPinPathPlanner}
+                  inspectItemPbrChannels={inspectItemPbrChannels}
+                  inspectItemPbrMaterials={inspectItemPbrMaterials}
+                />
+                {sceneItem.kind === 'character' &&
+                  onAddLightShaftForCharacter &&
+                  onUpdateLightShaft &&
+                  onDeleteLightShaft &&
+                  onStartDrawLightShaft &&
+                  onCancelDrawLightShaft && (
+                    <StoryLightShaftSection
+                      characterItem={sceneItem}
+                      shafts={sceneState.lightShafts ?? []}
+                      shaftDrawState={shaftDrawState}
+                      onAddShaftForCharacter={onAddLightShaftForCharacter}
+                      onUpdateShaft={onUpdateLightShaft}
+                      onDeleteShaft={onDeleteLightShaft}
+                      onStartDrawShaft={onStartDrawLightShaft}
+                      onCancelDrawShaft={onCancelDrawLightShaft}
+                    />
+                  )}
+              </>
             )}
           </>
         )}
@@ -558,6 +594,17 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         {!faceStudioActive && resolvedContext?.kind === 'light' && sceneLight && (
           <StoryRightLightSection
             sceneLight={sceneLight}
+            characterItems={characters}
+            soloLightId={sceneState.look.soloLightId ?? null}
+            onToggleSoloLight={
+              onUpdateLook
+                ? (lightId) =>
+                    onUpdateLook({
+                      soloLightId:
+                        sceneState.look.soloLightId === lightId ? null : lightId,
+                    })
+                : undefined
+            }
             onUpdateLight={onUpdateLight}
           />
         )}

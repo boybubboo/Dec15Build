@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  Focus,
   FolderOpen,
   Lightbulb,
   Link2,
@@ -50,7 +51,7 @@ export interface StoryLeftSceneTabProps {
   modifyContext: StoryModifyContext;
   onChangeTab: (tab: StoryLeftTab) => void;
   onChangeAssetTab: (tab: AssetCategoryTab) => void;
-  onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera', shouldFocus?: boolean) => void;
   onToggleVisibility: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
   onToggleShowCameraIcons?: () => void;
   onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
@@ -71,6 +72,7 @@ export interface StoryLeftSceneTabProps {
   onLoadStorySet?: (setId: string, clearAnimation?: boolean) => void;
   onDeleteStorySet?: (setId: string) => void;
   onResetAnimationKeepSet?: () => void;
+  onToggleSoloLight?: (lightId: string) => void;
 }
 
 export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
@@ -96,6 +98,7 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
   onLoadStorySet,
   onDeleteStorySet,
   onResetAnimationKeepSet,
+  onToggleSoloLight,
 }) => {
   const [sceneFilter, setSceneFilter] = useState<SceneFilterKind>('all');
   const [sceneSearch, setSceneSearch] = useState('');
@@ -161,6 +164,8 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
       propItem?: StorySceneItem;
       camIsLive?: boolean;
       onCamView?: () => void;
+      isSolo?: boolean;
+      onToggleSolo?: () => void;
     }
   ) => {
     const isSelected = selectedIds.includes(id);
@@ -236,6 +241,36 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
               {opts.camIsLive ? 'Live' : 'View'}
             </button>
           )}
+          {opts?.onToggleSolo && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                opts.onToggleSolo?.();
+              }}
+              title={opts.isSolo ? `Exit solo on ${label}` : `Solo ${label} (mute all other lights)`}
+              aria-label={opts.isSolo ? `Exit solo on ${label}` : `Solo ${label}`}
+              className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase border mr-0.5 ${
+                opts.isSolo
+                  ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+                  : 'bg-[#15251B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+              }`}
+            >
+              S
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectAndFocus(id, kind, true);
+            }}
+            title={`Frame ${label} in camera view`}
+            aria-label={`Frame ${label} in camera view`}
+            className="p-1 rounded-md text-slate-500 dark:text-[#9CB0A3] hover:text-[#F3C454]"
+          >
+            <Focus size={13} />
+          </button>
           <button
             type="button"
             onClick={(e) => {
@@ -480,13 +515,24 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
             <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
               Lights ({lights.length})
             </span>
-            <button
-              type="button"
-              onClick={onAddLight}
-              className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
-            >
-              + Add Light
-            </button>
+            <div className="flex items-center gap-2">
+              {sceneState.look.soloLightId && onToggleSoloLight && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSoloLight(sceneState.look.soloLightId!)}
+                  className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-[#F3C454] text-[#171C18] border border-[#171C18]"
+                >
+                  Exit Solo
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onAddLight}
+                className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+              >
+                + Add Light
+              </button>
+            </div>
           </div>
           <div className="space-y-1.5">
             {lights.map((l) =>
@@ -498,7 +544,11 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                 <Lightbulb size={14} />,
                 l.visible,
                 Boolean(l.locked),
-                { canDelete: lights.length > 1 }
+                {
+                  canDelete: lights.length > 1,
+                  isSolo: sceneState.look.soloLightId === l.id,
+                  onToggleSolo: onToggleSoloLight ? () => onToggleSoloLight(l.id) : undefined,
+                }
               )
             )}
           </div>

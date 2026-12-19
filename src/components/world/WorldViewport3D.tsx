@@ -408,6 +408,9 @@ interface WorldViewport3DProps {
   onExitImmerse?: () => void;
   /** Optional Story Mode live set-design bridge showing Story cast stand-ins & Story camera framing. */
   storyWorldBridge?: StoryWorldBridgeState | null;
+  /** Automatic Story -> World camera pose sync when switching tabs directly. */
+  pendingStoryCam?: { camera: StoryWorldBridgeState['camera']; nonce: number } | null;
+  onConsumePendingStoryCam?: () => void;
 }
 
 export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
@@ -475,6 +478,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   immerseTorchOn = false,
   onExitImmerse,
   storyWorldBridge = null,
+  pendingStoryCam = null,
+  onConsumePendingStoryCam,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const defaultTreePrefs = useDefaultTreeStyles();
@@ -6096,6 +6101,39 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       });
     }
   }, [storyWorldBridge?.active, storyWorldBridge?.cameraSyncNonce, worldEditorScope]);
+
+  // Automatically match current Story Mode camera framing when switching to World via top tab bar
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs || !pendingStoryCam) return;
+    if (worldEditorScope === 'worldMap') return;
+    const syncedCam = resolveReturnedStoryCameraPose(pendingStoryCam.camera, level);
+    refs.flyActive = false;
+    refs.camera.position.set(
+      syncedCam.position[0],
+      syncedCam.position[1],
+      syncedCam.position[2]
+    );
+    refs.controls.target.set(
+      syncedCam.target[0],
+      syncedCam.target[1],
+      syncedCam.target[2]
+    );
+    refs.camera.fov = Math.max(18, Math.min(100, syncedCam.fov || 48));
+    refs.camera.updateProjectionMatrix();
+    refs.controls.minDistance = 1.0;
+    const prevDamp = refs.controls.enableDamping;
+    refs.controls.enableDamping = false;
+    refs.controls.update();
+    refs.controls.enableDamping = prevDamp;
+    if (refs.lastFramedEnvKey) {
+      savedCameraPoseMap.set(refs.lastFramedEnvKey, {
+        pos: [syncedCam.position[0], syncedCam.position[1], syncedCam.position[2]],
+        target: [syncedCam.target[0], syncedCam.target[1], syncedCam.target[2]],
+      });
+    }
+    onConsumePendingStoryCam?.();
+  }, [pendingStoryCam, worldEditorScope, level, onConsumePendingStoryCam]);
 
   // Toggle Story cast stand-in visibility cleanly without rebuilding meshes
   useEffect(() => {

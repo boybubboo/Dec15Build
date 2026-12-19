@@ -430,7 +430,9 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                 type="button"
                 onClick={() => {
                   const defaultCat: LoadSaveHubCategory =
-                    store.selectedTab === 'motion'
+                    store.selectedTab === 'story'
+                      ? 'animation'
+                      : store.selectedTab === 'motion'
                       ? 'character'
                       : store.selectedTab === 'world'
                       ? 'world'
