@@ -468,6 +468,7 @@ export interface RigPreviewStageProps {
   springBoneDrawMode?: boolean;
   springBoneDrawSegments?: number;
   selectedSpringChainId?: string | null;
+  selectedSpringJointIndex?: number | null;
   springResetNonce?: number;
   showSpringBoneHandles?: boolean;
   onCreateSpringBoneChain?: (
@@ -475,6 +476,7 @@ export interface RigPreviewStageProps {
     anchorBinding?: AnchorBoneBinding
   ) => void;
   onSelectSpringBoneChain?: (chainId: string | null) => void;
+  onSelectSpringBoneJoint?: (jointIndex: number | null) => void;
   onUpdateSpringBoneJoint?: (
     chainId: string,
     jointIndex: number,
@@ -568,10 +570,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   springBoneDrawMode = false,
   springBoneDrawSegments = 4,
   selectedSpringChainId = null,
+  selectedSpringJointIndex = null,
   springResetNonce = 0,
   showSpringBoneHandles = false,
   onCreateSpringBoneChain,
   onSelectSpringBoneChain,
+  onSelectSpringBoneJoint,
   onUpdateSpringBoneJoint,
   onCancelSpringBoneDrawMode,
 }) => {
@@ -653,10 +657,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     springBoneDrawMode,
     springBoneDrawSegments,
     selectedSpringChainId,
+    selectedSpringJointIndex,
     springResetNonce,
     showSpringBoneHandles,
     onCreateSpringBoneChain,
     onSelectSpringBoneChain,
+    onSelectSpringBoneJoint,
     onUpdateSpringBoneJoint,
     onCancelSpringBoneDrawMode,
   });
@@ -731,10 +737,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     springBoneDrawMode,
     springBoneDrawSegments,
     selectedSpringChainId,
+    selectedSpringJointIndex,
     springResetNonce,
     showSpringBoneHandles,
     onCreateSpringBoneChain,
     onSelectSpringBoneChain,
+    onSelectSpringBoneJoint,
     onUpdateSpringBoneJoint,
     onCancelSpringBoneDrawMode,
   };
@@ -1917,6 +1925,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             if (chainId && typeof jointIndex === 'number') {
               selectedSpringJoint = { chainId, jointIndex };
               cur.onSelectSpringBoneChain?.(chainId);
+              cur.onSelectSpringBoneJoint?.(jointIndex);
               if (springMeshesDirty) {
                 refs.springRuntime.restoreAllMeshes();
                 refs.springRuntime.resetAll();
@@ -2710,7 +2719,24 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             refs.springRuntime.resetAll();
             springMeshesDirty = false;
           }
-          if (selectedSpringJoint && selectedSpringJoint.chainId !== cur.selectedSpringChainId) {
+          if (
+            cur.selectedSpringChainId &&
+            typeof cur.selectedSpringJointIndex === 'number' &&
+            cur.selectedSpringJointIndex >= 0
+          ) {
+            if (
+              !selectedSpringJoint ||
+              selectedSpringJoint.chainId !== cur.selectedSpringChainId ||
+              selectedSpringJoint.jointIndex !== cur.selectedSpringJointIndex
+            ) {
+              selectedSpringJoint = {
+                chainId: cur.selectedSpringChainId,
+                jointIndex: cur.selectedSpringJointIndex,
+              };
+            }
+          } else if (cur.onSelectSpringBoneJoint) {
+            selectedSpringJoint = null;
+          } else if (selectedSpringJoint && selectedSpringJoint.chainId !== cur.selectedSpringChainId) {
             selectedSpringJoint = null;
           }
           const shouldSimSpring = Boolean(
@@ -2734,10 +2760,19 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             springMeshesDirty = false;
           }
 
-          const showSpringOverlayNow = Boolean(
-            cur.showSpringBoneHandles || cur.springBoneDrawMode
+          const isBounceMotionPlaying = Boolean(
+            shouldSimSpring &&
+              cur.previewSlot !== 'idle' &&
+              !cur.springBoneDrawMode &&
+              !springHandleDrag &&
+              !springGizmoDragging
           );
-          refs.springOverlay.rootGroup.visible = showSpringOverlayNow;
+          const showSpringHandlesNow = Boolean(
+            cur.showSpringBoneHandles && !isBounceMotionPlaying
+          );
+          const showSpringOverlayNow = Boolean(
+            showSpringHandlesNow || cur.springBoneDrawMode
+          );
           if (showSpringOverlayNow) {
             _springScaleVec.setFromMatrixScale(inst.group.matrixWorld);
             const avgCharScale = Math.max(
@@ -2768,9 +2803,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             }
             refs.springOverlay.syncChains(
               overlayEntries,
-              Boolean(cur.showSpringBoneHandles),
+              showSpringHandlesNow,
               !shouldSimSpring
             );
+          } else {
+            hoveredSpringJoint = null;
+            refs.springOverlay.syncChains([], false, false);
           }
 
           const faceGizmoObj =
@@ -2795,7 +2833,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               inst.proceduralRig?.getProceduralFaceRig().isEnabled()
           );
           const selectedSpringChainObj =
-            cur.showSpringBoneHandles &&
+            showSpringHandlesNow &&
             !cur.springBoneDrawMode &&
             !enableFaceGizmo &&
             !enablePinSculptGizmo &&

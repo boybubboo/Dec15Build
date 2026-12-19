@@ -152,6 +152,7 @@ interface StoryLeftPanelProps {
   onSelectSpringBoneChain?: (charId: string, chainId: string) => void;
   onToggleSpringBoneVisibility?: (charId: string, chainId: string) => void;
   onDeleteSpringBoneChain?: (charId: string, chainId: string) => void;
+  onCloseSpringBonesSection?: () => void;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
@@ -258,6 +259,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onSelectSpringBoneChain,
   onToggleSpringBoneVisibility,
   onDeleteSpringBoneChain,
+  onCloseSpringBonesSection,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [assetTab, setAssetTab] = useState<AssetCategoryTab>('all');
@@ -436,6 +438,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onSelectSpringBoneChain={onSelectSpringBoneChain}
             onToggleSpringBoneVisibility={onToggleSpringBoneVisibility}
             onDeleteSpringBoneChain={onDeleteSpringBoneChain}
+            onCloseSpringBonesSection={onCloseSpringBonesSection}
           />
         )}
 

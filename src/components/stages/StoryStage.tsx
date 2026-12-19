@@ -193,6 +193,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [previewShotProgress, setPreviewShotProgress] = useState<number>(0);
   const [viewportPreviewSource, setViewportPreviewSource] = useState<'main' | 'shot'>('main');
   const [springBoneDrawMode, setSpringBoneDrawMode] = useState<boolean>(false);
+  const [selectedSpringJointIndex, setSelectedSpringJointIndex] = useState<number | null>(null);
   const [springBoneDrawSegments, setSpringBoneDrawSegments] = useState<number>(4);
   const [springResetNonce, setSpringResetNonce] = useState<number>(0);
 
@@ -250,6 +251,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       );
       setSelectedIds([charId]);
       setModifyContext({ kind: 'springBoneChain', itemId: charId, chainId });
+      setSelectedSpringJointIndex(null);
     },
     [updateStoryScene]
   );
@@ -258,6 +260,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setSpringBoneDrawMode(false);
     setSelectedIds([charId]);
     setModifyContext({ kind: 'springBoneChain', itemId: charId, chainId });
+    setSelectedSpringJointIndex(null);
   }, []);
 
   const handleUpdateSpringBoneChain = useCallback(
@@ -376,6 +379,20 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     },
     [updateStoryScene]
   );
+
+  const handleExitSpringBoneEdit = useCallback(() => {
+    setSpringBoneDrawMode(false);
+    setSelectedSpringJointIndex(null);
+    setModifyContext((prev) =>
+      prev?.kind === 'springBoneChain' ? { kind: 'sceneItem', itemId: prev.itemId } : prev
+    );
+  }, []);
+
+  useEffect(() => {
+    if (leftTab !== 'animate') {
+      handleExitSpringBoneEdit();
+    }
+  }, [leftTab, handleExitSpringBoneEdit]);
   const storyboardDraft = sceneState.storyboardDraft ?? { scriptText: '', shots: [] };
   const activeStoryboardShot =
     leftTab === 'storyboard' && selectedStoryboardShotId
@@ -573,6 +590,12 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   // Motion chain & speech preview live playback state
   const [isPlayingChain, setIsPlayingChain] = useState(false);
+
+  useEffect(() => {
+    if (isPlaying || isPlayingChain) {
+      setSpringBoneDrawMode(false);
+    }
+  }, [isPlaying, isPlayingChain]);
   const [isSpeakingPreview, setIsSpeakingPreview] = useState(false);
   const [speakingTargetId, setSpeakingTargetId] = useState<string | null>(null);
   const [speakingMouth, setSpeakingMouth] = useState<Partial<MouthShape> | null>(null);
@@ -4458,6 +4481,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onSelectSpringBoneChain={handleSelectSpringBoneChain}
               onToggleSpringBoneVisibility={handleToggleSpringBoneVisibility}
               onDeleteSpringBoneChain={handleDeleteSpringBoneChain}
+              onCloseSpringBonesSection={handleExitSpringBoneEdit}
             />
           )}
 
@@ -4514,9 +4538,11 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             selectedSpringChainId={
               modifyContext?.kind === 'springBoneChain' ? modifyContext.chainId : null
             }
+            selectedSpringJointIndex={selectedSpringJointIndex}
             springResetNonce={springResetNonce}
             onCreateSpringBoneChain={handleCreateSpringBoneChain}
             onSelectSpringBoneChain={handleSelectSpringBoneChain}
+            onSelectSpringBoneJoint={setSelectedSpringJointIndex}
             onUpdateSpringBoneJoint={handleUpdateSpringBoneJoint}
             onCancelSpringBoneDrawMode={() => setSpringBoneDrawMode(false)}
             onHeadPuppetViewportClick={(action) => {
@@ -4778,9 +4804,12 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onAddStoryboardShotToTimeline={handleAddStoryboardShotToTimeline}
               transformTool={transformTool}
               onChangeTransformTool={setTransformTool}
+              selectedSpringJointIndex={selectedSpringJointIndex}
+              onSelectSpringBoneJoint={setSelectedSpringJointIndex}
               onUpdateSpringBoneChain={handleUpdateSpringBoneChain}
               onResetSpringBoneChain={handleResetSpringBoneChain}
               onDeleteSpringBoneChain={handleDeleteSpringBoneChain}
+              onDoneEditingSpringBone={handleExitSpringBoneEdit}
               onTogglePreviewStoryboardShot={() => {
                 setViewportPreviewSource('shot');
                 setIsPreviewingStoryboardShot((p) => {

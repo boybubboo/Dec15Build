@@ -133,8 +133,8 @@ const _waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -IslandTerrain.w
 const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 
-function createConformedRingLine(segments: number, colorHex: number, opacity: number): THREE.LineLoop {
-  const positions = new Float32Array(segments * 3);
+function createConformedRingLine(segments: number, colorHex: number, opacity: number): THREE.Line {
+  const positions = new Float32Array((segments + 1) * 3);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const mat = new THREE.LineBasicMaterial({
@@ -144,7 +144,7 @@ function createConformedRingLine(segments: number, colorHex: number, opacity: nu
     depthTest: true,
     depthWrite: false,
   });
-  const line = new THREE.LineLoop(geo, mat);
+  const line = new THREE.Line(geo, mat);
   line.frustumCulled = false;
   line.renderOrder = 18;
   return line;
@@ -405,8 +405,8 @@ export class InGameWorldBuilderRuntime {
   private readonly onSyncWorldLevel: (nextTerrain: TerrainData, nextFxEntities: LevelEntity[]) => void;
 
   private readonly overlayGroup: THREE.Group;
-  private readonly outerRing: THREE.LineLoop;
-  private readonly innerRing: THREE.LineLoop;
+  private readonly outerRing: THREE.Line;
+  private readonly innerRing: THREE.Line;
   private readonly outerGlowRibbon: THREE.Mesh;
   private readonly outerHaloRibbon: THREE.Mesh;
   private readonly glowCoreTexture: THREE.CanvasTexture;
@@ -1913,7 +1913,7 @@ export class InGameWorldBuilderRuntime {
   }
 
   private conformRingVertices(
-    line: THREE.LineLoop,
+    line: THREE.Line,
     segments: number,
     cx: number,
     cz: number,
@@ -1922,8 +1922,8 @@ export class InGameWorldBuilderRuntime {
   ): void {
     const posAttr = line.geometry.getAttribute('position') as THREE.BufferAttribute;
     const isWater = this.activeCategory === 'water';
-    for (let i = 0; i < segments; i++) {
-      const ang = (i / segments) * Math.PI * 2;
+    for (let i = 0; i <= segments; i++) {
+      const ang = ((i % segments) / segments) * Math.PI * 2;
       const vx = cx + Math.cos(ang) * radius;
       const vz = cz + Math.sin(ang) * radius;
       const gnd = sampleTerrainHeight(this.workingTerrain, vx, vz);

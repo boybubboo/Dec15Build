@@ -4,17 +4,20 @@ import * as THREE from 'three';
 import type { StorySpringBoneChain } from '../../../types/maker';
 import {
   applySpringBoneChainPatch,
+  buildUpdatedJointOverrides,
   cloneSpringBoneChains,
   createSpringBoneChainFromStroke,
   evaluateSpringFalloff,
   resampleSpringPolyline,
   resetSpringBoneChainPose,
   resolveAnchorBoneBinding,
+  resolveEffectiveJointPhysics,
   SpringBoneRuntime,
   suggestSpringChainName,
   updateSpringBoneChainJoint,
 } from './SpringBoneManager';
 import { sampleVolumeMidpointOnMesh } from './SpringBoneDrawer';
+import { SpringBoneOverlayManager } from './SpringBoneOverlay';
 
 test('resampleSpringPolyline produces N+1 evenly spaced joints preserving endpoints', () => {
   const raw: [number, number, number][] = [
@@ -201,4 +204,122 @@ test('Asset Vault spring bone helpers create, tweak, resample, reset, and deep-c
   assert.equal(cloned.length, 1);
   cloned[0].jointsLocal[0][0] = 99;
   assert.equal(reset.jointsLocal[0][0], 0);
+});
+
+test('per-joint overrides isolate physics per segment, survive clone/resample, and drive independent solver motion', () => {
+  const baseChain = createSpringBoneChainFromStroke(
+    [],
+    [
+      [0, 1.0, 0],
+      [0, 1.0, -0.25],
+      [0, 1.0, -0.5],
+      [0, 1.0, -0.75],
+      [0, 1.0, -1.0],
+    ],
+    undefined,
+    () => 'chain_per_joint'
+  );
+
+  // Give Joint 2 a firm upward anti-gravity override, and Joint 4 a loose heavy downward override
+  const ov1 = buildUpdatedJointOverrides(baseChain, 2, {
+    stiffness: 0.92,
+    gravity: -0.8,
+    influenceRadius: 0.42,
+  });
+  const chainWithJ2: StorySpringBoneChain = { ...baseChain, jointOverrides: ov1 };
+  const ov2 = buildUpdatedJointOverrides(chainWithJ2, 4, {
+    stiffness: 0.08,
+    gravity: 0.95,
+    windDrag: 0.75,
+    influenceRadius: 0.12,
+  });
+  const chain: StorySpringBoneChain = { ...chainWithJ2, jointOverrides: ov2 };
+
+  const j1 = resolveEffectiveJointPhysics(chain, 1);
+  const j2 = resolveEffectiveJointPhysics(chain, 2);
+  const j3 = resolveEffectiveJointPhysics(chain, 3);
+  const j4 = resolveEffectiveJointPhysics(chain, 4);
+
+  assert.equal(j1.hasOverride, false);
+  assert.equal(j2.hasOverride, true);
+  assert.equal(j2.stiffness, 0.92);
+  assert.equal(j2.gravity, -0.8);
+  assert.equal(j2.influenceRadius, 0.42);
+  assert.equal(j3.hasOverride, false);
+  assert.equal(j4.hasOverride, true);
+  assert.equal(j4.stiffness, 0.08);
+  assert.equal(j4.gravity, 0.95);
+  assert.equal(j4.windDrag, 0.75);
+  assert.equal(j4.influenceRadius, 0.12);
+  assert.notEqual(j2.stiffness, j4.stiffness);
+  assert.notEqual(j2.gravity, j4.gravity);
+
+  // Deep clone must isolate jointOverrides mutations
+  const cloned = cloneSpringBoneChains([chain]);
+  cloned[0].jointOverrides![2].stiffness = 0.11;
+  assert.equal(chain.jointOverrides![2].stiffness, 0.92);
+
+  // Resampling segments remaps overrides proportionally
+  const resampled = applySpringBoneChainPatch(chain, { segments: 8 });
+  assert.equal(resampled.jointOverrides?.[4]?.stiffness, 0.92);
+  assert.equal(resampled.jointOverrides?.[8]?.gravity, 0.95);
+
+  // Runtime simulation: Joint 2 (negative gravity) should rise above rest while Joint 4 (positive gravity) drops below Joint 2
+  const charGroup = new THREE.Group();
+  const runtime = new SpringBoneRuntime();
+  for (let f = 0; f < 30; f++) {
+    runtime.step([chain], charGroup, 1 / 60, true);
+  }
+  const sim = runtime.getSimulatedWorldPositions(chain.id);
+  const rest = runtime.getRestWorldPositions(chain.id);
+  assert.ok(sim && rest);
+  assert.ok(
+    sim[2].y > sim[4].y + 0.02,
+    `Expected Joint 2 (upward gravity) to stay higher than Joint 4 (heavy downward gravity): j2=${sim[2].y}, j4=${sim[4].y}`
+  );
+});
+
+test('SpringBoneOverlayManager auto-hides meshes and returns zero pickable handles when disabled', () => {
+  const overlay = new SpringBoneOverlayManager();
+  const chain = createSpringBoneChainFromStroke(
+    [],
+    [
+      [0, 1, 0],
+      [0, 1, -0.5],
+      [0, 1, -1.0],
+    ],
+    undefined,
+    () => 'chain_overlay_test'
+  );
+  const worldPositions = chain.jointsLocal.map(([x, y, z]) => new THREE.Vector3(x, y, z));
+
+  overlay.syncChains(
+    [
+      {
+        charId: 'char_1',
+        chain,
+        worldPositions,
+        isSelectedChain: true,
+        selectedJointIndex: 1,
+      },
+    ],
+    true,
+    true
+  );
+  assert.equal(overlay.rootGroup.visible, true);
+  assert.equal(overlay.getAllHandleMeshes().length, 3);
+
+  // Auto-hide when leaving Spring Bones editing or playing animation
+  overlay.syncChains([], false, false);
+  assert.equal(overlay.rootGroup.visible, false);
+  assert.equal(overlay.getAllHandleMeshes().length, 0);
+
+  // Draw preview stays visible even when chain handles are hidden, and hides cleanly when cleared
+  overlay.setDrawPreviewPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)]);
+  assert.equal(overlay.rootGroup.visible, true);
+  assert.equal(overlay.getAllHandleMeshes().length, 0);
+
+  overlay.setDrawPreviewPoints([]);
+  assert.equal(overlay.rootGroup.visible, false);
+  overlay.dispose();
 });

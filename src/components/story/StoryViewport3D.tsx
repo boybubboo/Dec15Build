@@ -208,6 +208,7 @@ interface StoryViewport3DProps {
   springBoneDrawMode?: boolean;
   springBoneDrawSegments?: number;
   selectedSpringChainId?: string | null;
+  selectedSpringJointIndex?: number | null;
   springResetNonce?: number;
   onCreateSpringBoneChain?: (
     charId: string,
@@ -215,6 +216,7 @@ interface StoryViewport3DProps {
     anchorBinding?: AnchorBoneBinding
   ) => void;
   onSelectSpringBoneChain?: (charId: string, chainId: string) => void;
+  onSelectSpringBoneJoint?: (jointIndex: number | null) => void;
   onUpdateSpringBoneJoint?: (
     charId: string,
     chainId: string,
@@ -1366,9 +1368,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   springBoneDrawMode = false,
   springBoneDrawSegments = 4,
   selectedSpringChainId = null,
+  selectedSpringJointIndex = null,
   springResetNonce = 0,
   onCreateSpringBoneChain,
   onSelectSpringBoneChain,
+  onSelectSpringBoneJoint,
   onUpdateSpringBoneJoint,
   onCancelSpringBoneDrawMode,
   onCommitHeadPuppetFrames,
@@ -1420,9 +1424,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     springBoneDrawMode,
     springBoneDrawSegments,
     selectedSpringChainId,
+    selectedSpringJointIndex,
     springResetNonce,
     onCreateSpringBoneChain,
     onSelectSpringBoneChain,
+    onSelectSpringBoneJoint,
     onUpdateSpringBoneJoint,
     onCancelSpringBoneDrawMode,
     onCommitHeadPuppetFrames,
@@ -1473,9 +1479,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     springBoneDrawMode,
     springBoneDrawSegments,
     selectedSpringChainId,
+    selectedSpringJointIndex,
     springResetNonce,
     onCreateSpringBoneChain,
     onSelectSpringBoneChain,
+    onSelectSpringBoneJoint,
     onUpdateSpringBoneJoint,
     onCancelSpringBoneDrawMode,
     onCommitHeadPuppetFrames,
@@ -2986,10 +2994,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
       }
 
-      // Step B: Direct 3D Handle Tweaking for Spring Bone joints (Root cube or cyan joint spheres)
+      // Step B: Direct 3D Handle Tweaking for Spring Bone joints (only when Spring Bone overlay is actively shown)
       if (
         ev.button === 0 &&
         !cur.springBoneDrawMode &&
+        Boolean(cur.selectedSpringChainId) &&
+        !cur.isPlaying &&
         !hasOrbitMod &&
         !wantsPan &&
         !cur.isPreviewMode &&
@@ -3008,6 +3018,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               springSelectedCharId = meta.charId;
               springSelectedJointIdx = meta.jointIndex;
               cur.onSelectSpringBoneChain?.(meta.charId, meta.chainId);
+              cur.onSelectSpringBoneJoint?.(meta.jointIndex);
               camera.getWorldDirection(_springCamDir);
               const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(
                 _springCamDir,
@@ -3240,11 +3251,13 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         return;
       }
 
-      // Throttled hover highlight over Spring Bone joint handles
+      // Throttled hover highlight over Spring Bone joint handles (only when actively editing a chain)
       if (
         !refs.gizmoDragging &&
         !refs.controlsDragging &&
         !stateRef.current.springBoneDrawMode &&
+        Boolean(stateRef.current.selectedSpringChainId) &&
+        !stateRef.current.isPlaying &&
         !stateRef.current.isPreviewMode
       ) {
         const nowHoverMs = performance.now();
@@ -4970,6 +4983,21 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           !springDrawer.isDrawing;
         if (!cur.selectedSpringChainId) {
           springSelectedJointIdx = null;
+        } else if (
+          typeof cur.selectedSpringJointIndex === 'number' &&
+          cur.selectedSpringJointIndex >= 0
+        ) {
+          springSelectedJointIdx = cur.selectedSpringJointIndex;
+        } else if (cur.onSelectSpringBoneJoint) {
+          springSelectedJointIdx = null;
+        }
+        const showSpringOverlay = Boolean(
+          !cur.isPreviewMode &&
+            !springSimActive &&
+            (cur.springBoneDrawMode || Boolean(cur.selectedSpringChainId))
+        );
+        if (!showSpringOverlay) {
+          springHoveredHandle = null;
         }
         const overlayEntries: SpringOverlayChainEntry[] = [];
 
@@ -4993,6 +5021,15 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           rt.step(chains, entry.group, dt, springSimActive, (role) =>
             resolveCharacterBoneNode(entry, role as RigBoneRole)
           );
+          if (!showSpringOverlay) continue;
+          const itemOwnsSelectedChain = Boolean(
+            cur.selectedSpringChainId &&
+              chains.some((c) => c.id === cur.selectedSpringChainId)
+          );
+          const showItemChains = cur.springBoneDrawMode
+            ? cur.selectedIds.length === 0 || cur.selectedIds.includes(rawItem.id)
+            : itemOwnsSelectedChain;
+          if (!showItemChains) continue;
           _springScaleVec.setFromMatrixScale(entry.group.matrixWorld);
           const charAvgScale = Math.max(
             0.1,
@@ -5029,7 +5066,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             }
           }
         }
-        springOverlay.syncChains(overlayEntries, !cur.isPreviewMode, !springSimActive);
+        springOverlay.syncChains(
+          overlayEntries,
+          showSpringOverlay,
+          showSpringOverlay && !springSimActive
+        );
 
         // Update camera rig gizmos, live character-relative follow tracking, and Look-At framing
         for (const camItem of cur.sceneState.cameras) {

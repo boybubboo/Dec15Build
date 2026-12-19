@@ -817,6 +817,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [springDrawMode, setSpringDrawMode] = useState<boolean>(false);
   const [springDrawSegments, setSpringDrawSegments] = useState<number>(4);
   const [selectedSpringChainId, setSelectedSpringChainId] = useState<string | null>(null);
+  const [selectedSpringJointIndex, setSelectedSpringJointIndex] = useState<number | null>(null);
   const [springResetNonce, setSpringResetNonce] = useState<number>(0);
   const [selectedFaceAnchor, setSelectedFaceAnchor] = useState<FaceAnchorId | null>('eyeL');
   const [selectedFaceAnchors, setSelectedFaceAnchors] = useState<FaceAnchorId[]>(['eyeL']);
@@ -1144,11 +1145,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   useEffect(() => {
     setSpringDrawMode(false);
     setSelectedSpringChainId(selectedAsset?.springBoneChains?.[0]?.id ?? null);
+    setSelectedSpringJointIndex(null);
   }, [selectedAsset?.id]);
 
   useEffect(() => {
     if (studioMode !== 'rig' || rigSubTab !== 'spring') {
       setSpringDrawMode(false);
+      setSelectedSpringJointIndex(null);
     }
   }, [studioMode, rigSubTab]);
 
@@ -1166,6 +1169,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       }));
       setSpringDrawMode(false);
       setSelectedSpringChainId(nextChain.id);
+      setSelectedSpringJointIndex(null);
       flashToast(`Added spring chain "${nextChain.name}"`);
     },
     [selectedAsset, store, flashToast]
@@ -4784,9 +4788,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 springBoneDrawMode={isSpringRigActive && springDrawMode}
                 springBoneDrawSegments={springDrawSegments}
                 selectedSpringChainId={selectedSpringChainId}
+                selectedSpringJointIndex={selectedSpringJointIndex}
                 springResetNonce={springResetNonce}
                 onCreateSpringBoneChain={handleCreateSpringChain}
                 onSelectSpringBoneChain={setSelectedSpringChainId}
+                onSelectSpringBoneJoint={setSelectedSpringJointIndex}
                 onUpdateSpringBoneJoint={handleUpdateSpringJoint}
                 onCancelSpringBoneDrawMode={() => setSpringDrawMode(false)}
                 onRuntimeReady={(info) => {
@@ -5633,6 +5639,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               springBoneDrawMode={springDrawMode}
               springBoneDrawSegments={springDrawSegments}
               selectedSpringChainId={selectedSpringChainId}
+              selectedSpringJointIndex={selectedSpringJointIndex}
               onChangeSpringDrawSegments={setSpringDrawSegments}
               onToggleSpringDrawMode={() => {
                 setSpringDrawMode((prev) => {
@@ -5647,7 +5654,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   return next;
                 });
               }}
-              onSelectSpringChain={setSelectedSpringChainId}
+              onSelectSpringChain={(cid) => {
+                setSelectedSpringChainId(cid);
+                setSelectedSpringJointIndex(null);
+              }}
+              onSelectSpringJointIndex={setSelectedSpringJointIndex}
               onUpdateSpringChain={handleUpdateSpringChain}
               onResetSpringChainPose={handleResetSpringChainPose}
               onDeleteSpringChain={handleDeleteSpringChain}

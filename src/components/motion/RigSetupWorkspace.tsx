@@ -190,9 +190,11 @@ export interface RigSetupWorkspaceProps {
   springBoneDrawMode?: boolean;
   springBoneDrawSegments?: number;
   selectedSpringChainId?: string | null;
+  selectedSpringJointIndex?: number | null;
   onChangeSpringDrawSegments?: (segments: number) => void;
   onToggleSpringDrawMode?: () => void;
   onSelectSpringChain?: (chainId: string | null) => void;
+  onSelectSpringJointIndex?: (jointIndex: number | null) => void;
   onUpdateSpringChain?: (chainId: string, patch: Partial<StorySpringBoneChain>) => void;
   onResetSpringChainPose?: (chainId: string) => void;
   onDeleteSpringChain?: (chainId: string) => void;
@@ -257,9 +259,11 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
   springBoneDrawMode = false,
   springBoneDrawSegments = 4,
   selectedSpringChainId = null,
+  selectedSpringJointIndex = null,
   onChangeSpringDrawSegments,
   onToggleSpringDrawMode,
   onSelectSpringChain,
+  onSelectSpringJointIndex,
   onUpdateSpringChain,
   onResetSpringChainPose,
   onDeleteSpringChain,
@@ -445,11 +449,13 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
           characterName={selectedAsset.name}
           chains={selectedAsset.springBoneChains ?? []}
           selectedChainId={selectedSpringChainId}
+          selectedJointIndex={selectedSpringJointIndex}
           drawMode={springBoneDrawMode}
           drawSegments={springBoneDrawSegments}
           onChangeDrawSegments={(segs) => onChangeSpringDrawSegments?.(segs)}
           onToggleDrawMode={() => onToggleSpringDrawMode?.()}
           onSelectChain={(cid) => onSelectSpringChain?.(cid)}
+          onSelectJointIndex={(jIdx) => onSelectSpringJointIndex?.(jIdx)}
           onUpdateChain={(cid, patch) => onUpdateSpringChain?.(cid, patch)}
           onResetChainRestPose={(cid) => onResetSpringChainPose?.(cid)}
           onDeleteChain={(cid) => onDeleteSpringChain?.(cid)}

@@ -90,6 +90,7 @@ export const AssetVaultModal: React.FC<{
   const [springDrawMode, setSpringDrawMode] = useState(false);
   const [springDrawSegments, setSpringDrawSegments] = useState(4);
   const [selectedSpringChainId, setSelectedSpringChainId] = useState<string | null>(null);
+  const [selectedSpringJointIndex, setSelectedSpringJointIndex] = useState<number | null>(null);
   const [springResetNonce, setSpringResetNonce] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const noopCaptureLivePoseRef = useRef(null);
@@ -127,6 +128,7 @@ export const AssetVaultModal: React.FC<{
   useEffect(() => {
     setSpringDrawMode(false);
     setSelectedSpringChainId(selectedAsset?.springBoneChains?.[0]?.id ?? null);
+    setSelectedSpringJointIndex(null);
   }, [selectedAsset?.id]);
 
   const springChains = selectedAsset?.springBoneChains ?? [];
@@ -728,9 +730,11 @@ export const AssetVaultModal: React.FC<{
                   springBoneDrawMode={inspectorTab === 'spring' && springDrawMode}
                   springBoneDrawSegments={springDrawSegments}
                   selectedSpringChainId={selectedSpringChainId}
+                  selectedSpringJointIndex={selectedSpringJointIndex}
                   springResetNonce={springResetNonce}
                   onCreateSpringBoneChain={handleCreateSpringChain}
                   onSelectSpringBoneChain={setSelectedSpringChainId}
+                  onSelectSpringBoneJoint={setSelectedSpringJointIndex}
                   onUpdateSpringBoneJoint={handleUpdateSpringJoint}
                   onCancelSpringBoneDrawMode={() => setSpringDrawMode(false)}
                   containerClassName="w-full flex-1 min-h-[280px] rounded-2xl border border-slate-200 dark:border-white/[0.1]"
@@ -815,6 +819,7 @@ export const AssetVaultModal: React.FC<{
                   onClick={() => {
                     setInspectorTab('setup');
                     setSpringDrawMode(false);
+                    setSelectedSpringJointIndex(null);
                   }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                     inspectorTab === 'setup'
@@ -849,6 +854,7 @@ export const AssetVaultModal: React.FC<{
                   characterName={selectedAsset.name}
                   chains={springChains}
                   selectedChainId={selectedSpringChainId}
+                  selectedJointIndex={selectedSpringJointIndex}
                   drawMode={springDrawMode}
                   drawSegments={springDrawSegments}
                   onChangeDrawSegments={setSpringDrawSegments}
@@ -865,7 +871,11 @@ export const AssetVaultModal: React.FC<{
                       return next;
                     });
                   }}
-                  onSelectChain={setSelectedSpringChainId}
+                  onSelectChain={(cid) => {
+                    setSelectedSpringChainId(cid);
+                    setSelectedSpringJointIndex(null);
+                  }}
+                  onSelectJointIndex={setSelectedSpringJointIndex}
                   onUpdateChain={handleUpdateSpringChain}
                   onResetChainRestPose={handleResetSpringChainPose}
                   onDeleteChain={handleDeleteSpringChain}

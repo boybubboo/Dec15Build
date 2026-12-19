@@ -157,9 +157,12 @@ interface StoryRightPanelProps {
   onPreviewShotProgressChange?: (t: number) => void;
   transformTool?: StoryTransformTool;
   onChangeTransformTool?: (tool: StoryTransformTool) => void;
+  selectedSpringJointIndex?: number | null;
+  onSelectSpringBoneJoint?: (jointIndex: number | null) => void;
   onUpdateSpringBoneChain?: (charId: string, chainId: string, patch: Partial<StorySpringBoneChain>) => void;
   onResetSpringBoneChain?: (charId: string, chainId: string) => void;
   onDeleteSpringBoneChain?: (charId: string, chainId: string) => void;
+  onDoneEditingSpringBone?: () => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -233,9 +236,12 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onPreviewShotProgressChange,
   transformTool = 'move',
   onChangeTransformTool,
+  selectedSpringJointIndex = null,
+  onSelectSpringBoneJoint,
   onUpdateSpringBoneChain,
   onResetSpringBoneChain,
   onDeleteSpringBoneChain,
+  onDoneEditingSpringBone,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [smoothStrength, setSmoothStrength] = useState(
@@ -614,9 +620,12 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             <SpringBoneModifyInspector
               characterName={targetChar.name}
               chain={chain}
+              selectedJointIndex={selectedSpringJointIndex}
+              onSelectJointIndex={onSelectSpringBoneJoint}
               onUpdateChain={(patch) => onUpdateSpringBoneChain(targetChar.id, chain.id, patch)}
               onResetRestPose={() => onResetSpringBoneChain?.(targetChar.id, chain.id)}
               onDeleteChain={() => onDeleteSpringBoneChain(targetChar.id, chain.id)}
+              onDoneEditing={onDoneEditingSpringBone}
             />
           );
         })()}

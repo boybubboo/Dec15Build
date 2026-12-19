@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type {
   StorySpringBoneChain,
   StorySpringFalloffCurve,
+  StorySpringJointOverride,
   StorySpringPresetId,
 } from '../../../types/maker';
 
@@ -293,6 +294,13 @@ export function cloneSpringBoneChains(
         }
       : {}),
     ...(c.anchorRestLocalMat ? { anchorRestLocalMat: [...c.anchorRestLocalMat] } : {}),
+    ...(c.jointOverrides
+      ? {
+          jointOverrides: Object.fromEntries(
+            Object.entries(c.jointOverrides).map(([k, ov]) => [Number(k), { ...ov }])
+          ),
+        }
+      : {}),
   }));
 }
 
@@ -334,9 +342,96 @@ export function createSpringBoneChainFromStroke(
   };
 }
 
+export interface EffectiveJointPhysics {
+  stiffness: number;
+  damping: number;
+  gravity: number;
+  windDrag: number;
+  influenceRadius: number;
+  hasOverride: boolean;
+  overriddenFields: {
+    stiffness: boolean;
+    damping: boolean;
+    gravity: boolean;
+    windDrag: boolean;
+    influenceRadius: boolean;
+  };
+}
+
+/**
+ * Computes the effective physics values for a single joint along a spring chain,
+ * combining the chain's base sliders + falloff curve with any per-joint override.
+ */
+export function resolveEffectiveJointPhysics(
+  chain: StorySpringBoneChain,
+  jointIndex: number
+): EffectiveJointPhysics {
+  const maxIdx = Math.max(1, chain.jointsLocal.length - 1);
+  const clampedIdx = clamp(Math.round(jointIndex), 0, maxIdx);
+  const u = clampedIdx / maxIdx;
+  const stiffFalloff = evaluateSpringFalloff(u, chain.falloffCurve);
+  const dampFalloff = evaluateSpringDampingFalloff(u, chain.falloffCurve);
+  const ov = chain.jointOverrides?.[clampedIdx];
+
+  const hasStiff = typeof ov?.stiffness === 'number' && Number.isFinite(ov.stiffness);
+  const hasDamp = typeof ov?.damping === 'number' && Number.isFinite(ov.damping);
+  const hasGrav = typeof ov?.gravity === 'number' && Number.isFinite(ov.gravity);
+  const hasWind = typeof ov?.windDrag === 'number' && Number.isFinite(ov.windDrag);
+  const hasRad = typeof ov?.influenceRadius === 'number' && Number.isFinite(ov.influenceRadius);
+
+  return {
+    stiffness: Number(clamp(hasStiff ? ov!.stiffness! : chain.stiffness * stiffFalloff, 0, 1).toFixed(2)),
+    damping: Number(clamp(hasDamp ? ov!.damping! : chain.damping * dampFalloff, 0, 1).toFixed(2)),
+    gravity: Number(clamp(hasGrav ? ov!.gravity! : chain.gravity, -1, 1).toFixed(2)),
+    windDrag: Number(clamp(hasWind ? ov!.windDrag! : chain.windDrag, 0, 1).toFixed(2)),
+    influenceRadius: Number(
+      clamp(hasRad ? ov!.influenceRadius! : chain.influenceRadius, 0.04, 1.2).toFixed(2)
+    ),
+    hasOverride: hasStiff || hasDamp || hasGrav || hasWind || hasRad,
+    overriddenFields: {
+      stiffness: hasStiff,
+      damping: hasDamp,
+      gravity: hasGrav,
+      windDrag: hasWind,
+      influenceRadius: hasRad,
+    },
+  };
+}
+
+/**
+ * Returns a new `jointOverrides` map with the given partial override applied to `jointIndex`.
+ */
+export function buildUpdatedJointOverrides(
+  chain: StorySpringBoneChain,
+  jointIndex: number,
+  patch: Partial<StorySpringJointOverride>
+): Record<number, StorySpringJointOverride> | undefined {
+  const next: Record<number, StorySpringJointOverride> = {};
+  if (chain.jointOverrides) {
+    for (const [k, v] of Object.entries(chain.jointOverrides)) {
+      if (v && Object.keys(v).length > 0) {
+        next[Number(k)] = { ...v };
+      }
+    }
+  }
+  const merged: StorySpringJointOverride = { ...(next[jointIndex] ?? {}), ...patch };
+  // Strip undefined keys so sparse map stays clean
+  for (const key of Object.keys(merged) as (keyof StorySpringJointOverride)[]) {
+    if (merged[key] === undefined) {
+      delete merged[key];
+    }
+  }
+  if (Object.keys(merged).length === 0) {
+    delete next[jointIndex];
+  } else {
+    next[jointIndex] = merged;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
 /**
  * Applies a partial update to a spring bone chain, resampling its spline curve smoothly
- * whenever `segments` changes.
+ * whenever `segments` changes (and remapping any per-joint overrides to matching indices).
  */
 export function applySpringBoneChainPatch(
   chain: StorySpringBoneChain,
@@ -347,12 +442,25 @@ export function applySpringBoneChainPatch(
     patch.segments !== chain.segments &&
     chain.jointsLocal.length >= 2
   ) {
+    const oldSegs = Math.max(1, chain.jointsLocal.length - 1);
     const segs = Math.max(2, Math.min(12, Math.round(patch.segments)));
+    let remappedOverrides = patch.jointOverrides !== undefined ? patch.jointOverrides : chain.jointOverrides;
+    if (remappedOverrides && patch.jointOverrides === undefined) {
+      const nextOv: Record<number, StorySpringJointOverride> = {};
+      for (const [k, v] of Object.entries(remappedOverrides)) {
+        const oldIdx = Number(k);
+        if (!Number.isFinite(oldIdx) || !v) continue;
+        const newIdx = Math.round((clamp(oldIdx, 0, oldSegs) / oldSegs) * segs);
+        nextOv[newIdx] = { ...v };
+      }
+      remappedOverrides = Object.keys(nextOv).length > 0 ? nextOv : undefined;
+    }
     return {
       ...chain,
       ...patch,
       segments: segs,
       jointsLocal: resampleSpringPolyline(chain.jointsLocal, segs),
+      jointOverrides: remappedOverrides,
     };
   }
   return { ...chain, ...patch };
@@ -707,20 +815,39 @@ export class SpringBoneRuntime {
       st.simWorld[0].copy(st.restWorld[0]);
       st.prevWorld[0].copy(st.restWorld[0]);
 
-      const gravAccel = -chain.gravity * 7.2;
-      const windAmp = chain.windDrag * 2.2;
       const chainPhase = chain.id.charCodeAt(chain.id.length - 1) * 0.37;
       const maxDisp = Math.max(0.25, st.totalRestLength * avgScale * 1.45);
+      const jointOverrides = chain.jointOverrides;
 
-      // Verlet integration + frame-rate-independent restorative spring force (Root -> Tip falloff)
+      // Verlet integration + frame-rate-independent restorative spring force (Root -> Tip falloff + per-joint overrides)
       for (let i = 1; i < joints.length; i++) {
         const u = i / Math.max(1, joints.length - 1);
         const stiffFalloff = evaluateSpringFalloff(u, chain.falloffCurve);
         const dampFalloff = evaluateSpringDampingFalloff(u, chain.falloffCurve);
+        const jOv = jointOverrides ? jointOverrides[i] : undefined;
 
-        const effStiffness = clamp(chain.stiffness * stiffFalloff, 0.015, 0.99);
-        const effDamping = clamp(chain.damping * dampFalloff, 0.02, 0.98);
+        const rawStiffness =
+          typeof jOv?.stiffness === 'number' && Number.isFinite(jOv.stiffness)
+            ? jOv.stiffness
+            : chain.stiffness * stiffFalloff;
+        const rawDamping =
+          typeof jOv?.damping === 'number' && Number.isFinite(jOv.damping)
+            ? jOv.damping
+            : chain.damping * dampFalloff;
+        const rawGravity =
+          typeof jOv?.gravity === 'number' && Number.isFinite(jOv.gravity)
+            ? clamp(jOv.gravity, -1, 1)
+            : chain.gravity;
+        const rawWind =
+          typeof jOv?.windDrag === 'number' && Number.isFinite(jOv.windDrag)
+            ? clamp(jOv.windDrag, 0, 1)
+            : chain.windDrag;
+
+        const effStiffness = clamp(rawStiffness, 0.015, 0.99);
+        const effDamping = clamp(rawDamping, 0.02, 0.98);
         const dragRetention = Math.pow(clamp(1 - effDamping * 0.42, 0.45, 0.992), frameScale);
+        const gravAccel = -rawGravity * 7.2;
+        const windAmp = rawWind * 2.2;
 
         const cur = st.simWorld[i];
         const prev = st.prevWorld[i];
@@ -795,10 +922,16 @@ export class SpringBoneRuntime {
     characterGroup: THREE.Object3D
   ): void {
     const bindingSig = chains
-      .map(
-        (c) =>
-          `${c.id}:${c.influenceRadius.toFixed(3)}:${c.jointsLocal.map((j) => j.join(',')).join(';')}`
-      )
+      .map((c) => {
+        const radOverrides = c.jointOverrides
+          ? Object.entries(c.jointOverrides)
+              .filter(([, ov]) => typeof ov?.influenceRadius === 'number')
+              .sort(([a], [b]) => Number(a) - Number(b))
+              .map(([k, ov]) => `${k}=${ov.influenceRadius!.toFixed(3)}`)
+              .join(',')
+          : '';
+        return `${c.id}:${c.influenceRadius.toFixed(3)}:${radOverrides}:${c.jointsLocal.map((j) => j.join(',')).join(';')}`;
+      })
       .join('|');
 
     characterGroup.traverse((obj) => {
@@ -880,10 +1013,20 @@ export class SpringBoneRuntime {
 
           for (let ci = 0; ci < chains.length; ci++) {
             const chain = chains[ci];
-            const R = Math.max(0.04, chain.influenceRadius);
-            const rSq = R * R;
+            const baseR = Math.max(0.04, chain.influenceRadius);
             const pts = chainJointsChar[ci];
+            const jOvs = chain.jointOverrides;
             for (let s = 0; s < pts.length - 1; s++) {
+              const ovA = jOvs ? jOvs[s] : undefined;
+              const ovB = jOvs ? jOvs[s + 1] : undefined;
+              const rA =
+                typeof ovA?.influenceRadius === 'number' && Number.isFinite(ovA.influenceRadius)
+                  ? Math.max(0.04, ovA.influenceRadius)
+                  : baseR;
+              const rB =
+                typeof ovB?.influenceRadius === 'number' && Number.isFinite(ovB.influenceRadius)
+                  ? Math.max(0.04, ovB.influenceRadius)
+                  : baseR;
               const { t, distSq } = closestPointTOnSegment(
                 _tmpV1.x,
                 _tmpV1.y,
@@ -895,6 +1038,8 @@ export class SpringBoneRuntime {
                 pts[s + 1][1],
                 pts[s + 1][2]
               );
+              const R = rA + (rB - rA) * t;
+              const rSq = R * R;
               if (distSq < rSq) {
                 const dNorm = Math.sqrt(distSq) / R;
                 // Smooth cubic Hermite radial falloff (1 at bone center -> 0 at influenceRadius)

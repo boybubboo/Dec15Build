@@ -111,23 +111,26 @@ export class SpringBoneOverlayManager {
       group: THREE.Group;
       handles: THREE.Mesh[];
       line: THREE.Line;
-      radiusRings: THREE.LineLoop[];
+      radiusRings: THREE.Line[];
       jointCount: number;
     }
   >();
 
   constructor() {
     this.rootGroup.name = 'SpringBoneOverlayRoot';
+    this.rootGroup.visible = false;
+    this.chainsGroup.visible = false;
+    this.drawPreviewGroup.visible = false;
     this.rootGroup.userData.isSpringOverlay = true;
     this.chainsGroup.userData.isSpringOverlay = true;
     this.drawPreviewGroup.userData.isSpringOverlay = true;
     this.rootGroup.add(this.chainsGroup);
     this.rootGroup.add(this.drawPreviewGroup);
 
-    // Unit-radius XZ circle for influence radius visualizers
+    // Unit-radius closed XZ circle for influence radius visualizers (THREE.Line for WebGPU compatibility)
     const ringPts: THREE.Vector3[] = [];
     const ringSteps = 28;
-    for (let i = 0; i < ringSteps; i++) {
+    for (let i = 0; i <= ringSteps; i++) {
       const a = (i / ringSteps) * Math.PI * 2;
       ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
     }
@@ -150,9 +153,13 @@ export class SpringBoneOverlayManager {
   ): void {
     if (strokeWorldPoints.length < 2) {
       this.drawPreviewLine.visible = false;
+      this.drawPreviewGroup.visible = false;
       for (const m of this.drawPreviewJoints) m.visible = false;
+      this.rootGroup.visible = this.chainsGroup.visible;
       return;
     }
+    this.drawPreviewGroup.visible = true;
+    this.rootGroup.visible = true;
     this.drawPreviewLine.geometry.dispose();
     this.drawPreviewLine.geometry = new THREE.BufferGeometry().setFromPoints(strokeWorldPoints);
     this.drawPreviewLine.visible = true;
@@ -184,6 +191,9 @@ export class SpringBoneOverlayManager {
   }
 
   public getAllHandleMeshes(): THREE.Mesh[] {
+    if (!this.rootGroup.visible || !this.chainsGroup.visible) {
+      return [];
+    }
     const out: THREE.Mesh[] = [];
     this.chainMeshes.forEach((entry) => {
       if (entry.group.visible) {
@@ -210,8 +220,10 @@ export class SpringBoneOverlayManager {
     showOverlays: boolean,
     showInfluenceRings = true
   ): void {
-    this.chainsGroup.visible = showOverlays;
-    if (!showOverlays) return;
+    const visibleNow = Boolean(showOverlays) && entries.length > 0;
+    this.chainsGroup.visible = visibleNow;
+    this.rootGroup.visible = visibleNow || this.drawPreviewGroup.visible;
+    if (!visibleNow) return;
 
     const activeKeys = new Set<string>();
 
@@ -271,9 +283,9 @@ export class SpringBoneOverlayManager {
         grp.add(line);
 
         // Two lightweight influence-radius rings (mid & tip) visible when this chain is selected
-        const radiusRings: THREE.LineLoop[] = [];
+        const radiusRings: THREE.Line[] = [];
         for (let r = 0; r < 2; r++) {
-          const ring = new THREE.LineLoop(this.radiusRingGeom, this.radiusRingMat);
+          const ring = new THREE.Line(this.radiusRingGeom, this.radiusRingMat);
           ring.renderOrder = 952;
           ring.visible = false;
           ring.userData.isSpringOverlay = true;

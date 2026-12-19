@@ -116,6 +116,7 @@ export interface StoryLeftAnimateTabProps {
   onSelectSpringBoneChain?: (charId: string, chainId: string) => void;
   onToggleSpringBoneVisibility?: (charId: string, chainId: string) => void;
   onDeleteSpringBoneChain?: (charId: string, chainId: string) => void;
+  onCloseSpringBonesSection?: () => void;
 }
 
 export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
@@ -170,6 +171,7 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
   onSelectSpringBoneChain,
   onToggleSpringBoneVisibility,
   onDeleteSpringBoneChain,
+  onCloseSpringBonesSection,
 }) => {
   const [localSubTab, setLocalSubTab] = useState<StoryAnimateSubTab>('mannequin');
   const [springAccordionOpen, setSpringAccordionOpen] = useState<boolean>(false);
@@ -180,6 +182,10 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
   }, [springBoneDrawMode, modifyContext?.kind]);
   const animateSubTab = controlledSubTab ?? localSubTab;
   const setAnimateSubTab = (sub: StoryAnimateSubTab) => {
+    if (springBoneDrawMode || modifyContext?.kind === 'springBoneChain') {
+      setSpringAccordionOpen(false);
+      onCloseSpringBonesSection?.();
+    }
     setLocalSubTab(sub);
     onChangeAnimateSubTab?.(sub);
   };
@@ -705,7 +711,14 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
       <div className="rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
         <button
           type="button"
-          onClick={() => setSpringAccordionOpen((o) => !o)}
+          onClick={() => {
+            if (springAccordionOpen) {
+              setSpringAccordionOpen(false);
+              onCloseSpringBonesSection?.();
+            } else {
+              setSpringAccordionOpen(true);
+            }
+          }}
           className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-[#1E3527]/40 transition"
         >
           <div className="flex items-center gap-1.5">

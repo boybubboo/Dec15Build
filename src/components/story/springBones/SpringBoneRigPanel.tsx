@@ -24,11 +24,13 @@ export interface SpringBoneRigPanelProps {
   characterName: string;
   chains: StorySpringBoneChain[];
   selectedChainId: string | null;
+  selectedJointIndex?: number | null;
   drawMode: boolean;
   drawSegments: number;
   onChangeDrawSegments: (segments: number) => void;
   onToggleDrawMode: () => void;
   onSelectChain: (chainId: string | null) => void;
+  onSelectJointIndex?: (jointIndex: number | null) => void;
   onUpdateChain: (chainId: string, patch: Partial<StorySpringBoneChain>) => void;
   onResetChainRestPose: (chainId: string) => void;
   onDeleteChain: (chainId: string) => void;
@@ -53,11 +55,13 @@ export const SpringBoneRigPanel: React.FC<SpringBoneRigPanelProps> = ({
   characterName,
   chains,
   selectedChainId,
+  selectedJointIndex = null,
   drawMode,
   drawSegments,
   onChangeDrawSegments,
   onToggleDrawMode,
   onSelectChain,
+  onSelectJointIndex,
   onUpdateChain,
   onResetChainRestPose,
   onDeleteChain,
@@ -335,6 +339,8 @@ export const SpringBoneRigPanel: React.FC<SpringBoneRigPanelProps> = ({
           <SpringBoneModifyInspector
             characterName={characterName}
             chain={selectedChain}
+            selectedJointIndex={selectedJointIndex}
+            onSelectJointIndex={onSelectJointIndex}
             onUpdateChain={(patch) => onUpdateChain(selectedChain.id, patch)}
             onResetRestPose={() => onResetChainRestPose(selectedChain.id)}
             onDeleteChain={() => onDeleteChain(selectedChain.id)}

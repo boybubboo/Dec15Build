@@ -445,6 +445,19 @@ export type StorySpringFalloffCurve = 'linear' | 'easeIn' | 'tipWhip';
 
 export type StorySpringPresetId = 'bouncyEars' | 'flowingTail' | 'softHair' | 'heavyCape';
 
+export interface StorySpringJointOverride {
+  /** Optional per-joint restorative stiffness override (0..1); inherits chain stiffness × falloff when omitted */
+  stiffness?: number;
+  /** Optional per-joint velocity damping override (0..1); inherits chain damping × falloff when omitted */
+  damping?: number;
+  /** Optional per-joint gravity pull override (-1..1); inherits chain gravity when omitted */
+  gravity?: number;
+  /** Optional per-joint wind/drag sway override (0..1); inherits chain windDrag when omitted */
+  windDrag?: number;
+  /** Optional per-joint radial vertex influence radius override (0.04..1.2m); inherits chain influenceRadius when omitted */
+  influenceRadius?: number;
+}
+
 export interface StorySpringBoneChain {
   id: string;
   name: string;
@@ -474,6 +487,8 @@ export interface StorySpringBoneChain {
   /** Root-to-tip stiffness falloff profile */
   falloffCurve: StorySpringFalloffCurve;
   presetId?: StorySpringPresetId;
+  /** Optional per-joint physics & influence radius overrides keyed by joint index (0 = root .. N = tip) */
+  jointOverrides?: Record<number, StorySpringJointOverride>;
 }
 
 export type StoryPinAnchorPart = 'butt' | 'hips' | 'feet';
