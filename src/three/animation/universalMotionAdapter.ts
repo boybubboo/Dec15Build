@@ -607,6 +607,18 @@ function createVirtualInstanceWrapper(opts: {
     applyStoryPostPoseFaceAndLook: (realDt, opts) => {
       controller.applyStoryPostPoseFaceAndLook(realDt, opts);
     },
+    evaluatePresetPreviewAtTime: (preset, timeNorm, calibration, mirrorOverride) => {
+      controller.evaluatePresetPreviewAtTime(preset, timeNorm, calibration, mirrorOverride);
+    },
+    computeAutoGroundOffsetY: (preset, calibration) => {
+      return controller.computeAutoGroundOffsetY(preset, calibration);
+    },
+    evaluateMixedPresetsPreviewAtTime: (mixConfig, timeNorm) => {
+      controller.evaluateMixedPresetsPreviewAtTime(mixConfig, timeNorm);
+    },
+    bakeMixedMotionPreset: (mixConfig, opts) => {
+      return controller.bakeMixedMotionPreset(mixConfig, opts);
+    },
     setWalkGaitOverride: (gait) => {
       controller.setWalkGaitOverride(gait);
     },

@@ -73,8 +73,12 @@ import {
   createDefaultLivingLife,
   type BonePoseAngles,
   type CustomAssetMeta,
+  type CustomMotionPreset,
   type GameLevel,
   type GameProject,
+  type MotionImportCalibration,
+  type MotionLibraryCategory,
+  type MotionMixConfig,
   type RigBoneRole,
   type StoryCameraItem,
   type StoryFaceHeadPose,
@@ -95,6 +99,8 @@ import {
   type StoryViewAngle,
   type StoryViewportStats,
 } from '../../types/maker';
+import type { StoryAnimPreviewState } from './rightPanel/StoryAnimationImportInspector';
+import type { StoryMixPreviewState } from './rightPanel/StoryMotionMixerPanel';
 import {
   buildDialoguePerformanceTrack,
   clampNum,
@@ -177,6 +183,16 @@ export interface StoryViewportActions {
     excludeItemId?: string
   ) => number;
   measureCharacterPinMetrics: (charId: string) => CharacterPinMetrics;
+  computeAutoGroundOffsetY: (
+    charId: string,
+    preset: CustomMotionPreset,
+    cal?: MotionImportCalibration | null
+  ) => number | null;
+  bakeMixedMotionPreset: (
+    charId: string,
+    mixConfig: MotionMixConfig,
+    opts: { id: string; name: string; category: MotionLibraryCategory; loop: boolean }
+  ) => CustomMotionPreset | null;
   captureThumbnail: () => string | null;
   renderCinemaStill: (
     settings: StoryRenderExportSettings,
@@ -294,6 +310,8 @@ interface StoryViewport3DProps {
     charId: string,
     frames: { time: number; faceHeadPose: StoryFaceHeadPose }[]
   ) => void;
+  storyAnimPreview?: StoryAnimPreviewState | null;
+  storyMixPreview?: StoryMixPreviewState | null;
 }
 
 const _raycaster = new THREE.Raycaster();
@@ -1484,6 +1502,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onPickShaftDrawPoint,
   onCancelShaftDraw,
   onCommitHeadPuppetFrames,
+  storyAnimPreview = null,
+  storyMixPreview = null,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -1559,6 +1579,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onPickShaftDrawPoint,
     onCancelShaftDraw,
     onCommitHeadPuppetFrames,
+    storyAnimPreview,
+    storyMixPreview,
   });
 
   stateRef.current = {
@@ -1618,6 +1640,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onPickShaftDrawPoint,
     onCancelShaftDraw,
     onCommitHeadPuppetFrames,
+    storyAnimPreview,
+    storyMixPreview,
   };
 
   const headPuppetRuntimeRef = useRef<{
@@ -1641,6 +1665,20 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     recordedCharId: null,
     recordedFrames: [],
   });
+
+  const animPreviewClockRef = useRef<{
+    presetId: string;
+    lastPlaying: boolean;
+    inputTimeNorm: number;
+    t: number;
+  }>({ presetId: '', lastPlaying: false, inputTimeNorm: 0, t: 0 });
+
+  const mixPreviewClockRef = useRef<{
+    sig: string;
+    lastPlaying: boolean;
+    inputTimeNorm: number;
+    t: number;
+  }>({ sig: '', lastPlaying: false, inputTimeNorm: 0, t: 0 });
 
   const stageRef = useRef<{
     renderer: WebGPURenderer;
@@ -2139,6 +2177,30 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           legLengthMeters: Number(legLen.toFixed(3)),
           scaleY,
         };
+      },
+      computeAutoGroundOffsetY: (
+        charId: string,
+        preset: CustomMotionPreset,
+        cal?: MotionImportCalibration | null
+      ): number | null => {
+        const refs = stageRef.current;
+        if (!refs) return null;
+        const entry = refs.itemGroups.get(charId);
+        const inst = entry?.runtime?.instance;
+        if (!entry || entry.kind !== 'character' || !inst?.computeAutoGroundOffsetY) return null;
+        return inst.computeAutoGroundOffsetY(preset, cal ?? null);
+      },
+      bakeMixedMotionPreset: (
+        charId: string,
+        mixConfig: MotionMixConfig,
+        opts: { id: string; name: string; category: MotionLibraryCategory; loop: boolean }
+      ): CustomMotionPreset | null => {
+        const refs = stageRef.current;
+        if (!refs) return null;
+        const entry = refs.itemGroups.get(charId);
+        const inst = entry?.runtime?.instance;
+        if (!entry || entry.kind !== 'character' || !inst?.bakeMixedMotionPreset) return null;
+        return inst.bakeMixedMotionPreset(mixConfig, opts);
       },
       captureThumbnail: () => {
         const refs = stageRef.current;
@@ -4667,6 +4729,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         const evalDuration = useShotCompiled
           ? cur.previewCompiledScene!.duration
           : cur.sceneState.duration;
+        if (!cur.storyAnimPreview?.active) {
+          animPreviewClockRef.current.presetId = '';
+        }
+        if (!cur.storyMixPreview?.active) {
+          mixPreviewClockRef.current.sig = '';
+        }
 
         for (const rawItem of cur.sceneState.items) {
           if (rawItem.kind === 'audio') continue;
@@ -5200,8 +5268,114 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             const activeBlendIn = evalMotion.activeStep?.blendIn ?? 0.28;
             const realStepDt = cur.isPlaying ? dt : 0.016;
             const hasMotionChain = (item.motionChain?.length ?? 0) > 0 && !activeShot;
+            const activeMixPreview =
+              !isOffline &&
+              !cur.isPreviewMode &&
+              !activeShot &&
+              cur.storyMixPreview?.active &&
+              cur.storyMixPreview.characterId === item.id &&
+              typeof inst.evaluateMixedPresetsPreviewAtTime === 'function'
+                ? cur.storyMixPreview
+                : null;
+            const activeAnimPreview =
+              !activeMixPreview &&
+              !isOffline &&
+              !cur.isPreviewMode &&
+              !activeShot &&
+              cur.storyAnimPreview?.active &&
+              cur.storyAnimPreview.characterId === item.id &&
+              typeof inst.evaluatePresetPreviewAtTime === 'function'
+                ? cur.storyAnimPreview
+                : null;
 
-            if (activeShot && inst.evaluateDeterministicAtTime) {
+            if (activeMixPreview && inst.evaluateMixedPresetsPreviewAtTime) {
+              const clk = mixPreviewClockRef.current;
+              const mc = activeMixPreview.mixConfig;
+              const sig = `${mc.slotA.preset.id}_${mc.slotB?.preset.id ?? 'none'}`;
+              const clampedInput = Math.max(0, Math.min(1, activeMixPreview.timeNorm));
+              if (clk.sig !== sig) {
+                clk.sig = sig;
+                clk.t = clampedInput;
+                clk.inputTimeNorm = clampedInput;
+              } else if (Math.abs(clampedInput - clk.inputTimeNorm) > 1e-4) {
+                clk.t = clampedInput;
+                clk.inputTimeNorm = clampedInput;
+              }
+              if (activeMixPreview.playing) {
+                if (!clk.lastPlaying && !activeMixPreview.loop && clk.t >= 0.999) {
+                  clk.t = 0;
+                }
+                const durA =
+                  Math.max(0.2, mc.slotA.preset.duration || 1) / Math.max(0.1, mc.slotA.speed || 1);
+                const durB = mc.slotB
+                  ? Math.max(0.2, mc.slotB.preset.duration || 1) / Math.max(0.1, mc.slotB.speed || 1)
+                  : durA;
+                const totalDur =
+                  !mc.slotB || mc.durationMode === 'slotA'
+                    ? durA
+                    : mc.durationMode === 'slotB'
+                    ? durB
+                    : mc.durationMode === 'longest'
+                    ? Math.max(durA, durB)
+                    : Math.min(durA, durB);
+                let nextT = clk.t + dt / Math.max(0.2, totalDur);
+                if (activeMixPreview.loop) {
+                  nextT = ((nextT % 1) + 1) % 1;
+                } else {
+                  nextT = Math.min(1, nextT);
+                }
+                clk.t = nextT;
+              }
+              clk.lastPlaying = activeMixPreview.playing;
+              inst.setTestOverride(null);
+              inst.evaluateMixedPresetsPreviewAtTime(mc, clk.t);
+              inst.applyStoryPostPoseFaceAndLook?.(realStepDt, {
+                allowHeadLookAt: false,
+                allowFaceOverrides: true,
+              });
+            } else if (activeAnimPreview && inst.evaluatePresetPreviewAtTime) {
+              const clk = animPreviewClockRef.current;
+              const trimStart = Math.max(0, Math.min(0.95, activeAnimPreview.calibration.trimStartNorm ?? 0));
+              const trimEnd = Math.max(trimStart + 0.05, Math.min(1, activeAnimPreview.calibration.trimEndNorm ?? 1));
+              const clampedInput = Math.max(0, Math.min(1, activeAnimPreview.timeNorm));
+              if (clk.presetId !== activeAnimPreview.preset.id) {
+                clk.presetId = activeAnimPreview.preset.id;
+                clk.t = Math.max(trimStart, Math.min(trimEnd, clampedInput));
+                clk.inputTimeNorm = clampedInput;
+              } else if (Math.abs(clampedInput - clk.inputTimeNorm) > 1e-4) {
+                clk.t = clampedInput;
+                clk.inputTimeNorm = clampedInput;
+              }
+              if (activeAnimPreview.playing) {
+                if (!clk.lastPlaying && !activeAnimPreview.loop && clk.t >= trimEnd - 1e-3) {
+                  clk.t = trimStart;
+                }
+                const speed = Math.max(0.1, activeAnimPreview.calibration.speed ?? 1);
+                const durSec = Math.max(0.25, activeAnimPreview.preset.duration || 1.2) / speed;
+                let nextT = clk.t + dt / durSec;
+                if (activeAnimPreview.loop) {
+                  const span = Math.max(0.05, trimEnd - trimStart);
+                  if (nextT > trimEnd || nextT < trimStart) {
+                    nextT = trimStart + ((((nextT - trimStart) % span) + span) % span);
+                  }
+                } else {
+                  nextT = Math.min(trimEnd, nextT);
+                }
+                clk.t = nextT;
+              }
+              clk.lastPlaying = activeAnimPreview.playing;
+              inst.setTestOverride(null);
+              inst.evaluatePresetPreviewAtTime(
+                activeAnimPreview.preset,
+                clk.t,
+                activeAnimPreview.calibration,
+                activeAnimPreview.calibration.mirror
+              );
+              inst.applyStoryPostPoseFaceAndLook?.(realStepDt, {
+                allowHeadLookAt: false,
+                allowFaceOverrides: true,
+              });
+            } else if (activeShot && inst.evaluateDeterministicAtTime) {
               // Deterministic live evaluation for BOTH Shot Timeline scrubbing and Preview Shot playback!
               const shotLocalTimeSec =
                 Math.max(0, Math.min(1, cur.previewShotProgress ?? 0)) *
@@ -5519,6 +5693,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             // Apply damped human over-the-shoulder upper-torso twist (spine 35% + chest 65%)
             const lfApply = refs.lookFollowStates.get(item.id);
             if (
+              !activeAnimPreview &&
+              !activeMixPreview &&
               rig &&
               lfApply &&
               (Math.abs(lfApply.torsoYaw) > 0.002 ||

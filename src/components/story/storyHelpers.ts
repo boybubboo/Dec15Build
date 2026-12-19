@@ -3,10 +3,12 @@ import {
   type AudioClipMeta,
   type CustomAssetMeta,
   type CustomClipSlot,
+  type CustomMotionPreset,
   type EntityKind,
   type LevelEntity,
   type MotionActorTarget,
   type RigBoneRole,
+  type StoryAnimationFormatBadge,
   type StoryAspectPresetId,
   type StoryAttachJoint,
   type StoryCinemaPresetId,
@@ -52,6 +54,16 @@ export type StoryAssetPreviewTarget =
       styleTint?: string;
       assetMeta?: CustomAssetMeta;
       thumbnail?: string;
+      imported?: boolean;
+    }
+  | {
+      kind: 'animation';
+      id: string;
+      name: string;
+      subtitle: string;
+      preset: CustomMotionPreset;
+      formatBadge: StoryAnimationFormatBadge;
+      sourceAssetId?: string;
       imported?: boolean;
     }
   | {
@@ -1826,4 +1838,38 @@ export function hasActiveCinemaPostEffects(cinema: StoryCinemaRenderSettings): b
       cinema.depthMistEnabled
   );
 }
+
+export function resolveAnimationFormatBadge(
+  preset: CustomMotionPreset
+): StoryAnimationFormatBadge {
+  if (preset.sourceFormat === 'mixed') return 'MIXED';
+  if (preset.sourceFormat === 'fbx') return 'FBX';
+  if (preset.sourceFormat === 'gltf') return 'GLTF';
+  if (preset.sourceFormat === 'glb') return 'GLB';
+  if (preset.sourceType === 'mixamo' || preset.sourceFormat === 'mixamo') return 'MIXAMO';
+  const tags = preset.tags ?? [];
+  if (tags.includes('mixed')) return 'MIXED';
+  if (tags.includes('fbx')) return 'FBX';
+  if (tags.includes('gltf')) return 'GLTF';
+  if (tags.includes('glb')) return 'GLB';
+  return 'NATIVE';
+}
+
+export function getFormatBadgeStyle(badge: StoryAnimationFormatBadge): string {
+  switch (badge) {
+    case 'FBX':
+      return 'bg-[#6D28D9] text-white border-[#C4B5FD]/70';
+    case 'GLB':
+      return 'bg-[#0E7490] text-white border-[#67E8F9]/70';
+    case 'GLTF':
+      return 'bg-[#0F766E] text-white border-[#5EEAD4]/70';
+    case 'MIXAMO':
+      return 'bg-[#B45309] text-white border-[#FCD34D]/70';
+    case 'MIXED':
+      return 'bg-[#0284C7] text-white border-[#7DD3FC]/70';
+    default:
+      return 'bg-[#1F3A28] text-[#DCE8DC] border-[#4E7A5C]/80';
+  }
+}
+
 

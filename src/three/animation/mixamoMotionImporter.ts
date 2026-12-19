@@ -617,16 +617,16 @@ export interface ConvertMixamoClipResult {
 }
 
 const ROLE_COMFORT_LIMITS: Partial<Record<RigBoneRole, [number, number, number]>> = {
-  neck: [55, 70, 45],
-  head: [65, 80, 50],
-  spine: [65, 65, 50],
-  chest: [65, 65, 50],
-  leftLowerArm: [150, 95, 130],
-  rightLowerArm: [150, 95, 130],
-  leftLowerLeg: [155, 55, 55],
-  rightLowerLeg: [155, 55, 55],
-  leftFoot: [75, 55, 55],
-  rightFoot: [75, 55, 55],
+  neck: [60, 75, 50],
+  head: [70, 85, 55],
+  spine: [90, 75, 60],
+  chest: [85, 75, 60],
+  leftLowerArm: [165, 145, 145],
+  rightLowerArm: [165, 145, 145],
+  leftLowerLeg: [160, 65, 65],
+  rightLowerLeg: [160, 65, 65],
+  leftFoot: [80, 60, 60],
+  rightFoot: [80, 60, 60],
 };
 
 /**
@@ -643,7 +643,7 @@ export function convertClipToMotionPreset(
     name,
     slot,
     category,
-    autoCategorize = false,
+    autoCategorize = true,
     targetKeyframes = 16,
     loop = !isOneShotMotion(name, slot),
     fitArmRestPose = true,
@@ -734,7 +734,16 @@ export function convertClipToMotionPreset(
 
   // Also capture target rig non-role bones if target & source share normalized names (e.g. wings/tail)
   const hipsEntry = capturedBones.find((b) => b.role === 'hips');
-  const hipsRestY = hipsEntry ? Math.max(0.05, Math.abs(hipsEntry.restPos.y)) : 0.95;
+  const rootPosTmp = new THREE.Vector3();
+  const hipsWorldTmp = new THREE.Vector3();
+  let hipsRestWorldY = 0.95;
+  if (hipsEntry) {
+    source.root.updateMatrixWorld(true);
+    source.root.getWorldPosition(rootPosTmp);
+    hipsEntry.node.getWorldPosition(hipsWorldTmp);
+    const wy = hipsWorldTmp.y - rootPosTmp.y;
+    hipsRestWorldY = Math.max(0.05, Math.abs(wy) > 0.02 ? wy : Math.abs(hipsEntry.restPos.y));
+  }
 
   // Universal mode normalizes to canonical arms-down rest (0 deg from -Y), matching HeroRig natively
   // while ProceduralRigController dynamically adapts (0 - bindArmDeg) for every T-pose / A-pose GLB!
@@ -748,7 +757,9 @@ export function convertClipToMotionPreset(
   const leftShoulderOffsetRad = THREE.MathUtils.degToRad(restFitDeg + armSpreadAdjustDeg);
   const rightShoulderOffsetRad = THREE.MathUtils.degToRad(-(restFitDeg + armSpreadAdjustDeg));
   const qLeftArmFit = new THREE.Quaternion().setFromAxisAngle(charZAxis, leftShoulderOffsetRad);
+  const qLeftArmFitInv = qLeftArmFit.clone().invert();
   const qRightArmFit = new THREE.Quaternion().setFromAxisAngle(charZAxis, rightShoulderOffsetRad);
+  const qRightArmFitInv = qRightArmFit.clone().invert();
 
   const mixer = new THREE.AnimationMixer(source.root);
   const action = mixer.clipAction(clip);
@@ -779,6 +790,18 @@ export function convertClipToMotionPreset(
           qCharDelta.multiply(qLeftArmFit);
         } else if (bone.role === 'rightUpperArm' && Math.abs(rightShoulderOffsetRad) > 0.002) {
           qCharDelta.multiply(qRightArmFit);
+        } else if (
+          (bone.role === 'leftLowerArm' || bone.role === 'leftHand') &&
+          Math.abs(leftShoulderOffsetRad) > 0.002
+        ) {
+          // Child bones under leftUpperArm inherit Mixamo's T/A-pose bind orientation in parentCharQuat;
+          // conjugate from source bind frame into canonical arms-down frame so elbow bends don't twist.
+          qCharDelta.premultiply(qLeftArmFitInv).multiply(qLeftArmFit);
+        } else if (
+          (bone.role === 'rightLowerArm' || bone.role === 'rightHand') &&
+          Math.abs(rightShoulderOffsetRad) > 0.002
+        ) {
+          qCharDelta.premultiply(qRightArmFitInv).multiply(qRightArmFit);
         }
 
         qCharDelta.normalize();
@@ -787,7 +810,10 @@ export function convertClipToMotionPreset(
 
       let hipsOffsetY = 0;
       if (hipsEntry) {
-        const relY = (hipsEntry.node.position.y - hipsEntry.restPos.y) / hipsRestY;
+        source.root.updateMatrixWorld(true);
+        hipsEntry.node.getWorldPosition(hipsWorldTmp);
+        const curHipsY = hipsWorldTmp.y - rootPosTmp.y;
+        const relY = (curHipsY - hipsRestWorldY) / Math.max(0.05, hipsRestWorldY);
         const clampedRelY = THREE.MathUtils.clamp(relY, -0.85, 0.6);
         hipsOffsetY = Math.round(clampedRelY * targetHipsHeightRef * 1000) / 1000;
       }
@@ -871,6 +897,17 @@ export function convertClipToMotionPreset(
   const defaultBlendIn = resolvedCategory === 'combat' ? 0.18 : 0.3;
   const defaultBlendOut = resolvedCategory === 'combat' ? 0.24 : 0.34;
 
+  const lowerSrcName = source.fileName.toLowerCase();
+  const resolvedFormat: 'fbx' | 'glb' | 'gltf' | 'mixamo' = lowerSrcName.endsWith('.fbx')
+    ? 'fbx'
+    : lowerSrcName.endsWith('.gltf')
+    ? 'gltf'
+    : lowerSrcName.endsWith('.glb')
+    ? 'glb'
+    : source.format === 'fbx'
+    ? 'fbx'
+    : 'glb';
+
   const preset: CustomMotionPreset = {
     id: uid(),
     name: finalName,
@@ -881,14 +918,17 @@ export function convertClipToMotionPreset(
     autoCloseLoop: loop,
     easing: 'smooth',
     sourceType: 'mixamo',
+    sourceFormat: resolvedFormat,
     actorCategory: targetCategory,
     rigArchetype: targetArchetype,
     hipsHeightRef: Number(targetHipsHeightRef.toFixed(3)),
     canonicalArmRestDeg: fitArmRestPose ? Math.round(canonicalTargetArmDeg) : undefined,
+    armFrameVersion: 2,
     blendInSec: defaultBlendIn,
     blendOutSec: defaultBlendOut,
     upperBodyFriendly: resolvedUpperBody,
-    tags: ['mixamo', resolvedCategory, slot, loop ? 'loop' : 'one-shot'],
+    defaultBodyMask: resolvedUpperBody ? 'upperBody' : 'fullBody',
+    tags: ['mixamo', resolvedFormat, resolvedCategory, slot, loop ? 'loop' : 'one-shot'],
     keyframes,
     updatedAt: new Date().toISOString(),
   };

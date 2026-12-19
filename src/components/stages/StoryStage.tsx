@@ -13,12 +13,22 @@ import {
   type MouthShape,
 } from '../../three/animation/voiceDirector';
 import {
+  buildNativeStoryAnimationLibrary,
+  inferMotionCategory,
+} from '../../data/motionLibrary';
+import {
   createDefaultLivingLife,
   createDefaultStoryLightShaft,
   createDefaultStoryLights,
   createDefaultStoryLook,
   createDefaultStoryScene,
+  type CustomMotionPreset,
+  type MotionImportCalibration,
+  type MotionLibraryCategory,
+  type MotionMixConfig,
+  type StoryAnimationFormatBadge,
   type StoryAnimationLayer,
+  type StoryAnimLayerMask,
   type StoryAttachJoint,
   type StoryBeatMarker,
   type StoryCameraItem,
@@ -54,6 +64,11 @@ import {
 import type { StoryAnimateSubTab } from '../story/leftPanel/StoryLeftAnimateTab';
 import type { StoryFaceRegion } from '../story/leftPanel/StoryFaceMannequinPicker';
 import type { HeadPuppetSettings } from '../story/rightPanel/StoryRightFaceStudio';
+import type { StoryAnimPreviewState } from '../story/rightPanel/StoryAnimationImportInspector';
+import type {
+  StoryMixPreviewState,
+  StoryMotionMixerCatalogItem,
+} from '../story/rightPanel/StoryMotionMixerPanel';
 import { compileStoryboardToScene } from '../story/storyStoryboarder';
 import {
   bakeSingleStoryboardShotToScene,
@@ -112,6 +127,7 @@ import {
   evaluateDialoguePerformanceAtSec,
   formatFrameTimecode,
   hasActiveCinemaPostEffects,
+  resolveAnimationFormatBadge,
   resolveMotionChainSpans,
   resolveStoryCinemaSettings,
   smoothKeyframesPath,
@@ -228,6 +244,20 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     step: 'target' | 'source';
     targetPos?: [number, number, number];
   } | null>(null);
+  const [storyAnimPreview, setStoryAnimPreview] = useState<StoryAnimPreviewState | null>(null);
+  const [storyMixPreview, setStoryMixPreview] = useState<StoryMixPreviewState | null>(null);
+  const [mixerTarget, setMixerTarget] = useState<{
+    preset: CustomMotionPreset;
+    formatBadge: StoryAnimationFormatBadge;
+    sourceAssetId?: string;
+  } | null>(null);
+  const [mixerExternalSlotB, setMixerExternalSlotB] = useState<{
+    preset: CustomMotionPreset;
+    formatBadge: StoryAnimationFormatBadge;
+    sourceAssetId?: string;
+    nonce: number;
+  } | null>(null);
+  const [isPickingMixSlotB, setIsPickingMixSlotB] = useState(false);
 
   // Press Esc to cleanly exit Spring Bone Draw Mode or Light Shaft Draw Mode
   useEffect(() => {
@@ -678,6 +708,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     const first = sceneState.items[0]?.id;
     return first ? { kind: 'sceneItem', itemId: first } : null;
   });
+
+  // Stop animation preview automatically when leaving the animation asset inspector
+  useEffect(() => {
+    const isAnimAsset =
+      modifyContext?.kind === 'asset' && modifyContext.asset.kind === 'animation';
+    if (!isAnimAsset) {
+      setStoryAnimPreview((prev) => (prev ? null : prev));
+    }
+  }, [modifyContext]);
 
   const [transformTool, setTransformTool] = useState<StoryTransformTool>('select');
   const [panMode, setPanMode] = useState(false);
@@ -1952,6 +1991,67 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         handleApplyBackdrop(asset.backdropId);
         return;
       }
+      if (asset.kind === 'animation') {
+        const targetChar =
+          activeCharacter ?? sceneState.items.find((i) => i.kind === 'character') ?? null;
+        if (targetChar) {
+          const cal = asset.preset.calibration ?? {};
+          const mask =
+            asset.preset.defaultBodyMask ??
+            (asset.preset.upperBodyFriendly ? 'upperBody' : 'fullBody');
+          const safeDur = Math.max(1, sceneState.duration);
+          const trimStart = Math.max(0, Math.min(0.95, cal.trimStartNorm ?? 0));
+          const trimEnd = Math.max(trimStart + 0.05, Math.min(1, cal.trimEndNorm ?? 1));
+          const speed = cal.speed ?? 1;
+          const srcDur = Math.max(0.25, asset.preset.duration || 1.2);
+          const trimmedSec = srcDur * (trimEnd - trimStart);
+          const clipNorm = clampNum(trimmedSec / Math.max(0.1, speed) / safeDur, 0.05, 0.92);
+          const existing = targetChar.motionChain ?? [];
+          const isOverlayMask = mask !== 'fullBody';
+          const baseOnly = existing.filter((s) => !s.bodyMask || s.bodyMask === 'fullBody');
+          const baseSpans = resolveMotionChainSpans(baseOnly);
+          const lastEnd =
+            baseSpans.length > 0
+              ? baseSpans[baseSpans.length - 1].startTime +
+                baseSpans[baseSpans.length - 1].durationNorm
+              : 0;
+          const startTime = isOverlayMask
+            ? clampNum(playhead, 0, 0.92)
+            : clampNum(lastEnd, 0, 0.92);
+          const step: StoryMotionChainStep = {
+            id: `mstep_${uid()}`,
+            slot: asset.preset.slot,
+            label: asset.preset.name,
+            presetId: asset.preset.id,
+            speed,
+            mirror: Boolean(cal.mirror),
+            holdPose: false,
+            loop: asset.preset.loop,
+            blendIn: 0.25,
+            blendOut: 0.25,
+            startTime,
+            durationNorm: clampNum(clipNorm, 0.05, Math.max(0.05, 1 - startTime)),
+            sourceDurationSec: srcDur,
+            trimStartSec: trimStart * srcDur,
+            bodyMask: mask,
+            autoTravel: isLocomotionSlot(asset.preset.slot) ? !cal.lockRootXZ : undefined,
+            mixControl:
+              cal.lockRootXZ || cal.lockRootY || cal.hipRotationWeight !== undefined
+                ? {
+                    lockRootXZ: cal.lockRootXZ,
+                    lockRootY: cal.lockRootY,
+                    hipRotationWeight: cal.hipRotationWeight,
+                  }
+                : undefined,
+          };
+          handleUpdateSceneItem(targetChar.id, {
+            motionChain: [...existing, step],
+            puppetPose: undefined,
+          });
+          setSelectedIds([targetChar.id]);
+        }
+        return;
+      }
       const newId = `story_${uid()}`;
       const nonAudioItems = sceneState.items.filter((i) => i.kind !== 'audio');
       const isOccupied = (cx: number, cz: number) =>
@@ -2637,6 +2737,173 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       });
     },
     [activeCharacter, handleUpdateSceneItem, playhead, sceneState.duration, store.customAssets]
+  );
+
+  const handleCommitAnimToTimeline = useCallback(
+    (
+      charId: string,
+      preset: CustomMotionPreset,
+      cal: MotionImportCalibration,
+      mask: StoryAnimLayerMask
+    ) => {
+      const targetChar = sceneState.items.find((i) => i.id === charId);
+      if (!targetChar) return;
+      const safeDur = Math.max(1, sceneState.duration);
+      const trimStart = Math.max(0, Math.min(0.95, cal.trimStartNorm ?? 0));
+      const trimEnd = Math.max(trimStart + 0.05, Math.min(1, cal.trimEndNorm ?? 1));
+      const speed = cal.speed ?? 1;
+      const srcDur = Math.max(0.25, preset.duration || 1.2);
+      const trimmedSec = srcDur * (trimEnd - trimStart);
+      const clipNorm = clampNum(trimmedSec / Math.max(0.1, speed) / safeDur, 0.05, 0.92);
+      const existing = targetChar.motionChain ?? [];
+      const isOverlayMask = mask !== 'fullBody';
+      const baseOnly = existing.filter((s) => !s.bodyMask || s.bodyMask === 'fullBody');
+      const baseSpans = resolveMotionChainSpans(baseOnly);
+      const lastEnd =
+        baseSpans.length > 0
+          ? baseSpans[baseSpans.length - 1].startTime +
+            baseSpans[baseSpans.length - 1].durationNorm
+          : 0;
+      const startTime = isOverlayMask
+        ? clampNum(playhead, 0, 0.92)
+        : clampNum(lastEnd, 0, 0.92);
+      const step: StoryMotionChainStep = {
+        id: `mstep_${uid()}`,
+        slot: preset.slot,
+        label: preset.name,
+        presetId: preset.id,
+        speed,
+        mirror: Boolean(cal.mirror),
+        holdPose: false,
+        loop: preset.loop,
+        blendIn: 0.25,
+        blendOut: 0.25,
+        startTime,
+        durationNorm: clampNum(clipNorm, 0.05, Math.max(0.05, 1 - startTime)),
+        sourceDurationSec: srcDur,
+        trimStartSec: trimStart * srcDur,
+        bodyMask: mask,
+        autoTravel: isLocomotionSlot(preset.slot) ? !cal.lockRootXZ : undefined,
+        mixControl:
+          cal.lockRootXZ || cal.lockRootY || cal.hipRotationWeight !== undefined
+            ? {
+                lockRootXZ: cal.lockRootXZ,
+                lockRootY: cal.lockRootY,
+                hipRotationWeight: cal.hipRotationWeight,
+              }
+            : undefined,
+      };
+      handleUpdateSceneItem(charId, {
+        motionChain: [...existing, step],
+        puppetPose: undefined,
+      });
+      setStoryAnimPreview(null);
+      setStoryMixPreview(null);
+      setSelectedIds([charId]);
+      setModifyContext({ kind: 'motionClip', itemId: charId, stepId: step.id });
+    },
+    [handleUpdateSceneItem, playhead, sceneState.duration, sceneState.items]
+  );
+
+  const mixerCatalog = useMemo<StoryMotionMixerCatalogItem[]>(() => {
+    const seen = new Set<string>();
+    const out: StoryMotionMixerCatalogItem[] = [];
+    const pushItem = (p: CustomMotionPreset, sourceAssetId?: string) => {
+      if (seen.has(p.id)) return;
+      seen.add(p.id);
+      const formatBadge = resolveAnimationFormatBadge(p);
+      const category = p.category ?? inferMotionCategory(p.slot, p.name);
+      out.push({ preset: p, formatBadge, category, sourceAssetId });
+    };
+    for (const asset of customAssets) {
+      for (const p of asset.customAnimations ?? []) pushItem(p, asset.id);
+    }
+    for (const p of currentProject?.customMotionLibrary ?? []) pushItem(p);
+    for (const p of buildNativeStoryAnimationLibrary()) pushItem(p);
+    return out;
+  }, [customAssets, currentProject?.customMotionLibrary]);
+
+  const handleOpenMixer = useCallback(
+    (
+      preset: CustomMotionPreset,
+      formatBadge: StoryAnimationFormatBadge,
+      sourceAssetId?: string
+    ) => {
+      setStoryAnimPreview(null);
+      setIsPlaying(false);
+      setMixerExternalSlotB(null);
+      setIsPickingMixSlotB(false);
+      setMixerTarget({ preset, formatBadge, sourceAssetId });
+    },
+    []
+  );
+
+  const handleCloseMixer = useCallback(() => {
+    setMixerTarget(null);
+    setIsPickingMixSlotB(false);
+    setStoryMixPreview(null);
+  }, []);
+
+  const handlePickAnimForMixSlotB = useCallback(
+    (
+      preset: CustomMotionPreset,
+      formatBadge: StoryAnimationFormatBadge,
+      sourceAssetId?: string
+    ) => {
+      setMixerExternalSlotB({
+        preset,
+        formatBadge,
+        sourceAssetId,
+        nonce: Date.now() + Math.random(),
+      });
+      setIsPickingMixSlotB(false);
+    },
+    []
+  );
+
+  const handleBakeMixedMotion = useCallback(
+    (
+      charId: string,
+      mixConfig: MotionMixConfig,
+      opts: { id: string; name: string; category: MotionLibraryCategory; loop: boolean }
+    ): CustomMotionPreset => {
+      const baked = viewportActionsRef.current?.bakeMixedMotionPreset(charId, mixConfig, opts);
+      if (baked) return baked;
+      const durA =
+        Math.max(0.2, mixConfig.slotA.preset.duration || 1) /
+        Math.max(0.1, mixConfig.slotA.speed || 1);
+      const durB = mixConfig.slotB
+        ? Math.max(0.2, mixConfig.slotB.preset.duration || 1) /
+          Math.max(0.1, mixConfig.slotB.speed || 1)
+        : durA;
+      const duration = Number(
+        (
+          !mixConfig.slotB || mixConfig.durationMode === 'slotA'
+            ? durA
+            : mixConfig.durationMode === 'slotB'
+            ? durB
+            : mixConfig.durationMode === 'longest'
+            ? Math.max(durA, durB)
+            : Math.min(durA, durB)
+        ).toFixed(2)
+      );
+      return {
+        ...mixConfig.slotA.preset,
+        id: opts.id,
+        name: opts.name,
+        category: opts.category,
+        duration,
+        loop: opts.loop,
+        autoCloseLoop: opts.loop,
+        sourceType: 'custom',
+        sourceFormat: 'mixed',
+        updatedAt: new Date().toISOString(),
+        tags: ['mixed', mixConfig.slotA.preset.slot, mixConfig.slotB?.preset.slot ?? ''].filter(
+          Boolean
+        ),
+      };
+    },
+    []
   );
 
   const handleReorderMotionChain = useCallback(
@@ -5234,6 +5501,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onToggleSpringBoneVisibility={handleToggleSpringBoneVisibility}
               onDeleteSpringBoneChain={handleDeleteSpringBoneChain}
               onCloseSpringBonesSection={handleExitSpringBoneEdit}
+              isPickingMixSlotB={isPickingMixSlotB}
+              onPickAnimForMixSlotB={handlePickAnimForMixSlotB}
             />
           )}
 
@@ -5303,6 +5572,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onUpdateSpringBoneJoint={handleUpdateSpringBoneJoint}
             onCancelSpringBoneDrawMode={() => setSpringBoneDrawMode(false)}
             shaftDrawState={shaftDrawState}
+            storyAnimPreview={storyAnimPreview}
+            storyMixPreview={storyMixPreview}
             onPickShaftDrawPoint={handlePickShaftDrawPoint}
             onCancelShaftDraw={() => setShaftDrawState(null)}
             onHeadPuppetViewportClick={(action) => {
@@ -5635,6 +5906,56 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 setShaftDrawState({ shaftId, step: 'target' });
               }}
               onCancelDrawLightShaft={() => setShaftDrawState(null)}
+              storyAnimPreview={storyAnimPreview}
+              onChangeStoryAnimPreview={setStoryAnimPreview}
+              onRequestAutoGroundAnim={(charId, preset, cal) =>
+                viewportActionsRef.current?.computeAutoGroundOffsetY(charId, preset, cal) ?? null
+              }
+              onCommitAnimToTimeline={handleCommitAnimToTimeline}
+              onAnimPresetSaved={(updated, formatBadge, sourceAssetId) => {
+                setModifyContext({
+                  kind: 'asset',
+                  asset: {
+                    kind: 'animation',
+                    id: `anim_${updated.id}`,
+                    name: updated.name,
+                    subtitle: `${updated.duration.toFixed(1)}s · ${updated.slot}`,
+                    preset: updated,
+                    formatBadge,
+                    sourceAssetId,
+                    imported: formatBadge !== 'NATIVE',
+                  },
+                });
+              }}
+              onAnimPresetDeleted={() => {
+                setStoryAnimPreview(null);
+                setModifyContext(null);
+              }}
+              mixerTarget={mixerTarget}
+              mixerExternalSlotB={mixerExternalSlotB}
+              mixerCatalog={mixerCatalog}
+              storyMixPreview={storyMixPreview}
+              onChangeStoryMixPreview={setStoryMixPreview}
+              isPickingMixSlotB={isPickingMixSlotB}
+              onTogglePickMixSlotB={(picking) => {
+                setIsPickingMixSlotB(picking);
+                if (picking) setLeftTab('assets');
+              }}
+              onOpenMixer={handleOpenMixer}
+              onCloseMixer={handleCloseMixer}
+              onBakeMixedMotion={handleBakeMixedMotion}
+              onSavedMixedMotion={() => {
+                setLeftTab('assets');
+              }}
+              onAddMixedToTimeline={(charId, savedPreset) => {
+                handleCommitAnimToTimeline(
+                  charId,
+                  savedPreset,
+                  savedPreset.calibration ?? {},
+                  savedPreset.defaultBodyMask ?? 'fullBody'
+                );
+                handleCloseMixer();
+              }}
             />
           )}
         </div>

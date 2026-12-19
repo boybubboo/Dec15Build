@@ -13,7 +13,13 @@ import {
 import { StoryRightStoryboardShotSection } from './rightPanel/StoryRightStoryboardShotSection';
 import { SpringBoneModifyInspector } from './springBones/SpringBoneModifyInspector';
 import type {
+  CustomMotionPreset,
+  MotionImportCalibration,
+  MotionLibraryCategory,
+  MotionMixConfig,
+  StoryAnimationFormatBadge,
   StoryAnimationLayer,
+  StoryAnimLayerMask,
   StoryBeatMarker,
   StoryCameraItem,
   StoryCameraLookCue,
@@ -66,6 +72,15 @@ import {
   StoryLightShaftSection,
   type StoryShaftDrawState,
 } from './rightPanel/StoryLightShaftSection';
+import {
+  StoryAnimationImportInspector,
+  type StoryAnimPreviewState,
+} from './rightPanel/StoryAnimationImportInspector';
+import {
+  StoryMotionMixerPanel,
+  type StoryMixPreviewState,
+  type StoryMotionMixerCatalogItem,
+} from './rightPanel/StoryMotionMixerPanel';
 import {
   StoryRightAnimLayerSection,
   StoryRightBeatSection,
@@ -197,6 +212,54 @@ interface StoryRightPanelProps {
   onDeleteLightShaft?: (id: string) => void;
   onStartDrawLightShaft?: (shaftId: string) => void;
   onCancelDrawLightShaft?: () => void;
+  storyAnimPreview?: StoryAnimPreviewState | null;
+  onChangeStoryAnimPreview?: (next: StoryAnimPreviewState | null) => void;
+  onRequestAutoGroundAnim?: (
+    charId: string,
+    preset: CustomMotionPreset,
+    cal: MotionImportCalibration
+  ) => number | null;
+  onCommitAnimToTimeline?: (
+    charId: string,
+    preset: CustomMotionPreset,
+    cal: MotionImportCalibration,
+    mask: StoryAnimLayerMask
+  ) => void;
+  onAnimPresetSaved?: (
+    updated: CustomMotionPreset,
+    formatBadge: StoryAnimationFormatBadge,
+    sourceAssetId?: string
+  ) => void;
+  onAnimPresetDeleted?: (presetId: string) => void;
+  mixerTarget?: {
+    preset: CustomMotionPreset;
+    formatBadge: StoryAnimationFormatBadge;
+    sourceAssetId?: string;
+  } | null;
+  mixerExternalSlotB?: {
+    preset: CustomMotionPreset;
+    formatBadge: StoryAnimationFormatBadge;
+    sourceAssetId?: string;
+    nonce: number;
+  } | null;
+  mixerCatalog?: StoryMotionMixerCatalogItem[];
+  storyMixPreview?: StoryMixPreviewState | null;
+  onChangeStoryMixPreview?: (next: StoryMixPreviewState | null) => void;
+  isPickingMixSlotB?: boolean;
+  onTogglePickMixSlotB?: (picking: boolean) => void;
+  onOpenMixer?: (
+    preset: CustomMotionPreset,
+    formatBadge: StoryAnimationFormatBadge,
+    sourceAssetId?: string
+  ) => void;
+  onCloseMixer?: () => void;
+  onBakeMixedMotion?: (
+    charId: string,
+    mixConfig: MotionMixConfig,
+    opts: { id: string; name: string; category: MotionLibraryCategory; loop: boolean }
+  ) => CustomMotionPreset;
+  onSavedMixedMotion?: (preset: CustomMotionPreset) => void;
+  onAddMixedToTimeline?: (charId: string, preset: CustomMotionPreset) => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -296,6 +359,24 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onDeleteLightShaft,
   onStartDrawLightShaft,
   onCancelDrawLightShaft,
+  storyAnimPreview = null,
+  onChangeStoryAnimPreview,
+  onRequestAutoGroundAnim,
+  onCommitAnimToTimeline,
+  onAnimPresetSaved,
+  onAnimPresetDeleted,
+  mixerTarget = null,
+  mixerExternalSlotB = null,
+  mixerCatalog = [],
+  storyMixPreview = null,
+  onChangeStoryMixPreview,
+  isPickingMixSlotB = false,
+  onTogglePickMixSlotB,
+  onOpenMixer,
+  onCloseMixer,
+  onBakeMixedMotion,
+  onSavedMixedMotion,
+  onAddMixedToTimeline,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [smoothStrength, setSmoothStrength] = useState(
@@ -398,7 +479,13 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
       case 'camera':
         return { name: sceneCamera?.name ?? 'Camera', type: 'Camera' };
       case 'asset':
-        return { name: resolvedContext.asset.name, type: 'Asset Preview' };
+        return {
+          name: resolvedContext.asset.name,
+          type:
+            resolvedContext.asset.kind === 'animation'
+              ? `${resolvedContext.asset.formatBadge} Animation`
+              : 'Asset Preview',
+        };
       case 'motionPreset':
         return { name: resolvedContext.preset.label, type: 'Motion Clip' };
       case 'viseme': {
@@ -452,7 +539,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   return (
     <aside
       aria-label="MODIFY Inspector Panel"
-      className={`w-full lg:w-80 xl:w-[340px] shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden ${EMBOSSED_PANEL_CLASS}`}
+      className={`relative w-full lg:w-80 xl:w-[340px] shrink-0 min-h-0 flex flex-col rounded-2xl overflow-hidden ${EMBOSSED_PANEL_CLASS}`}
     >
       {/* Clean Contextual MODIFY Header */}
       <div className="px-3.5 py-2.5 border-b-2 border-[#365B43] bg-[#C8DEC4]/85 dark:bg-[#0D1A12] flex items-center justify-between gap-2 shrink-0">
@@ -557,12 +644,36 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         )}
 
         {!faceStudioActive && resolvedContext?.kind === 'asset' && (
-          <StoryRightAssetPreviewSection
-            store={store}
-            previewAsset={resolvedContext.asset}
-            onAddAssetToScene={onAddAssetToScene}
-            onApplyBackdrop={onApplyBackdrop}
-          />
+          resolvedContext.asset.kind === 'animation' ? (
+            <StoryAnimationImportInspector
+              store={store}
+              preset={resolvedContext.asset.preset}
+              formatBadge={resolvedContext.asset.formatBadge}
+              sourceAssetId={resolvedContext.asset.sourceAssetId}
+              characters={characters}
+              activeCharacter={activeCharacter}
+              previewState={storyAnimPreview}
+              onChangePreviewState={(next) => onChangeStoryAnimPreview?.(next)}
+              onRequestAutoGround={(charId, preset, cal) =>
+                onRequestAutoGroundAnim?.(charId, preset, cal) ?? null
+              }
+              onCommitToTimeline={(charId, preset, cal, mask) =>
+                onCommitAnimToTimeline?.(charId, preset, cal, mask)
+              }
+              onPresetSaved={(updated, badge, srcAssetId) =>
+                onAnimPresetSaved?.(updated, badge, srcAssetId)
+              }
+              onPresetDeleted={onAnimPresetDeleted}
+              onOpenMixer={onOpenMixer}
+            />
+          ) : (
+            <StoryRightAssetPreviewSection
+              store={store}
+              previewAsset={resolvedContext.asset}
+              onAddAssetToScene={onAddAssetToScene}
+              onApplyBackdrop={onApplyBackdrop}
+            />
+          )
         )}
 
         {resolvedContext?.kind === 'viseme' && (
@@ -741,6 +852,25 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             />
           )}
       </div>
+
+      {mixerTarget && onCloseMixer && onBakeMixedMotion && onChangeStoryMixPreview && (
+        <StoryMotionMixerPanel
+          store={store}
+          initialSlotA={mixerTarget}
+          externalSlotB={mixerExternalSlotB}
+          catalog={mixerCatalog}
+          characters={characters}
+          activeCharacter={activeCharacter}
+          mixPreview={storyMixPreview}
+          onChangeMixPreview={onChangeStoryMixPreview}
+          isPickingSlotB={isPickingMixSlotB}
+          onTogglePickSlotB={(picking) => onTogglePickMixSlotB?.(picking)}
+          onBakeMixedMotion={onBakeMixedMotion}
+          onSavedMixedMotion={(saved) => onSavedMixedMotion?.(saved)}
+          onAddMixedToTimeline={(charId, saved) => onAddMixedToTimeline?.(charId, saved)}
+          onClose={onCloseMixer}
+        />
+      )}
     </aside>
   );
 };

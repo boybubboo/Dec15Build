@@ -1,8 +1,34 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Box, Mountain, Music, Plus, Search, Upload, User } from 'lucide-react';
+import {
+  Activity,
+  Box,
+  Layers,
+  Mountain,
+  Music,
+  Plus,
+  Search,
+  Upload,
+  User,
+} from 'lucide-react';
+import {
+  buildNativeStoryAnimationLibrary,
+  inferMotionCategory,
+} from '../../../data/motionLibrary';
+import {
+  convertClipToMotionPreset,
+  parseMotionAssetFile,
+  suggestSlotForMotionClip,
+} from '../../../three/animation/mixamoMotionImporter';
 import { listStudioActors } from '../../../three/animation/universalMotionAdapter';
 import type { MakerStore } from '../../../store/useMakerStore';
-import type { AudioClipMeta } from '../../../types/maker';
+import {
+  MOTION_LIBRARY_CATEGORIES,
+  type AudioClipMeta,
+  type CustomMotionPreset,
+  type MotionLibraryCategory,
+  type StoryAnimationFormatBadge,
+  type StorySceneItem,
+} from '../../../types/maker';
 import {
   EMBOSSED_TAB_BASE,
   EMBOSSED_TAB_DARKER,
@@ -11,15 +37,29 @@ import {
 } from '../../world/DrawnWorldIcons';
 import {
   buildQuickSceneObjectDefaults,
+  getFormatBadgeStyle,
+  resolveAnimationFormatBadge,
   STORY_BACKDROPS,
   type StoryAssetPreviewTarget,
   type StoryModifyContext,
 } from '../storyHelpers';
 import type { AssetCategoryTab } from './StoryLeftShared';
 
+type AnimCreatorFilter = 'all' | 'native' | 'mixamo' | 'imported' | 'mixed';
+
+const CATEGORY_LABELS: Record<MotionLibraryCategory, { label: string; accent: string }> =
+  MOTION_LIBRARY_CATEGORIES.reduce(
+    (acc, item) => {
+      acc[item.id] = { label: item.label, accent: item.accent };
+      return acc;
+    },
+    {} as Record<MotionLibraryCategory, { label: string; accent: string }>
+  );
+
 export interface StoryLeftAssetsTabProps {
   store: MakerStore;
   audioClips: AudioClipMeta[];
+  activeCharacter?: StorySceneItem | null;
   assetTab: AssetCategoryTab;
   onChangeAssetTab: (tab: AssetCategoryTab) => void;
   modifyContext: StoryModifyContext;
@@ -28,11 +68,18 @@ export interface StoryLeftAssetsTabProps {
   onSelectAsset: (asset: StoryAssetPreviewTarget) => void;
   onAddAssetToScene: (asset: StoryAssetPreviewTarget, position?: [number, number, number]) => void;
   onStartDragAsset: (asset: StoryAssetPreviewTarget) => void;
+  isPickingMixSlotB?: boolean;
+  onPickAnimForMixSlotB?: (
+    preset: CustomMotionPreset,
+    formatBadge: StoryAnimationFormatBadge,
+    sourceAssetId?: string
+  ) => void;
 }
 
 export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
   store,
   audioClips,
+  activeCharacter,
   assetTab,
   onChangeAssetTab,
   modifyContext,
@@ -41,10 +88,18 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
   onSelectAsset,
   onAddAssetToScene,
   onStartDragAsset,
+  isPickingMixSlotB = false,
+  onPickAnimForMixSlotB,
 }) => {
   const { currentProject, currentLevel, customAssets } = store;
   const [assetQuery, setAssetQuery] = useState('');
+  const [animCategoryFilter, setAnimCategoryFilter] = useState<'all' | MotionLibraryCategory>('all');
+  const [animCreatorFilter, setAnimCreatorFilter] = useState<AnimCreatorFilter>('all');
+  const [generalSourceFilter, setGeneralSourceFilter] = useState<'all' | 'native' | 'imported'>('all');
+  const [animImportStatus, setAnimImportStatus] = useState<string | null>(null);
+  const [isImportingAnim, setIsImportingAnim] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const animImportInputRef = useRef<HTMLInputElement | null>(null);
 
   const studioActors = useMemo(
     () => listStudioActors(currentProject, currentLevel, customAssets),
@@ -93,6 +148,69 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
     return [...customObjs, ...builtinObjs];
   }, [customAssets]);
 
+  const nativeLibrary = useMemo(() => buildNativeStoryAnimationLibrary(), []);
+
+  const animationAssets = useMemo<StoryAssetPreviewTarget[]>(() => {
+    const seen = new Set<string>();
+    const items: StoryAssetPreviewTarget[] = [];
+
+    const pushPreset = (preset: CustomMotionPreset, sourceAssetId?: string) => {
+      if (seen.has(preset.id)) return;
+      seen.add(preset.id);
+      const formatBadge = resolveAnimationFormatBadge(preset);
+      const resolvedCat =
+        preset.category ?? inferMotionCategory(preset.slot, preset.name);
+      const enrichedPreset =
+        preset.category === resolvedCat ? preset : { ...preset, category: resolvedCat };
+      const imported = formatBadge !== 'NATIVE';
+      items.push({
+        kind: 'animation',
+        id: `anim_${preset.id}`,
+        name: preset.name,
+        subtitle: `${preset.duration.toFixed(1)}s · ${preset.slot}${preset.calibration ? ' · tuned' : ''}`,
+        preset: enrichedPreset,
+        formatBadge,
+        sourceAssetId,
+        imported,
+      });
+    };
+
+    // Active character animations first so customized character defaults are front and center
+    const activeTarget = activeCharacter?.actorTarget;
+    if (activeTarget?.kind === 'customAsset') {
+      const charMeta = customAssets.find((a) => a.id === activeTarget.assetId);
+      for (const p of charMeta?.customAnimations ?? []) {
+        pushPreset(p, charMeta?.id);
+      }
+    }
+    // Other custom character animations
+    for (const asset of customAssets) {
+      for (const p of asset.customAnimations ?? []) {
+        pushPreset(p, asset.id);
+      }
+    }
+    // Project-wide universal motion library (imported, mixed, or edited native clips)
+    for (const p of currentProject?.customMotionLibrary ?? []) {
+      pushPreset(p);
+    }
+    // Full native studio library (all humanoid built-in motions)
+    for (const p of nativeLibrary) {
+      pushPreset(p);
+    }
+
+    // Custom / Imported / Mixamo / Mixed animations first (most recently updated), then Native catalog
+    return items.sort((a, b) => {
+      if (a.kind !== 'animation' || b.kind !== 'animation') return 0;
+      const aImp = a.formatBadge !== 'NATIVE' ? 0 : 1;
+      const bImp = b.formatBadge !== 'NATIVE' ? 0 : 1;
+      if (aImp !== bImp) return aImp - bImp;
+      if (aImp === 0) {
+        return (b.preset.updatedAt ?? '').localeCompare(a.preset.updatedAt ?? '');
+      }
+      return 0;
+    });
+  }, [activeCharacter, customAssets, currentProject?.customMotionLibrary, nativeLibrary]);
+
   const backdropAssets = useMemo<StoryAssetPreviewTarget[]>(
     () =>
       STORY_BACKDROPS.map((b) => ({
@@ -123,34 +241,207 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
   const importAssets = useMemo<StoryAssetPreviewTarget[]>(() => {
     const isImported = (x: StoryAssetPreviewTarget) => 'imported' in x && Boolean(x.imported);
     return [
+      ...animationAssets.filter(isImported),
       ...characterAssets.filter(isImported),
       ...propAssets.filter(isImported),
       ...audioAssets.filter(isImported),
     ];
-  }, [characterAssets, propAssets, audioAssets]);
+  }, [animationAssets, characterAssets, propAssets, audioAssets]);
 
   const filteredAssets = useMemo(() => {
-    const pool =
+    let pool =
       assetTab === 'character'
         ? characterAssets
         : assetTab === 'prop'
         ? propAssets
+        : assetTab === 'animation'
+        ? animationAssets
         : assetTab === 'backdrop'
         ? backdropAssets
         : assetTab === 'audio'
         ? audioAssets
         : assetTab === 'import'
         ? importAssets
-        : [...characterAssets, ...propAssets, ...backdropAssets, ...audioAssets];
+        : [
+            ...animationAssets,
+            ...characterAssets,
+            ...propAssets,
+            ...backdropAssets,
+            ...audioAssets,
+          ];
+
+    if (assetTab === 'animation' || (assetTab === 'all' && animCategoryFilter !== 'all')) {
+      if (animCategoryFilter !== 'all') {
+        pool = pool.filter((item) => {
+          if (item.kind !== 'animation') return assetTab !== 'animation';
+          const cat = item.preset.category ?? inferMotionCategory(item.preset.slot, item.preset.name);
+          return cat === animCategoryFilter;
+        });
+      }
+    }
+
+    if (assetTab === 'animation') {
+      if (animCreatorFilter !== 'all') {
+        pool = pool.filter((item) => {
+          if (item.kind !== 'animation') return false;
+          if (animCreatorFilter === 'native') return item.formatBadge === 'NATIVE';
+          if (animCreatorFilter === 'mixamo') return item.formatBadge === 'MIXAMO';
+          if (animCreatorFilter === 'mixed') return item.formatBadge === 'MIXED';
+          if (animCreatorFilter === 'imported') {
+            return (
+              item.formatBadge === 'FBX' ||
+              item.formatBadge === 'GLB' ||
+              item.formatBadge === 'GLTF'
+            );
+          }
+          return true;
+        });
+      }
+    } else if (
+      (assetTab === 'character' || assetTab === 'prop' || assetTab === 'all') &&
+      generalSourceFilter !== 'all'
+    ) {
+      pool = pool.filter((item) => {
+        const isImp = 'imported' in item && Boolean(item.imported);
+        return generalSourceFilter === 'imported' ? isImp : !isImp;
+      });
+    }
+
     const q = assetQuery.trim().toLowerCase();
     if (!q) return pool;
-    return pool.filter(
-      (a) => a.name.toLowerCase().includes(q) || a.subtitle.toLowerCase().includes(q)
-    );
-  }, [assetTab, assetQuery, characterAssets, propAssets, backdropAssets, audioAssets, importAssets]);
+    return pool.filter((a) => {
+      if (a.name.toLowerCase().includes(q) || a.subtitle.toLowerCase().includes(q)) {
+        return true;
+      }
+      if (a.kind === 'animation') {
+        const catMeta = CATEGORY_LABELS[a.preset.category ?? 'custom'];
+        return (
+          a.formatBadge.toLowerCase().includes(q) ||
+          catMeta.label.toLowerCase().includes(q)
+        );
+      }
+      return false;
+    });
+  }, [
+    assetTab,
+    assetQuery,
+    animCategoryFilter,
+    animCreatorFilter,
+    generalSourceFilter,
+    characterAssets,
+    propAssets,
+    animationAssets,
+    backdropAssets,
+    audioAssets,
+    importAssets,
+  ]);
+
+  const handleImportAnimationFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setIsImportingAnim(true);
+    setAnimImportStatus('Parsing animation file...');
+    try {
+      const activeTarget = activeCharacter?.actorTarget;
+      const targetMeta =
+        activeTarget?.kind === 'customAsset'
+          ? customAssets.find((a) => a.id === activeTarget.assetId)
+          : undefined;
+      const actorTarget =
+        activeTarget ??
+        studioActors[0]?.target ?? {
+          kind: 'standardHumanoid' as const,
+          category: 'hero' as const,
+          label: 'Standard Humanoid',
+        };
+
+      let importedCount = 0;
+      let lastAsset: StoryAssetPreviewTarget | null = null;
+      let lastWarning: string | undefined;
+
+      for (const file of Array.from(files)) {
+        const lower = file.name.toLowerCase();
+        if (!/\.(fbx|glb|gltf)$/i.test(lower)) {
+          lastWarning = 'Use .fbx, .glb, or .gltf animation files.';
+          continue;
+        }
+        const parsed = await parseMotionAssetFile(file);
+        if (parsed.clips.length === 0) {
+          lastWarning = `${file.name} has no animation clips inside.`;
+          continue;
+        }
+        for (let ci = 0; ci < parsed.clips.length; ci++) {
+          const rawClipName = parsed.clips[ci].name || '';
+          const fileTitle = file.name
+            .replace(/\.(fbx|glb|gltf)$/i, '')
+            .replace(/[_-]+/g, ' ')
+            .trim();
+          const cleanName =
+            !rawClipName || /^mixamo\.com$/i.test(rawClipName.trim()) || /^take\s*\d+/i.test(rawClipName)
+              ? parsed.clips.length > 1
+                ? `${fileTitle} ${ci + 1}`
+                : fileTitle
+              : rawClipName;
+          const slot = suggestSlotForMotionClip(cleanName);
+          const result = convertClipToMotionPreset({
+            source: parsed,
+            clipIndex: ci,
+            name: cleanName,
+            slot,
+            universalLibrary: true,
+            autoCategorize: true,
+            fitArmRestPose: true,
+            clampComfortBounds: true,
+            lockForwardFacing: false,
+            targetRig: targetMeta?.rigSettings ?? null,
+            targetHipsHeightRef: targetMeta?.rigSettings ? undefined : 0.92,
+          });
+          if (result.warning) lastWarning = result.warning;
+          await store.saveUniversalMotionPreset(result.preset, actorTarget, targetMeta);
+          const badge = resolveAnimationFormatBadge(result.preset);
+          lastAsset = {
+            kind: 'animation',
+            id: `anim_${result.preset.id}`,
+            name: result.preset.name,
+            subtitle: `${result.preset.duration.toFixed(1)}s · ${result.preset.slot}`,
+            preset: result.preset,
+            formatBadge: badge,
+            sourceAssetId: targetMeta?.id,
+            imported: true,
+          };
+          importedCount++;
+        }
+      }
+
+      if (importedCount > 0 && lastAsset) {
+        onChangeAssetTab('animation');
+        onSelectAsset(lastAsset);
+        setAnimImportStatus(
+          `Imported ${importedCount} animation${importedCount > 1 ? 's' : ''}${
+            lastWarning ? ` · ${lastWarning}` : ' — ready to preview & calibrate on right!'
+          }`
+        );
+      } else {
+        setAnimImportStatus(lastWarning ?? 'No animation clips found.');
+      }
+    } catch (err) {
+      setAnimImportStatus(err instanceof Error ? err.message : 'Animation import failed.');
+    } finally {
+      setIsImportingAnim(false);
+      if (animImportInputRef.current) animImportInputRef.current.value = '';
+    }
+  };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
+      {isPickingMixSlotB && (
+        <div className="p-2 rounded-xl bg-[#0C2D3D] border-2 border-[#38BDF8] text-[#E0F2FE] flex items-center gap-2">
+          <Layers size={14} className="text-[#F59E0B] shrink-0" />
+          <div className="text-[10px] font-bold leading-snug">
+            <span className="font-black text-[#F59E0B]">Mixer Slot B Picker:</span> Click any animation below to load it into Slot B.
+          </div>
+        </div>
+      )}
+
       <div className="relative">
         <Search
           size={14}
@@ -160,16 +451,18 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
           type="text"
           value={assetQuery}
           onChange={(e) => setAssetQuery(e.target.value)}
-          placeholder="Search characters, props, backdrops..."
+          placeholder="Search animations, characters, props..."
           className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] text-xs font-semibold focus:outline-none focus:border-[#F3C454]"
         />
       </div>
 
+      {/* Primary Type Tabs */}
       <div className="flex flex-wrap gap-1">
         {(
           [
             { id: 'all', label: 'All' },
             { id: 'character', label: 'Characters' },
+            { id: 'animation', label: `Animations (${animationAssets.length})` },
             { id: 'prop', label: 'Props' },
             { id: 'backdrop', label: 'Backdrops' },
             { id: 'audio', label: 'Audio' },
@@ -188,6 +481,157 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
           </button>
         ))}
       </div>
+
+      {/* Category + Creator / Format Filter Bar (Top of Browser) */}
+      {(assetTab === 'animation' || assetTab === 'all') && (
+        <div className="p-2 rounded-xl bg-[#C6DAC2]/70 dark:bg-[#0E1B13] border border-[#365B43]/80 space-y-1.5">
+          {/* Functional Categories */}
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setAnimCategoryFilter('all')}
+              className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition-colors ${
+                animCategoryFilter === 'all'
+                  ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
+                  : 'bg-[#13241A]/80 text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+              }`}
+            >
+              All Types
+            </button>
+            {MOTION_LIBRARY_CATEGORIES.map((cat) => {
+              const active = animCategoryFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setAnimCategoryFilter(cat.id)}
+                  title={cat.description}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border inline-flex items-center gap-1 transition-colors ${
+                    active
+                      ? 'bg-[#F3C454] text-[#171C18] border-[#171C18] font-black'
+                      : 'bg-[#13241A]/80 text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+                  }`}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: cat.accent }}
+                  />
+                  <span>{cat.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Creator / Origin Filter */}
+          {assetTab === 'animation' ? (
+            <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[#365B43]/50">
+              {(
+                [
+                  { id: 'all', label: 'All Creators' },
+                  { id: 'native', label: 'Native' },
+                  { id: 'mixamo', label: 'Mixamo' },
+                  { id: 'imported', label: 'FBX / GLB' },
+                  { id: 'mixed', label: 'Mixed' },
+                ] as const
+              ).map((cf) => (
+                <button
+                  key={cf.id}
+                  type="button"
+                  onClick={() => setAnimCreatorFilter(cf.id)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border transition-colors ${
+                    animCreatorFilter === cf.id
+                      ? 'bg-[#2BB673] text-[#07150D] border-[#07150D] font-black'
+                      : 'bg-[#102017] text-[#9CB0A3] border-[#365B43]/80 hover:text-white'
+                  }`}
+                >
+                  {cf.label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[#365B43]/50">
+              {(
+                [
+                  { id: 'all', label: 'All Creators' },
+                  { id: 'native', label: 'Native Studio' },
+                  { id: 'imported', label: 'Imported / Custom' },
+                ] as const
+              ).map((sf) => (
+                <button
+                  key={sf.id}
+                  type="button"
+                  onClick={() => setGeneralSourceFilter(sf.id)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border transition-colors ${
+                    generalSourceFilter === sf.id
+                      ? 'bg-[#2BB673] text-[#07150D] border-[#07150D] font-black'
+                      : 'bg-[#102017] text-[#9CB0A3] border-[#365B43]/80 hover:text-white'
+                  }`}
+                >
+                  {sf.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(assetTab === 'character' || assetTab === 'prop') && (
+        <div className="flex flex-wrap items-center gap-1 px-1">
+          {(
+            [
+              { id: 'all', label: 'All Sources' },
+              { id: 'native', label: 'Native' },
+              { id: 'imported', label: 'Imported / Custom' },
+            ] as const
+          ).map((sf) => (
+            <button
+              key={sf.id}
+              type="button"
+              onClick={() => setGeneralSourceFilter(sf.id)}
+              className={`px-2 py-0.5 rounded text-[9px] font-extrabold border transition-colors ${
+                generalSourceFilter === sf.id
+                  ? 'bg-[#2BB673] text-[#07150D] border-[#07150D] font-black'
+                  : 'bg-[#102017] text-[#9CB0A3] border-[#365B43]/80 hover:text-white'
+              }`}
+            >
+              {sf.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Dedicated Animation Importer (visible in Animations & Imports tabs) */}
+      {(assetTab === 'animation' || assetTab === 'import') && (
+        <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-dashed border-[#365B43] space-y-2 text-center">
+          <input
+            ref={animImportInputRef}
+            type="file"
+            multiple
+            accept=".fbx,.glb,.gltf"
+            className="hidden"
+            onChange={(e) => void handleImportAnimationFiles(e.target.files)}
+          />
+          <button
+            type="button"
+            disabled={isImportingAnim}
+            onClick={() => animImportInputRef.current?.click()}
+            className={`w-full py-2 px-3 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW} ${
+              isImportingAnim ? 'opacity-60 cursor-wait' : ''
+            }`}
+          >
+            <Activity size={14} />
+            <span>{isImportingAnim ? 'Importing...' : 'Import Animations (.FBX / .GLB / .GLTF)'}</span>
+          </button>
+          <div className="text-[10px] font-semibold text-slate-600 dark:text-[#9CB0A3]">
+            Select any Native, Mixamo, or Mixed clip below to calibrate or open the Motion Mixer.
+          </div>
+          {animImportStatus && (
+            <div className="text-[11px] font-semibold text-emerald-900 dark:text-[#F3C454]">
+              {animImportStatus}
+            </div>
+          )}
+        </div>
+      )}
 
       {assetTab === 'import' && (
         <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-dashed border-[#365B43] space-y-2 text-center">
@@ -217,8 +661,10 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
 
       {filteredAssets.length === 0 ? (
         <div className="p-4 rounded-xl bg-[#D1E2CE]/50 dark:bg-[#0F1C14]/60 border border-dashed border-[#365B43] text-center text-xs text-slate-600 dark:text-[#9CB0A3]">
-          {assetTab === 'import'
-            ? 'No uploaded imports yet. Use the upload button above.'
+          {assetTab === 'animation'
+            ? 'No animations match this filter. Try Resetting filters or importing a clip above.'
+            : assetTab === 'import'
+            ? 'No uploaded imports yet. Use the upload buttons above.'
             : 'No matching assets found.'}
         </div>
       ) : (
@@ -226,6 +672,19 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
           {filteredAssets.map((asset) => {
             const isSelected =
               modifyContext?.kind === 'asset' && modifyContext.asset.id === asset.id;
+            const handleCardClick = () => {
+              if (isPickingMixSlotB && asset.kind === 'animation' && onPickAnimForMixSlotB) {
+                onPickAnimForMixSlotB(asset.preset, asset.formatBadge, asset.sourceAssetId);
+                return;
+              }
+              onSelectAsset(asset);
+            };
+            const catMeta =
+              asset.kind === 'animation'
+                ? CATEGORY_LABELS[
+                    asset.preset.category ?? inferMotionCategory(asset.preset.slot, asset.preset.name)
+                  ]
+                : null;
             return (
               <div
                 key={asset.id}
@@ -235,17 +694,27 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
                   e.dataTransfer.setData('application/x-story-asset-id', asset.id);
                   e.dataTransfer.effectAllowed = 'copy';
                 }}
-                onClick={() => onSelectAsset(asset)}
-                onDoubleClick={() => onAddAssetToScene(asset)}
+                onClick={handleCardClick}
+                onDoubleClick={() => {
+                  if (!isPickingMixSlotB) onAddAssetToScene(asset);
+                }}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') onSelectAsset(asset);
+                  if (e.key === 'Enter' || e.key === ' ') handleCardClick();
                 }}
-                title={`${asset.name} — Click to preview, drag onto viewport or + to add`}
+                title={
+                  isPickingMixSlotB && asset.kind === 'animation'
+                    ? `Click to load "${asset.name}" into Mixer Slot B`
+                    : asset.kind === 'animation'
+                    ? `${asset.name} (${asset.formatBadge} · ${catMeta?.label ?? 'General'}) — Click to inspect, calibrate, or Mix`
+                    : `${asset.name} — Click to preview, drag onto viewport or + to add`
+                }
                 className={`group rounded-xl border-2 overflow-hidden flex flex-col cursor-pointer transition-colors ${
                   isSelected
                     ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                    : isPickingMixSlotB && asset.kind === 'animation'
+                    ? 'bg-[#0C2D3D]/40 border-[#38BDF8]/70 hover:border-[#F59E0B]'
                     : 'bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/70'
                 }`}
               >
@@ -259,6 +728,39 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
                       }}
                     >
                       <Mountain size={26} className="text-[#F4EFE4]/85" />
+                    </div>
+                  ) : asset.kind === 'animation' ? (
+                    <div className="w-full h-full bg-gradient-to-br from-[#102819] via-[#0B1E13] to-[#192F22] flex flex-col items-center justify-center gap-1.5 p-2">
+                      <div className="w-11 h-11 rounded-2xl bg-[#1A3524] border border-[#3F6B4E] flex items-center justify-center text-[#F3C454]">
+                        <Activity size={22} />
+                      </div>
+                      <span className="text-[9px] font-black uppercase tracking-wider text-[#9CB0A3]">
+                        {asset.preset.keyframes.length} keys · {asset.preset.loop ? 'Loop' : '1x'}
+                      </span>
+                      {/* Creator / Original Import Format Badge */}
+                      <span
+                        className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[8px] font-black tracking-wide border shadow-sm ${getFormatBadgeStyle(
+                          asset.formatBadge
+                        )}`}
+                      >
+                        {asset.formatBadge}
+                      </span>
+                      {/* Functional Category Tag */}
+                      {catMeta && (
+                        <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0A1710]/85 border border-[#365B43]/90 text-[8px] font-extrabold text-[#DCE8DC] inline-flex items-center gap-1">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full"
+                            style={{ backgroundColor: catMeta.accent }}
+                          />
+                          <span>{catMeta.label}</span>
+                        </span>
+                      )}
+                      {asset.preset.calibration && (
+                        <span
+                          title="Has saved character default tweaks"
+                          className="w-2.5 h-2.5 rounded-full bg-[#37E88B] border border-[#0B1710] absolute bottom-1.5 right-1.5"
+                        />
+                      )}
                     </div>
                   ) : 'thumbnail' in asset && asset.thumbnail ? (
                     <img
@@ -284,18 +786,24 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
                     </div>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectAsset(asset);
-                      onAddAssetToScene(asset);
-                    }}
-                    title={`Add ${asset.name}`}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-[#2BB673] border border-[#171C18] text-white flex items-center justify-center shadow"
-                  >
-                    <Plus size={13} strokeWidth={3} />
-                  </button>
+                  {!isPickingMixSlotB && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectAsset(asset);
+                        onAddAssetToScene(asset);
+                      }}
+                      title={
+                        asset.kind === 'animation'
+                          ? `Add ${asset.name} to timeline`
+                          : `Add ${asset.name}`
+                      }
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-[#2BB673] border border-[#171C18] text-white flex items-center justify-center shadow"
+                    >
+                      <Plus size={13} strokeWidth={3} />
+                    </button>
+                  )}
                 </div>
 
                 <div className="p-2 space-y-0.5">

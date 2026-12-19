@@ -139,6 +139,30 @@ export interface CustomModelInstance {
     realDt: number,
     opts?: { allowHeadLookAt?: boolean; allowFaceOverrides?: boolean }
   ) => void;
+  evaluatePresetPreviewAtTime?: (
+    preset: CustomMotionPreset,
+    timeNorm: number,
+    calibration?: import('../../types/maker').MotionImportCalibration | null,
+    mirrorOverride?: boolean
+  ) => void;
+  computeAutoGroundOffsetY?: (
+    preset: CustomMotionPreset,
+    calibration?: import('../../types/maker').MotionImportCalibration | null
+  ) => number;
+  evaluateMixedPresetsPreviewAtTime?: (
+    mixConfig: import('../../types/maker').MotionMixConfig,
+    timeNorm: number
+  ) => void;
+  bakeMixedMotionPreset?: (
+    mixConfig: import('../../types/maker').MotionMixConfig,
+    opts: {
+      id: string;
+      name: string;
+      category: import('../../types/maker').MotionLibraryCategory;
+      loop: boolean;
+      sampleCount?: number;
+    }
+  ) => CustomMotionPreset;
   setWalkGaitOverride?: (gait: import('../../types/maker').StoryWalkGaitSettings | null) => void;
   getMeasuredLegLengthMeters?: () => number;
   applyBreathing?: (timeSec: number, intensity?: number) => void;
@@ -1757,10 +1781,10 @@ function instantiateFromCached(
     isDrinkPropVisible() {
       return proceduralRig?.isDrinkPropVisible() ?? false;
     },
-    evaluateMaskedOverlay(slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride) {
-      proceduralRig?.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride);
+    evaluateMaskedOverlay(slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride, mixControl) {
+      proceduralRig?.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride, mixControl);
     },
-    crossfadeScrubFrom(fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop) {
+    crossfadeScrubFrom(fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop, fromMixControl) {
       proceduralRig?.crossfadeScrubPoseFrom(
         fromSlot,
         fromTimeSec,
@@ -1769,10 +1793,11 @@ function instantiateFromCached(
         fromMirror,
         blendAlpha,
         fromWalkGait,
-        fromLoop
+        fromLoop,
+        fromMixControl
       );
     },
-    evaluateDeterministicAtTime(slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride) {
+    evaluateDeterministicAtTime(slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride, mixControl) {
       proceduralRig?.evaluateSlotDeterministicAtTime(
         slot,
         scaledTimeSec,
@@ -1781,11 +1806,48 @@ function instantiateFromCached(
         mirror,
         loop,
         realDt,
-        walkGaitOverride
+        walkGaitOverride,
+        mixControl
       );
     },
-    applyStoryPostPoseFaceAndLook(realDt) {
-      proceduralRig?.applyStoryPostPoseFaceAndLook(realDt);
+    applyStoryPostPoseFaceAndLook(realDt, opts) {
+      proceduralRig?.applyStoryPostPoseFaceAndLook(realDt, opts);
+    },
+    evaluatePresetPreviewAtTime(preset, timeNorm, calibration, mirrorOverride) {
+      if (instance.activeDriver === 'clip' && mixer) {
+        mixer.stopAllAction();
+        activeClipAction = null;
+      }
+      instance.activeDriver = proceduralRig ? 'custom' : 'none';
+      proceduralRig?.evaluatePresetPreviewAtTime(preset, timeNorm, calibration, mirrorOverride);
+    },
+    computeAutoGroundOffsetY(preset, calibration) {
+      return proceduralRig?.computeAutoGroundOffsetY(preset, calibration) ?? (calibration?.groundOffsetY ?? 0);
+    },
+    evaluateMixedPresetsPreviewAtTime(mixConfig, timeNorm) {
+      if (instance.activeDriver === 'clip' && mixer) {
+        mixer.stopAllAction();
+        activeClipAction = null;
+      }
+      instance.activeDriver = proceduralRig ? 'custom' : 'none';
+      proceduralRig?.evaluateMixedPresetsPreviewAtTime(mixConfig, timeNorm);
+    },
+    bakeMixedMotionPreset(mixConfig, opts) {
+      if (proceduralRig) {
+        return proceduralRig.bakeMixedMotionPreset(mixConfig, opts);
+      }
+      return {
+        ...mixConfig.slotA.preset,
+        id: opts.id,
+        name: opts.name,
+        category: opts.category,
+        loop: opts.loop,
+        autoCloseLoop: opts.loop,
+        sourceType: 'custom',
+        sourceFormat: 'mixed',
+        updatedAt: new Date().toISOString(),
+        tags: ['mixed'],
+      };
     },
     setWalkGaitOverride(gait) {
       proceduralRig?.setWalkGaitOverride(gait);

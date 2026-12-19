@@ -13,8 +13,13 @@ import {
   ProceduralRigController,
   createDefaultRigSettings,
   inspectModelSkeleton,
+  measureArmAngleFromDownDeg,
   sampleMotionHandPosesAtTime,
 } from '../animation/proceduralRigAnimator';
+import {
+  convertClipToMotionPreset,
+  type ParsedMotionSource,
+} from '../animation/mixamoMotionImporter';
 import { resolveRigSettings, type CachedGLTF, type CustomModelInstance } from '../rendering/gltfAssetManager';
 import {
   applySculptedHandGripPose,
@@ -1969,6 +1974,269 @@ test('negative wide-open hand leeway (-0.5) opens palm, splays fingers wider, ab
     `Expected GLB index-to-pinky palm span to widen at -0.5 (${skBindPalmSpan.toFixed(4)} -> ${skWidePalmSpan.toFixed(4)})`
   );
 });
+
+test('Mixamo T-pose clip import and legacy v1 presets play on A-pose and T-pose rigs without inward arm/wrist twist', () => {
+  // Build a humanoid rig helper parameterized by arm angle from -Y down (88 deg = T-pose, 28 deg = Nigel A-pose)
+  const buildHumanoidRig = (armDegFromDown: number, rotateModel180 = false) => {
+    const charRoot = new THREE.Group();
+    const modelRoot = new THREE.Group();
+    if (rotateModel180) {
+      modelRoot.rotation.y = Math.PI;
+    }
+    charRoot.add(modelRoot);
+
+    const hips = new THREE.Bone();
+    hips.name = 'mixamorigHips';
+    hips.position.set(0, 0.95, 0);
+    modelRoot.add(hips);
+
+    const spine = new THREE.Bone();
+    spine.name = 'mixamorigSpine';
+    spine.position.set(0, 0.14, 0);
+    hips.add(spine);
+
+    const chest = new THREE.Bone();
+    chest.name = 'mixamorigSpine2';
+    chest.position.set(0, 0.24, 0);
+    spine.add(chest);
+
+    const head = new THREE.Bone();
+    head.name = 'mixamorigHead';
+    head.position.set(0, 0.22, 0);
+    chest.add(head);
+
+    const buildArmSide = (side: 'Left' | 'Right', sideSign: 1 | -1) => {
+      // Character space: +X Left, -X Right when facing +Z (if modelRoot is rotated 180 deg, local coords flip X/Z so world stays +X Left / -Z? Wait: inspectModelSkeleton normalizes!)
+      const theta = THREE.MathUtils.degToRad(armDegFromDown);
+      const ax = sideSign * Math.sin(theta);
+      const ay = -Math.cos(theta);
+
+      const shoulder = new THREE.Bone();
+      shoulder.name = `mixamorig${side}Shoulder`;
+      shoulder.position.set(sideSign * 0.08, 0.16, 0);
+      chest.add(shoulder);
+
+      const upper = new THREE.Bone();
+      upper.name = `mixamorig${side}Arm`;
+      upper.position.set(sideSign * 0.1, 0, 0);
+      // Orient upper arm so local -Y points down at bindPose, wait: orient local +X along (ax, ay, 0) OR align bind quat with R_Z(sideSign * theta)
+      upper.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), sideSign * theta);
+      shoulder.add(upper);
+
+      const lower = new THREE.Bone();
+      lower.name = `mixamorig${side}ForeArm`;
+      lower.position.set(0, -0.28, 0);
+      upper.add(lower);
+
+      const hand = new THREE.Bone();
+      hand.name = `mixamorig${side}Hand`;
+      hand.position.set(0, -0.26, 0);
+      lower.add(hand);
+
+      const footProbe = new THREE.Bone();
+      footProbe.name = `mixamorig${side}HandEnd`;
+      footProbe.position.set(0, -0.1, 0);
+      hand.add(footProbe);
+
+      return { upper, lower, hand, footProbe, ax, ay };
+    };
+
+    const left = buildArmSide('Left', 1);
+    const right = buildArmSide('Right', -1);
+
+    // Legs so inspectModelSkeleton classifies humanoid cleanly
+    const lLeg = new THREE.Bone();
+    lLeg.name = 'mixamorigLeftUpLeg';
+    lLeg.position.set(0.1, -0.06, 0);
+    hips.add(lLeg);
+    const lFoot = new THREE.Bone();
+    lFoot.name = 'mixamorigLeftFoot';
+    lFoot.position.set(0, -0.84, 0);
+    lLeg.add(lFoot);
+
+    const rLeg = new THREE.Bone();
+    rLeg.name = 'mixamorigRightUpLeg';
+    rLeg.position.set(-0.1, -0.06, 0);
+    hips.add(rLeg);
+    const rFoot = new THREE.Bone();
+    rFoot.name = 'mixamorigRightFoot';
+    rFoot.position.set(0, -0.84, 0);
+    rLeg.add(rFoot);
+
+    charRoot.updateMatrixWorld(true);
+    return { charRoot, modelRoot, spine, left, right };
+  };
+
+  // 1. Create a Mixamo T-pose source clip ("Picking Up"):
+  //    At t=0.5s, torso leans forward 35 deg, upper arms hang straight down (-Y: R_Z(-90) on Left, R_Z(+90) on Right),
+  //    elbows flex forward (+Z) by 75 deg in T-pose parent frame (R_Y(-75) on Left, R_Y(+75) on Right), wrists remain neutral.
+  const mixSourceRig = buildHumanoidRig(90, false);
+  const srcInfo = inspectModelSkeleton(mixSourceRig.modelRoot);
+  const srcArmAngle =
+    measureArmAngleFromDownDeg(
+      mixSourceRig.modelRoot,
+      [mixSourceRig.left.upper, mixSourceRig.left.lower, mixSourceRig.right.upper, mixSourceRig.right.lower],
+      srcInfo.autoBoneMap
+    ) ?? 90;
+  assert.ok(Math.abs(srcArmAngle - 90) < 2, `Expected 90 deg T-pose source, got ${srcArmAngle}`);
+
+  const qSpineFwd = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(1, 0, 0),
+    THREE.MathUtils.degToRad(35)
+  );
+  // Reach arms straight down & slightly forward (R_X(-45) in char space on top of R_Z(∓90) from T-pose)
+  const qLeftArmReach = new THREE.Quaternion()
+    .setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(-45))
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -Math.PI / 2))
+    .multiply(mixSourceRig.left.upper.quaternion);
+  const qRightArmReach = new THREE.Quaternion()
+    .setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(-45))
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2))
+    .multiply(mixSourceRig.right.upper.quaternion);
+  // Forearm local axis runs along (0, -1, 0); in T-pose (upper = R_Z(±90)), local R_X(-75) bends the elbow +75 deg forward (+Z)!
+  const qForeFwdLocal = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(1, 0, 0),
+    THREE.MathUtils.degToRad(-75)
+  );
+
+  const qIdent = new THREE.Quaternion();
+  const times = [0, 0.5, 1.0];
+  const quatTrack = (boneName: string, midQ: THREE.Quaternion) =>
+    new THREE.QuaternionKeyframeTrack(
+      `${boneName}.quaternion`,
+      times,
+      [
+        qIdent.x, qIdent.y, qIdent.z, qIdent.w,
+        midQ.x, midQ.y, midQ.z, midQ.w,
+        qIdent.x, qIdent.y, qIdent.z, qIdent.w,
+      ]
+    );
+  const upperQuatTrack = (bone: THREE.Bone, midQ: THREE.Quaternion) =>
+    new THREE.QuaternionKeyframeTrack(
+      `${bone.name}.quaternion`,
+      times,
+      [
+        bone.quaternion.x, bone.quaternion.y, bone.quaternion.z, bone.quaternion.w,
+        midQ.x, midQ.y, midQ.z, midQ.w,
+        bone.quaternion.x, bone.quaternion.y, bone.quaternion.z, bone.quaternion.w,
+      ]
+    );
+
+  const clip = new THREE.AnimationClip('Picking Up', 1.0, [
+    quatTrack('mixamorigSpine', qSpineFwd),
+    upperQuatTrack(mixSourceRig.left.upper, qLeftArmReach),
+    upperQuatTrack(mixSourceRig.right.upper, qRightArmReach),
+    quatTrack('mixamorigLeftForeArm', qForeFwdLocal),
+    quatTrack('mixamorigRightForeArm', qForeFwdLocal),
+  ]);
+
+  const parsedSource: ParsedMotionSource = {
+    fileName: 'Picking Up.fbx',
+    format: 'fbx',
+    root: mixSourceRig.modelRoot,
+    clips: [clip],
+    diagnostics: [{ name: 'Picking Up', duration: 1.0, trackCount: clip.tracks.length, hasMotion: true }],
+    skeletonInfo: srcInfo,
+    sourceArmAngleFromDownDeg: srcArmAngle,
+  };
+
+  const converted = convertClipToMotionPreset({
+    source: parsedSource,
+    clipIndex: 0,
+    name: 'Picking Up',
+    slot: 'interact',
+    universalLibrary: true,
+    targetKeyframes: 9,
+  });
+  assert.equal(converted.preset.armFrameVersion, 2);
+
+  // Measure forearm forward reach & inward palm twist on both Nigel-style 28 deg A-pose & 88 deg T-pose rigs
+  const assertCleanPickUpPose = (armDeg: number, rotate180: boolean, preset: CustomMotionPreset, label: string) => {
+    const rig = buildHumanoidRig(armDeg, rotate180);
+    const info = inspectModelSkeleton(rig.modelRoot);
+    const settings = createDefaultRigSettings(info, true);
+    if (rotate180) {
+      // Align modelRoot facing like gltfAssetManager does when suggestedFacingOffsetDeg = 180
+      rig.modelRoot.rotation.y = Math.PI + THREE.MathUtils.degToRad(info.suggestedFacingOffsetDeg ?? 0);
+      rig.charRoot.updateMatrixWorld(true);
+    }
+    const ctrl = new ProceduralRigController(rig.charRoot, rig.modelRoot, settings);
+    ctrl.evaluatePresetPreviewAtTime(preset, 0.5);
+    rig.charRoot.updateMatrixWorld(true);
+
+    // Forearm world direction (elbow -> hand) must point forward (+Z) and downward (-Y), NOT sideways!
+    const pElbowL = rig.left.lower.getWorldPosition(new THREE.Vector3());
+    const pHandL = rig.left.hand.getWorldPosition(new THREE.Vector3());
+    const dirForeL = pHandL.sub(pElbowL).normalize();
+
+    const pElbowR = rig.right.lower.getWorldPosition(new THREE.Vector3());
+    const pHandR = rig.right.hand.getWorldPosition(new THREE.Vector3());
+    const dirForeR = pHandR.sub(pElbowR).normalize();
+
+    assert.ok(
+      dirForeL.z > 0.72 && Math.abs(dirForeL.x) < 0.25,
+      `${label}: expected left forearm bent cleanly forward (+Z), got (${dirForeL.toArray().map((n) => n.toFixed(2))})`
+    );
+    assert.ok(
+      dirForeR.z > 0.72 && Math.abs(dirForeR.x) < 0.25,
+      `${label}: expected right forearm bent cleanly forward (+Z), got (${dirForeR.toArray().map((n) => n.toFixed(2))})`
+    );
+
+    // Check hand axial twist! For upper arm down + elbow bent forward, anatomical palm inward axis (local -X on left, +X on right)
+    // must remain pointing strongly inward (|palm.x| > 0.75) rather than twisted backward/sideways!
+    const qHandL = rig.left.hand.getWorldQuaternion(new THREE.Quaternion());
+    const palmInwardL = new THREE.Vector3(-1, 0, 0).applyQuaternion(qHandL).normalize();
+    const qHandR = rig.right.hand.getWorldQuaternion(new THREE.Quaternion());
+    const palmInwardR = new THREE.Vector3(1, 0, 0).applyQuaternion(qHandR).normalize();
+
+    assert.ok(
+      palmInwardL.x < -0.75 && Math.abs(palmInwardL.y) < 0.35,
+      `${label}: left hand/arm twisted! Expected palm facing inward (-X), got (${palmInwardL.toArray().map((n) => n.toFixed(2))})`
+    );
+    assert.ok(
+      palmInwardR.x > 0.75 && Math.abs(palmInwardR.y) < 0.35,
+      `${label}: right hand/arm twisted! Expected palm facing inward (+X), got (${palmInwardR.toArray().map((n) => n.toFixed(2))})`
+    );
+  };
+
+  assertCleanPickUpPose(28, false, converted.preset, 'v2 on 28deg A-pose');
+  assertCleanPickUpPose(88, false, converted.preset, 'v2 on 88deg T-pose');
+
+  // 2. Legacy v1 Mixamo preset (no armFrameVersion, raw Mixamo T-pose ry = ±75 in leftLowerArm/rightLowerArm)
+  //    Simulates clips already uploaded into user's IndexedDB before this fix!
+  const legacyV1PickingUp: CustomMotionPreset = {
+    id: 'legacy-v1-pickup',
+    name: 'Picking Up',
+    slot: 'interact',
+    category: 'custom',
+    duration: 6.0,
+    loop: true,
+    easing: 'smooth',
+    sourceType: 'mixamo',
+    sourceFormat: 'fbx',
+    canonicalArmRestDeg: 0,
+    updatedAt: '2026-12-19T00:00:00Z',
+    keyframes: [
+      { id: 'k0', time: 0, bones: {} },
+      {
+        id: 'k1',
+        time: 0.5,
+        bones: {
+          spine: [35, 0, 0],
+          leftUpperArm: [-45, 0, 0],
+          rightUpperArm: [-45, 0, 0],
+          leftLowerArm: [0, -75, 0],
+          rightLowerArm: [0, 75, 0],
+        },
+      },
+      { id: 'k2', time: 1, bones: {} },
+    ],
+  };
+
+  assertCleanPickUpPose(28, false, legacyV1PickingUp, 'legacy v1 Mixamo on 28deg A-pose');
+  assertCleanPickUpPose(88, false, legacyV1PickingUp, 'legacy v1 Mixamo on 88deg T-pose');
+});
+
 
 
 

@@ -655,13 +655,108 @@ export interface MotionLibraryCategoryMeta {
 }
 
 export const MOTION_LIBRARY_CATEGORIES: MotionLibraryCategoryMeta[] = [
-  { id: 'travel', label: 'Travel', accent: '#3B82F6', description: 'Walk, run, sprint, sneak, climb, swim, jump, skate' },
-  { id: 'combat', label: 'Combat', accent: '#F2545B', description: 'Attacks, punches, kicks, bow draw, dodge, block, hit, defeat' },
+  { id: 'travel', label: 'Transport', accent: '#3B82F6', description: 'Walk, run, sprint, sneak, climb, swim, jump, skate, ride' },
   { id: 'working', label: 'Working', accent: '#F59E0B', description: 'Chop wood, dig, sweep, rake, water, harvest, lift, craft' },
-  { id: 'pleasure', label: 'Pleasure', accent: '#20B46A', description: 'Drink, eat, sit, fish, dance, cheer, bask, sleep, snowballs' },
+  { id: 'pleasure', label: 'Leisure', accent: '#20B46A', description: 'Drink, eat, sit, fish, dance, cheer, bask, sleep, snowballs' },
+  { id: 'combat', label: 'Combat', accent: '#F2545B', description: 'Attacks, punches, kicks, bow draw, dodge, block, hit, defeat' },
   { id: 'social', label: 'Social', accent: '#A855F7', description: 'Wave, talk, listen, greet, hug, laugh, look around, idle' },
-  { id: 'custom', label: 'Uncategorized', accent: '#06B6D4', description: 'Uncategorized Mixamo imports and custom studio creations' },
+  { id: 'custom', label: 'General', accent: '#06B6D4', description: 'Custom animations, mixed clips, and uncategorized imports' },
 ];
+
+export type StoryAnimationFormatBadge =
+  | 'FBX'
+  | 'GLB'
+  | 'GLTF'
+  | 'MIXAMO'
+  | 'MIXED'
+  | 'NATIVE';
+
+export type MotionMixPartId =
+  | 'head'
+  | 'neck'
+  | 'chest'
+  | 'torso'
+  | 'hips'
+  | 'leftShoulder'
+  | 'rightShoulder'
+  | 'leftArm'
+  | 'rightArm'
+  | 'leftLowerArm'
+  | 'rightLowerArm'
+  | 'leftHand'
+  | 'rightHand'
+  | 'leftLeg'
+  | 'rightLeg'
+  | 'leftLowerLeg'
+  | 'rightLowerLeg'
+  | 'leftFoot'
+  | 'rightFoot';
+
+export interface MotionMixSlotSettings {
+  preset: CustomMotionPreset;
+  speed: number;
+  phaseOffset: number;
+  weight: number;
+  mirror: boolean;
+}
+
+export interface MotionMixConfig {
+  slotA: MotionMixSlotSettings;
+  slotB: MotionMixSlotSettings | null;
+  partAssignments: Partial<Record<MotionMixPartId, 'A' | 'B'>>;
+  rootMotionSource: 'A' | 'B' | 'blend' | 'static';
+  durationMode: 'slotA' | 'slotB' | 'longest' | 'shortest';
+  seamFeather: number;
+}
+
+export type MotionUpAxisFix = 'yUp' | 'zUpNeg90' | 'zUpPos90' | 'flip180';
+
+export interface MotionImportCalibration {
+  /** Axis orientation correction when an imported clip loads lying down or sideways */
+  upAxisMode?: MotionUpAxisFix;
+  /** Facing direction yaw correction in degrees (-180..180) */
+  facingYawDeg?: number;
+  /** Vertical grounding offset in meters (-1.5..1.5) to plant floating or sunken feet */
+  groundOffsetY?: number;
+  /** Vertical hip bob multiplier (0..2) */
+  bobScale?: number;
+  /** Lock horizontal hip travel (X/Z) so lunges play in place */
+  lockRootXZ?: boolean;
+  /** Lock vertical hip height (Y) to rest height */
+  lockRootY?: boolean;
+  /** 0..1 multiplier on hip bone rotation */
+  hipRotationWeight?: number;
+  /** Mirror left/right pose */
+  mirror?: boolean;
+  /** Default playback speed multiplier (0.25..2.5) */
+  speed?: number;
+  /** 0..2 pose exaggeration / strength multiplier from rest pose */
+  intensity?: number;
+  /** Symmetric outward upper-arm clearance in degrees (-25..45) */
+  armSpreadDeg?: number;
+  /** Independent right upper-arm outward lift in degrees (-35..65) */
+  rightArmOutDeg?: number;
+  /** Independent right upper-arm forward/back swing in degrees (-45..45) */
+  rightArmFwdDeg?: number;
+  /** Independent left upper-arm outward lift in degrees (-35..65) */
+  leftArmOutDeg?: number;
+  /** Independent left upper-arm forward/back swing in degrees (-45..45) */
+  leftArmFwdDeg?: number;
+  /** Shoulder/clavicle spread offset in degrees (-25..35) */
+  shoulderSpreadDeg?: number;
+  /** Additive forward/back torso lean in degrees (-30..35) */
+  torsoLeanDeg?: number;
+  /** Additive head pitch tilt in degrees (-30..30) */
+  headTiltDeg?: number;
+  /** Normalized start trim (0..0.95) */
+  trimStartNorm?: number;
+  /** Normalized end trim (0.05..1) */
+  trimEndNorm?: number;
+  /** Per-joint character-space rotation offsets in degrees [rx, ry, rz] */
+  jointOffsets?: Partial<Record<string, [number, number, number]>>;
+  /** Per-joint positional push offsets in meters [dx, dy, dz] */
+  jointPosOffsets?: Partial<Record<string, [number, number, number]>>;
+}
 
 export interface CustomMotionPreset {
   id: string;
@@ -681,6 +776,8 @@ export interface CustomMotionPreset {
   hipsHeightRef?: number;
   /** Canonical arm rest angle (deg from straight down -Y) used when retargeting; 0 = arms hanging straight down */
   canonicalArmRestDeg?: number;
+  /** Arm child coordinate frame version (2 = lowerArm & hand keyframes aligned with canonicalArmRestDeg) */
+  armFrameVersion?: number;
   /** Smooth fade-in duration (seconds) when blending into this motion from idle/walk */
   blendInSec?: number;
   /** Smooth fade-out duration (seconds) when returning to idle/walk */
@@ -691,6 +788,12 @@ export interface CustomMotionPreset {
   tags?: string[];
   sourcePresetId?: string;
   sourceType?: 'builtin' | 'custom' | 'ai' | 'mixamo';
+  /** Original imported file format shown on animation thumbnails */
+  sourceFormat?: 'fbx' | 'glb' | 'gltf' | 'builtin' | 'mixamo' | 'mixed';
+  /** Preferred body isolation mask when adding this animation to the Story timeline */
+  defaultBodyMask?: 'fullBody' | 'upperBody' | 'headFace' | 'armsOnly' | 'legsOnly';
+  /** Saved non-destructive import calibration tweaks (axis, grounding, arm clearance, per-joint offsets) */
+  calibration?: MotionImportCalibration;
   events?: MotionEventMarker[];
   /** Optional saved prop placement & grip override tuned for this specific motion */
   propPlacement?: import('./inventory').PropGripTransform & { heldObjectId?: string };

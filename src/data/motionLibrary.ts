@@ -8,6 +8,7 @@ import type {
   MotionActorCategory,
   MotionEasing,
   MotionEventMarker,
+  MotionLibraryCategory,
   MotionRigArchetype,
   ObjectInteractionAttributeId,
   ObjectInteractionCalibration,
@@ -3267,4 +3268,145 @@ function getRecommendedPropsForSlotHint(slot: CustomClipSlot): string[] {
       return ['Works with any character skeleton, NPC routine, or Logic Rule trigger'];
   }
 }
+
+export function inferMotionCategory(
+  slot: CustomClipSlot,
+  name = ''
+): MotionLibraryCategory {
+  const n = name.toLowerCase();
+  if (
+    slot === 'walk' ||
+    slot === 'run' ||
+    slot === 'jump' ||
+    slot === 'swim' ||
+    slot === 'rideHorse' ||
+    slot === 'climbVertical' ||
+    slot === 'climbStairs' ||
+    slot === 'sneak' ||
+    slot === 'crouch' ||
+    slot === 'iceSkate' ||
+    slot === 'fly' ||
+    /walk|run|jog|sprint|jump|swim|ride|horse|climb|sneak|skate|fly|travel|locomotion/.test(n)
+  ) {
+    return 'travel';
+  }
+  if (
+    slot === 'attack' ||
+    slot === 'swing' ||
+    slot === 'block' ||
+    slot === 'parry' ||
+    slot === 'stab' ||
+    slot === 'bowPull' ||
+    slot === 'throw' ||
+    slot === 'punch' ||
+    slot === 'kick' ||
+    slot === 'hurt' ||
+    slot === 'stagger' ||
+    slot === 'knockdown' ||
+    slot === 'getUp' ||
+    slot === 'die' ||
+    slot === 'dying' ||
+    /sword|slash|attack|block|shield|parry|stab|bow|arrow|punch|kick|fight|combat|hurt|die/.test(n)
+  ) {
+    return 'combat';
+  }
+  if (
+    slot === 'chopWood' ||
+    slot === 'gatherWood' ||
+    slot === 'dig' ||
+    slot === 'sweep' ||
+    slot === 'rake' ||
+    slot === 'hoe' ||
+    slot === 'waterGarden' ||
+    slot === 'forage' ||
+    slot === 'tinker' ||
+    slot === 'lift' ||
+    slot === 'pull' ||
+    slot === 'push' ||
+    slot === 'pickFruit' ||
+    slot === 'hold' ||
+    /chop|dig|sweep|rake|hoe|water|garden|forage|tinker|lift|pull|push|harvest|pick|hold|carry|work|craft/.test(n)
+  ) {
+    return 'working';
+  }
+  if (
+    slot === 'sit' ||
+    slot === 'sleep' ||
+    slot === 'fishing' ||
+    slot === 'fishingCast' ||
+    slot === 'fishingBite' ||
+    slot === 'fishingReel' ||
+    slot === 'eat' ||
+    slot === 'drink' ||
+    slot === 'sitObserve' ||
+    slot === 'bask' ||
+    slot === 'stretchYawn' ||
+    slot === 'sitNodOff' ||
+    slot === 'wakeUp' ||
+    slot === 'dance' ||
+    slot === 'throwSnowball' ||
+    /sit|sleep|fish|eat|drink|bask|stretch|yawn|doze|wake|dance|snowball|relax|leisure/.test(n)
+  ) {
+    return 'pleasure';
+  }
+  if (
+    slot === 'idle' ||
+    slot === 'wave' ||
+    slot === 'talk' ||
+    slot === 'listenNod' ||
+    slot === 'greetBow' ||
+    slot === 'laugh' ||
+    slot === 'cheer' ||
+    slot === 'celebrate' ||
+    slot === 'hug' ||
+    slot === 'shy' ||
+    slot === 'grumpy' ||
+    slot === 'lookAround' ||
+    slot === 'warmUp' ||
+    slot === 'interact' ||
+    /idle|wave|talk|chat|listen|nod|greet|bow|laugh|cheer|celebrat|hug|shy|grumpy|look|social/.test(n)
+  ) {
+    return 'social';
+  }
+  return 'custom';
+}
+
+let _cachedNativeStoryAnimations: CustomMotionPreset[] | null = null;
+
+/**
+ * Returns every built-in humanoid animation template packaged with the studio so the
+ * Story Asset Browser can display, filter, preview, calibrate, mix, and use them all.
+ */
+export function buildNativeStoryAnimationLibrary(): CustomMotionPreset[] {
+  if (_cachedNativeStoryAnimations) return _cachedNativeStoryAnimations;
+  const out: CustomMotionPreset[] = [];
+  const seenSlots = new Set<CustomClipSlot>();
+  for (const meta of MOTION_SLOT_METADATA) {
+    if (seenSlots.has(meta.slot)) continue;
+    if (!meta.categories.includes('hero') && !meta.categories.includes('npc')) continue;
+    seenSlots.add(meta.slot);
+    const preset = buildStandardMotionPresetTemplate(meta.slot, {}, {
+      rigArchetype: 'humanoid',
+      actorCategory: 'hero',
+      customName: meta.label,
+    });
+    const cat = inferMotionCategory(meta.slot, meta.label);
+    out.push({
+      ...preset,
+      id: `native_${meta.slot}`,
+      name: meta.label,
+      category: cat,
+      sourceType: 'builtin',
+      sourceFormat: 'builtin',
+      canonicalArmRestDeg: preset.canonicalArmRestDeg ?? 0,
+      upperBodyFriendly:
+        meta.roleCategory === 'combat' ||
+        meta.roleCategory === 'social' ||
+        meta.roleCategory === 'object',
+    });
+  }
+  _cachedNativeStoryAnimations = out;
+  return out;
+}
+
 

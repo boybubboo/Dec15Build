@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import type { MakerStore } from '../../store/useMakerStore';
 import type {
   AudioClipMeta,
+  CustomMotionPreset,
+  StoryAnimationFormatBadge,
   StoryAnimationLayer,
   StoryAttachJoint,
   StoryBeatMarker,
@@ -155,6 +157,12 @@ interface StoryLeftPanelProps {
   onToggleSpringBoneVisibility?: (charId: string, chainId: string) => void;
   onDeleteSpringBoneChain?: (charId: string, chainId: string) => void;
   onCloseSpringBonesSection?: () => void;
+  isPickingMixSlotB?: boolean;
+  onPickAnimForMixSlotB?: (
+    preset: CustomMotionPreset,
+    formatBadge: StoryAnimationFormatBadge,
+    sourceAssetId?: string
+  ) => void;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
@@ -264,6 +272,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onToggleSpringBoneVisibility,
   onDeleteSpringBoneChain,
   onCloseSpringBonesSection,
+  isPickingMixSlotB = false,
+  onPickAnimForMixSlotB,
 }) => {
   const { clips: audioClips } = useAudioLibrary();
   const [assetTab, setAssetTab] = useState<AssetCategoryTab>('all');
@@ -388,6 +398,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
           <StoryLeftAssetsTab
             store={store}
             audioClips={audioClips}
+            activeCharacter={activeCharacter}
             assetTab={assetTab}
             onChangeAssetTab={setAssetTab}
             modifyContext={modifyContext}
@@ -396,6 +407,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onSelectAsset={onSelectAsset}
             onAddAssetToScene={onAddAssetToScene}
             onStartDragAsset={onStartDragAsset}
+            isPickingMixSlotB={isPickingMixSlotB}
+            onPickAnimForMixSlotB={onPickAnimForMixSlotB}
           />
         )}
 
