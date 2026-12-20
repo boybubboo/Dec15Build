@@ -7,9 +7,11 @@ import {
   Bone,
   CheckCircle2,
   Compass,
+  Download,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Upload,
   Wand2,
   Wind,
 } from 'lucide-react';
@@ -36,6 +38,7 @@ import type {
   FaceRigTestPose,
   HandGesturePresetId,
   HandPoseState,
+  HandSideKey,
   JawHingeAxis,
   KeyframeHandPoses,
   MeshJawRigSettings,
@@ -48,6 +51,8 @@ import type {
 import { FaceSetupPanel } from './FaceSetupPanel';
 import { SpringBoneRigPanel } from '../story/springBones/SpringBoneRigPanel';
 import { HandPoseControlsCard } from './HandPoseControlsCard';
+import { HandRigFixPanel } from './HandRigFixPanel';
+import type { HandCalibrationSummary } from '../../three/animation/handRigCalibration';
 import type { FacePickMode, FacePickPreviewState } from './RigPreviewStage';
 import {
   EMBOSSED_TAB_BASE,
@@ -200,6 +205,33 @@ export interface RigSetupWorkspaceProps {
   onDeleteSpringChain?: (chainId: string) => void;
   /** Grounds the active character back to root base floor position (Y = 0) */
   onGroundCharacter?: () => void;
+  /** Hand X-Ray & misaligned finger alignment tools */
+  handFixSide?: HandSideKey;
+  handXrayMode?: boolean;
+  handFixMode?: boolean;
+  handFixGizmoMode?: 'translate' | 'rotate';
+  handFixSelectedBone?: string | null;
+  handSummary?: HandCalibrationSummary | null;
+  onChangeHandFixSide?: (side: HandSideKey) => void;
+  onZoomHand?: (side: HandSideKey) => void;
+  onResetHandCamera?: () => void;
+  onToggleHandXray?: () => void;
+  onToggleHandFixMode?: () => void;
+  onChangeHandFixGizmoMode?: (mode: 'translate' | 'rotate') => void;
+  onSelectHandFixBone?: (boneName: string | null, side?: HandSideKey) => void;
+  onAutoAlignHand?: (side: HandSideKey) => void;
+  onReweightHand?: (side: HandSideKey, sharpness: number, palmBlend: number) => void;
+  onNudgeHandBone?: (
+    side: HandSideKey,
+    boneName: string,
+    posDelta: [number, number, number]
+  ) => void;
+  onMirrorHand?: (sourceSide: HandSideKey) => void;
+  onResetHand?: (side: HandSideKey) => void;
+  onToggleExcludeFinger?: (side: HandSideKey, finger: import('../../types/maker').FingerBoneKey) => void;
+  /** Save / apply complete character setup preset (.makerrig.json or Asset Vault copy) */
+  onOpenSaveRigSetup?: () => void;
+  onOpenApplyRigSetup?: () => void;
 }
 
 export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
@@ -268,6 +300,27 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
   onResetSpringChainPose,
   onDeleteSpringChain,
   onGroundCharacter,
+  handFixSide = 'right',
+  handXrayMode = false,
+  handFixMode = false,
+  handFixGizmoMode = 'translate',
+  handFixSelectedBone = null,
+  handSummary = null,
+  onChangeHandFixSide,
+  onZoomHand,
+  onResetHandCamera,
+  onToggleHandXray,
+  onToggleHandFixMode,
+  onChangeHandFixGizmoMode,
+  onSelectHandFixBone,
+  onAutoAlignHand,
+  onReweightHand,
+  onNudgeHandBone,
+  onMirrorHand,
+  onResetHand,
+  onToggleExcludeFinger,
+  onOpenSaveRigSetup,
+  onOpenApplyRigSetup,
 }) => {
   const [activeStep, setActiveStep] = useState<'A' | 'B' | 'H' | 'C'>('A');
   const [manualAngles, setManualAngles] = useState<{ rx: number; ry: number; rz: number }>({
@@ -391,37 +444,65 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
   const springChainCount = selectedAsset?.springBoneChains?.length ?? 0;
 
   const subTabSwitcher = (
-    <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
-      <button
-        type="button"
-        onClick={() => onChangeRigSubTab('body')}
-        className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-          rigSubTab === 'body' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
-        }`}
-      >
-        <Bone size={11} />
-        <span>Body</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => onChangeRigSubTab('facial')}
-        className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-          rigSubTab === 'facial' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
-        }`}
-      >
-        <Sparkles size={11} />
-        <span>Facial</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => onChangeRigSubTab('spring')}
-        className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-          rigSubTab === 'spring' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
-        }`}
-      >
-        <Wind size={11} />
-        <span>Spring{springChainCount > 0 ? ` (${springChainCount})` : ''}</span>
-      </button>
+    <div className="space-y-1.5">
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+        <button
+          type="button"
+          onClick={() => onChangeRigSubTab('body')}
+          className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+            rigSubTab === 'body' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+          }`}
+        >
+          <Bone size={11} />
+          <span>Body</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeRigSubTab('facial')}
+          className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+            rigSubTab === 'facial' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+          }`}
+        >
+          <Sparkles size={11} />
+          <span>Facial</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeRigSubTab('spring')}
+          className={`py-1.5 px-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+            rigSubTab === 'spring' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+          }`}
+        >
+          <Wind size={11} />
+          <span>Spring{springChainCount > 0 ? ` (${springChainCount})` : ''}</span>
+        </button>
+      </div>
+      {selectedAsset && (onOpenSaveRigSetup || onOpenApplyRigSetup) && (
+        <div className="grid grid-cols-2 gap-1.5">
+          {onOpenSaveRigSetup && (
+            <button
+              type="button"
+              onClick={onOpenSaveRigSetup}
+              className={`py-1 px-2 rounded-lg text-[10px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+              title="Download all rigging, eyes, mouth, teeth, visemes, moods, spring bones & animations as a .makerrig.json backup"
+            >
+              <Download size={11} className="text-[#F3C454]" />
+              <span>Save Setup</span>
+            </button>
+          )}
+          {onOpenApplyRigSetup && (
+            <button
+              type="button"
+              onClick={onOpenApplyRigSetup}
+              className={`py-1 px-2 rounded-lg text-[10px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+              title="Apply a saved setup file or copy from another character while keeping fresh hands untouched"
+            >
+              <Upload size={11} className="text-[#2BB673]" />
+              <span>Apply Setup</span>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -909,6 +990,43 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
       {/* STEP H: HAND & INDIVIDUAL FINGER GRIP TESTING */}
       {activeStep === 'H' && (
         <div className="space-y-3">
+          {selectedAsset &&
+            onChangeHandFixSide &&
+            onZoomHand &&
+            onResetHandCamera &&
+            onToggleHandXray &&
+            onToggleHandFixMode &&
+            onChangeHandFixGizmoMode &&
+            onSelectHandFixBone &&
+            onAutoAlignHand &&
+            onReweightHand &&
+            onNudgeHandBone &&
+            onMirrorHand &&
+            onResetHand && (
+              <HandRigFixPanel
+                activeSide={handFixSide}
+                handXrayMode={handXrayMode}
+                handFixMode={handFixMode}
+                handFixGizmoMode={handFixGizmoMode}
+                selectedBoneName={handFixSelectedBone}
+                calibration={effectiveRig.handRigCalibration}
+                summary={handSummary}
+                hasCustomAsset={Boolean(selectedAsset)}
+                onChangeSide={onChangeHandFixSide}
+                onZoomHand={onZoomHand}
+                onResetCamera={onResetHandCamera}
+                onToggleHandXray={onToggleHandXray}
+                onToggleHandFixMode={onToggleHandFixMode}
+                onChangeGizmoMode={onChangeHandFixGizmoMode}
+                onSelectBone={onSelectHandFixBone}
+                onAutoAlignAndReskin={onAutoAlignHand}
+                onReweightHand={onReweightHand}
+                onNudgeBone={onNudgeHandBone}
+                onMirrorHand={onMirrorHand}
+                onResetHand={onResetHand}
+                onToggleExcludeFinger={onToggleExcludeFinger}
+              />
+            )}
           <div className="p-2.5 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
             <HandPoseControlsCard
               mode="rigTest"
@@ -920,7 +1038,7 @@ export const RigSetupWorkspace: React.FC<RigSetupWorkspaceProps> = ({
             />
           </div>
           <p className="text-[11px] text-[#41644D] dark:text-[#9CB8A5] px-1">
-            Test gripping the entire hand or bending each finger individually in Bind Pose or while previewing any motion. Use <strong>Animate</strong> to keyframe hand &amp; finger poses on your timeline.
+            Use <strong>Hand X-Ray</strong> above to inspect and align misaligned Tripo/Mixamo finger bones, then test gripping or curling each finger individually below.
           </p>
         </div>
       )}

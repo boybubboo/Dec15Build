@@ -99,9 +99,35 @@ import {
   type VoiceRigInspectionReport,
 } from '../../three/characterMaker/mouthAnimator';
 
+import {
+  autoAlignFingersToMesh,
+  detectHandRig,
+  inspectHandCalibrationSummary,
+  mirrorHandBoneCalibration,
+  readHandBoneOffsetFromCurrent,
+  refreshHandRebindInversesLive,
+  runHandReweight,
+  type AutoAlignHandResult,
+  type HandCalibrationSummary,
+  type ReweightHandResult,
+} from '../../three/animation/handRigCalibration';
+import { HandXrayOverlayManager } from '../../three/animation/handXrayOverlay';
+import type {
+  HandBoneTransformOverride,
+  HandSideKey,
+  HandSideRigCalibration,
+} from '../../types/motion';
+
 export type PropGizmoMode = 'translate' | 'rotate' | 'scale';
 
-export type StageCameraPreset = 'front' | 'side' | 'back' | 'threeQuarter' | 'head';
+export type StageCameraPreset =
+  | 'front'
+  | 'side'
+  | 'back'
+  | 'threeQuarter'
+  | 'head'
+  | 'leftHand'
+  | 'rightHand';
 export type StageViewAngle = 'F' | 'L' | 'R' | 'T';
 export type GizmoAxisFilter = 'all' | 'X' | 'Y' | 'Z';
 export type FacePickMode = 'idle' | 'eyeL' | 'eyeR' | 'upperTeeth' | 'lowerTeeth';
@@ -332,6 +358,7 @@ interface StageRefs {
   springRuntime: SpringBoneRuntime;
   springDrawer: SpringBoneDrawer;
   springJointProxy: THREE.Object3D;
+  handXrayOverlay: HandXrayOverlayManager;
   floorMesh: THREE.Mesh;
   groundRingMesh: THREE.Mesh;
   gridHelper: THREE.GridHelper;
@@ -484,6 +511,30 @@ export interface RigPreviewStageProps {
     anchorBinding?: AnchorBoneBinding
   ) => void;
   onCancelSpringBoneDrawMode?: () => void;
+  /** Hand X-Ray Bone Overlay & Re-Bind Finger Fix authoring */
+  handXrayMode?: boolean;
+  handFixMode?: boolean;
+  handFixSide?: HandSideKey;
+  handFixGizmoMode?: 'translate' | 'rotate';
+  handFixSelectedBone?: string | null;
+  onSelectHandFixBone?: (boneName: string | null, side?: HandSideKey) => void;
+  onCommitHandBoneOffset?: (
+    side: HandSideKey,
+    boneName: string,
+    offset: HandBoneTransformOverride
+  ) => void;
+  autoAlignHandRef?: React.MutableRefObject<
+    ((side: HandSideKey) => AutoAlignHandResult | null) | null
+  >;
+  reweightHandRef?: React.MutableRefObject<
+    ((side: HandSideKey, sharpness: number, palmBlend: number) => ReweightHandResult | null) | null
+  >;
+  mirrorHandRef?: React.MutableRefObject<
+    ((sourceSide: HandSideKey) => HandSideRigCalibration | null) | null
+  >;
+  inspectHandSummaryRef?: React.MutableRefObject<
+    ((side: HandSideKey) => HandCalibrationSummary | null) | null
+  >;
 }
 
 export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
@@ -578,6 +629,17 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   onSelectSpringBoneJoint,
   onUpdateSpringBoneJoint,
   onCancelSpringBoneDrawMode,
+  handXrayMode = false,
+  handFixMode = false,
+  handFixSide = 'right',
+  handFixGizmoMode = 'translate',
+  handFixSelectedBone = null,
+  onSelectHandFixBone,
+  onCommitHandBoneOffset,
+  autoAlignHandRef,
+  reweightHandRef,
+  mirrorHandRef,
+  inspectHandSummaryRef,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<StageRefs | null>(null);
@@ -665,6 +727,13 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onSelectSpringBoneJoint,
     onUpdateSpringBoneJoint,
     onCancelSpringBoneDrawMode,
+    handXrayMode,
+    handFixMode,
+    handFixSide,
+    handFixGizmoMode,
+    handFixSelectedBone,
+    onSelectHandFixBone,
+    onCommitHandBoneOffset,
   });
 
   stateRef.current = {
@@ -745,6 +814,13 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onSelectSpringBoneJoint,
     onUpdateSpringBoneJoint,
     onCancelSpringBoneDrawMode,
+    handXrayMode,
+    handFixMode,
+    handFixSide,
+    handFixGizmoMode,
+    handFixSelectedBone,
+    onSelectHandFixBone,
+    onCommitHandBoneOffset,
   };
 
   useEffect(() => {
@@ -1110,9 +1186,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   const applyXrayToInstance = (
     inst: CustomModelInstance | null,
     xrayEnabled: boolean,
-    wireframeEnabled = false
+    wireframeEnabled = false,
+    handXrayEnabled = false
   ) => {
     if (!inst) return;
+    const isAnyXray = xrayEnabled || handXrayEnabled;
+    const targetOpacity = handXrayEnabled ? 0.34 : 0.42;
     inst.modelRoot.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh || !mesh.material) return;
@@ -1125,14 +1204,24 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           std.userData.origDepthWrite = std.depthWrite;
           std.userData.origWireframe = std.wireframe;
         }
-        if (xrayEnabled) {
+        if (std.userData.origAlphaTest === undefined) {
+          std.userData.origAlphaTest = std.alphaTest;
+        }
+        if (isAnyXray) {
           std.transparent = true;
-          std.opacity = 0.36;
+          std.opacity = targetOpacity;
           std.depthWrite = false;
+          // Temporarily clear alphaTest so low X-Ray opacity never trips alphaTest discard on the whole mesh
+          if ('alphaTest' in std) {
+            std.alphaTest = 0;
+          }
         } else {
           std.transparent = Boolean(std.userData.origTransparent);
           std.opacity = Number(std.userData.origOpacity ?? 1);
           std.depthWrite = Boolean(std.userData.origDepthWrite ?? true);
+          if ('alphaTest' in std) {
+            std.alphaTest = Number(std.userData.origAlphaTest ?? 0);
+          }
         }
         if ('wireframe' in std) {
           std.wireframe = wireframeEnabled ? true : Boolean(std.userData.origWireframe ?? false);
@@ -1392,6 +1481,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     springJointProxy.userData.isSpringOverlay = true;
     scene.add(springJointProxy);
 
+    const handXrayOverlay = new HandXrayOverlayManager();
+    scene.add(handXrayOverlay.group);
+
     // Placeholder references initialized right below via bindDomControls
     let transformControls!: TransformControls;
     let controls!: OrbitControls;
@@ -1428,6 +1520,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       springRuntime,
       springDrawer,
       springJointProxy,
+      handXrayOverlay,
       floorMesh: floor,
       groundRingMesh,
       gridHelper: grid,
@@ -1587,6 +1680,18 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             ?.getProceduralFaceRig()
             .setPinSculptPreview(cur.pinSculptLayer ?? null, null, null);
         }
+        if (
+          cur.handFixMode &&
+          cur.handFixSelectedBone &&
+          refs.instance?.proceduralRig &&
+          refs.transformControls.object &&
+          (refs.transformControls.object as THREE.Bone).isBone
+        ) {
+          const boneObj = refs.transformControls.object;
+          refreshHandRebindInversesLive(refs.instance.modelRoot);
+          const off = readHandBoneOffsetFromCurrent(refs.instance.modelRoot, boneObj);
+          cur.onCommitHandBoneOffset?.(cur.handFixSide, boneObj.name, off);
+        }
       }
       refs.controls.enabled = !dragging && !cur.lockCameraOrbit;
       syncOrbitForMarquee();
@@ -1629,7 +1734,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       if (cur.faceSetupMode && refs.instance?.proceduralRig) {
         const pfr = refs.instance.proceduralRig.getProceduralFaceRig();
         const symmetryX = cur.rigSettings.proceduralFaceRig?.symmetryX !== false;
-        const snapToMesh = cur.rigSettings.proceduralFaceRig?.snapToMesh !== false;
+        const snapToMesh = cur.rigSettings.proceduralFaceRig?.liveSnapToMesh === true;
         if (multiDragStartSettings && multiDragPivotStart && multiDragIds.length > 1) {
           const nextFace = pfr.readSettingsFromMultiGizmoDrag(
             multiDragIds,
@@ -1691,6 +1796,17 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           cur.propGripOverride?.attachBodyPart
         );
         cur.onPropGripChange?.(nextGrip);
+        return;
+      }
+      // Hand Fix Re-Bind Mode: slide/rotate finger bone directly inside the hand while freezing rest mesh!
+      if (
+        cur.handFixMode &&
+        cur.handFixSelectedBone &&
+        refs.instance &&
+        refs.transformControls.object &&
+        (refs.transformControls.object as THREE.Bone).isBone
+      ) {
+        refreshHandRebindInversesLive(refs.instance.modelRoot);
         return;
       }
       const inst = refs.instance;
@@ -2381,6 +2497,25 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       setNdcFromEvent(ev);
       _raycaster.setFromCamera(_ndc, camera);
 
+      // 0. When Hand X-Ray is active, allow clicking any color-coded finger bone joint sphere directly
+      if (cur.handXrayMode && refs.handXrayOverlay.group.visible) {
+        const handHits = _raycaster.intersectObjects(
+          refs.handXrayOverlay.getAllHitMeshes(),
+          false
+        );
+        if (handHits.length > 0) {
+          const ud = handHits[0].object.userData as {
+            boneName?: string;
+            side?: HandSideKey;
+          };
+          if (ud?.boneName) {
+            cur.onSelectHandFixBone?.(ud.boneName, ud.side);
+            cur.onSelectPoseBone(ud.boneName);
+            return;
+          }
+        }
+      }
+
       // 1. Always prioritize clicking joint pivot circles on a clean tap — even when the dot
       //    sits inside the currently active gizmo's oversized invisible rotation pickers.
       if (cur.showJointDots && refs.jointHandlesGroup.visible) {
@@ -2625,6 +2760,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           const showHandles =
             !cur.faceSetupMode &&
             !cur.propEditMode &&
+            !cur.handXrayMode &&
             (cur.poseMode || cur.allowJointPick) &&
             !cur.motionPlaying &&
             cur.showJointDots;
@@ -2698,7 +2834,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           }
 
           const targetNode =
-            !cur.faceSetupMode && !cur.pinSculptGroup && !cur.propEditMode && cur.highlightBoneName
+            !cur.faceSetupMode &&
+            !cur.pinSculptGroup &&
+            !cur.propEditMode &&
+            !cur.handXrayMode &&
+            cur.highlightBoneName
               ? inst.proceduralRig?.getBoneNode(cur.highlightBoneName)
               : null;
           if (targetNode && (cur.poseMode || cur.allowJointPick) && !cur.motionPlaying) {
@@ -2709,6 +2849,31 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             refs.jointMarker.visible = true;
           } else {
             refs.jointMarker.visible = false;
+          }
+
+          // Hand X-Ray color-coded 3D finger bone tubes & joint spheres
+          if (cur.handXrayMode && inst.proceduralRig) {
+            const activeBoneMap =
+              Object.keys(cur.rigSettings.boneMap).length > 0
+                ? cur.rigSettings.boneMap
+                : inst.rigSettings.boneMap;
+            const excludedBySide = {
+              left: cur.rigSettings.handRigCalibration?.left?.excludedFingers,
+              right: cur.rigSettings.handRigCalibration?.right?.excludedFingers,
+            };
+            refs.handXrayOverlay.rebuildIfNeeded(
+              inst.modelRoot,
+              activeBoneMap,
+              ['left', 'right'],
+              excludedBySide
+            );
+            refs.handXrayOverlay.update(
+              true,
+              cur.handFixMode ? cur.handFixSelectedBone : cur.highlightBoneName,
+              hoveredBone
+            );
+          } else {
+            refs.handXrayOverlay.update(false);
           }
 
           // Spring Bones: live secondary-physics simulation + X-ray handle overlay
@@ -2878,6 +3043,17 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               inst.proceduralRig
           );
 
+          const handFixBoneObj =
+            cur.handFixMode &&
+            cur.handFixSelectedBone &&
+            inst.proceduralRig &&
+            !enableFaceGizmo &&
+            !enablePinSculptGizmo &&
+            !enableSpringGizmo
+              ? inst.proceduralRig.getBoneNode(cur.handFixSelectedBone)
+              : null;
+          const enableHandFixGizmo = Boolean(handFixBoneObj);
+
           if (enableFaceGizmo && faceGizmoObj) {
             const desiredMode = cur.faceGizmoMode ?? 'translate';
             if (refs.transformControls.mode !== desiredMode) {
@@ -2891,6 +3067,24 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             }
             if (refs.transformControls.object !== faceGizmoObj) {
               refs.transformControls.attach(faceGizmoObj);
+            }
+          } else if (enableHandFixGizmo && handFixBoneObj) {
+            const desiredMode = cur.handFixGizmoMode ?? 'translate';
+            if (refs.transformControls.mode !== desiredMode) {
+              refs.transformControls.setMode(desiredMode);
+            }
+            if (refs.transformControls.space !== 'local') {
+              refs.transformControls.setSpace('local');
+            }
+            if (refs.detachedGizmoHandles.length > 0) {
+              applyAxisFilterToGizmo(refs.transformControls, 'all', refs.detachedGizmoHandles);
+            }
+            if (Math.abs(0.55 - lastGizmoScaleApplied) > 1e-3) {
+              lastGizmoScaleApplied = 0.55;
+              refs.transformControls.setSize(0.55);
+            }
+            if (refs.transformControls.object !== handFixBoneObj) {
+              refs.transformControls.attach(handFixBoneObj);
             }
           } else if (enablePinSculptGizmo && pinSculptGizmoObj) {
             if (refs.transformControls.mode !== 'translate') {
@@ -3148,6 +3342,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       refs.springRuntime.restoreAllMeshes();
       refs.springRuntime.resetAll();
       refs.springOverlay.dispose();
+      refs.handXrayOverlay.dispose();
       envTex?.dispose();
       disposeObject3D(scene);
       try {
@@ -3382,6 +3577,50 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         target,
       };
     }
+    if (preset === 'leftHand' || preset === 'rightHand') {
+      const side: HandSideKey = preset === 'leftHand' ? 'left' : 'right';
+      const fallbackTarget = new THREE.Vector3(
+        center.x + (side === 'left' ? 0.55 : -0.55) * Math.max(0.6, radius),
+        center.y + 0.05 * radius,
+        center.z
+      );
+      if (inst) {
+        inst.group.updateWorldMatrix(true, true);
+        const activeBoneMap =
+          Object.keys(stateRef.current.rigSettings.boneMap).length > 0
+            ? stateRef.current.rigSettings.boneMap
+            : inst.rigSettings.boneMap;
+        const handRig = detectHandRig(inst.modelRoot, activeBoneMap, side);
+        if (handRig) {
+          const box = new THREE.Box3();
+          const wp = new THREE.Vector3();
+          handRig.handBone.getWorldPosition(wp);
+          box.expandByPoint(wp);
+          for (const fb of handRig.allFingerBones) {
+            fb.getWorldPosition(wp);
+            box.expandByPoint(wp);
+          }
+          const hCenter = new THREE.Vector3();
+          const hSize = new THREE.Vector3();
+          box.getCenter(hCenter);
+          box.getSize(hSize);
+          const span = Math.max(hSize.x, hSize.y, hSize.z, 0.14);
+          const camDist = THREE.MathUtils.clamp(span * 2.15, 0.24, 0.9);
+          return {
+            pos: new THREE.Vector3(
+              hCenter.x + (side === 'left' ? camDist * 0.25 : -camDist * 0.25),
+              hCenter.y + camDist * 0.42,
+              hCenter.z + camDist * 0.88
+            ),
+            target: hCenter,
+          };
+        }
+      }
+      return {
+        pos: new THREE.Vector3(fallbackTarget.x, fallbackTarget.y + 0.22, fallbackTarget.z + 0.45),
+        target: fallbackTarget,
+      };
+    }
     const dist = Math.max(2.3, radius * 3.0);
     const target = center.clone();
     if (preset === 'front') {
@@ -3491,7 +3730,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         refs.camGoalDist = null;
       }
 
-      applyXrayToInstance(inst, cur.xrayMesh, cur.wireframeMesh);
+      applyXrayToInstance(inst, cur.xrayMesh, cur.wireframeMesh, cur.handXrayMode);
       if (cur.suppressEmbeddedClips) {
         inst.mixer?.stopAllAction();
         if (inst.rigSettings.mode !== 'procedural') {
@@ -4062,8 +4301,85 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   useEffect(() => {
     const refs = stageRef.current;
     if (!refs?.instance) return;
-    applyXrayToInstance(refs.instance, xrayMesh, wireframeMesh);
-  }, [xrayMesh, wireframeMesh]);
+    applyXrayToInstance(refs.instance, xrayMesh, wireframeMesh, handXrayMode);
+  }, [xrayMesh, wireframeMesh, handXrayMode]);
+
+  useEffect(() => {
+    if (!autoAlignHandRef && !reweightHandRef && !mirrorHandRef && !inspectHandSummaryRef) return;
+    if (autoAlignHandRef) {
+      autoAlignHandRef.current = (side: HandSideKey) => {
+        const refs = stageRef.current;
+        if (!refs?.instance) return null;
+        const activeBoneMap =
+          Object.keys(stateRef.current.rigSettings.boneMap).length > 0
+            ? stateRef.current.rigSettings.boneMap
+            : refs.instance.rigSettings.boneMap;
+        const otherSide: HandSideKey = side === 'left' ? 'right' : 'left';
+        const existing = stateRef.current.rigSettings.handRigCalibration?.[side];
+        const otherExisting = stateRef.current.rigSettings.handRigCalibration?.[otherSide];
+        return autoAlignFingersToMesh(
+          refs.instance.modelRoot,
+          activeBoneMap,
+          side,
+          existing,
+          otherExisting
+        );
+      };
+    }
+    if (reweightHandRef) {
+      reweightHandRef.current = (side: HandSideKey, sharpness: number, palmBlend: number) => {
+        const refs = stageRef.current;
+        if (!refs?.instance) return null;
+        const activeBoneMap =
+          Object.keys(stateRef.current.rigSettings.boneMap).length > 0
+            ? stateRef.current.rigSettings.boneMap
+            : refs.instance.rigSettings.boneMap;
+        const existing = stateRef.current.rigSettings.handRigCalibration?.[side];
+        return runHandReweight(
+          refs.instance.modelRoot,
+          activeBoneMap,
+          side,
+          sharpness,
+          palmBlend,
+          existing?.excludedFingers
+        );
+      };
+    }
+    if (mirrorHandRef) {
+      mirrorHandRef.current = (sourceSide: HandSideKey) => {
+        const refs = stageRef.current;
+        if (!refs?.instance) return null;
+        const activeBoneMap =
+          Object.keys(stateRef.current.rigSettings.boneMap).length > 0
+            ? stateRef.current.rigSettings.boneMap
+            : refs.instance.rigSettings.boneMap;
+        const sourceCal = stateRef.current.rigSettings.handRigCalibration?.[sourceSide];
+        return mirrorHandBoneCalibration(
+          refs.instance.modelRoot,
+          activeBoneMap,
+          sourceSide,
+          sourceCal
+        );
+      };
+    }
+    if (inspectHandSummaryRef) {
+      inspectHandSummaryRef.current = (side: HandSideKey) => {
+        const refs = stageRef.current;
+        if (!refs?.instance) return null;
+        const activeBoneMap =
+          Object.keys(stateRef.current.rigSettings.boneMap).length > 0
+            ? stateRef.current.rigSettings.boneMap
+            : refs.instance.rigSettings.boneMap;
+        return inspectHandCalibrationSummary(refs.instance.modelRoot, activeBoneMap, side);
+      };
+    }
+    return () => {
+      if (autoAlignHandRef) autoAlignHandRef.current = null;
+      if (reweightHandRef) reweightHandRef.current = null;
+      if (mirrorHandRef) mirrorHandRef.current = null;
+      if (inspectHandSummaryRef) inspectHandSummaryRef.current = null;
+    };
+  }, [autoAlignHandRef, reweightHandRef, mirrorHandRef, inspectHandSummaryRef]);
 
   // 3b. Render Guided Eye Socket & Teeth Arch dots/lines in 3D space
   useEffect(() => {
@@ -4133,7 +4449,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const rt = refs.studioRuntime;
     if (rt) {
       refs.controls.minDistance =
-        cameraPreset === 'head' ? 0.22 : Math.max(0.6, Math.max(1.0, Math.min(4.8, rt.radius)) * 0.45);
+        cameraPreset === 'leftHand' || cameraPreset === 'rightHand'
+          ? 0.08
+          : cameraPreset === 'head'
+          ? 0.22
+          : Math.max(0.6, Math.max(1.0, Math.min(4.8, rt.radius)) * 0.45);
       const framed = computeCameraVectorsForBounds(
         rt.boundsCenter,
         rt.radius,

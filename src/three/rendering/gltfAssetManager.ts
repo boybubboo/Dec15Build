@@ -48,6 +48,7 @@ import {
   computeCharacterMakerRigSettings,
 } from '../characterMakerBuilder';
 import { cloneHandGesturePresets } from '../characterMaker/handBuilder';
+import { cloneHandRigCalibration } from '../animation/handRigCalibration';
 import {
   buildStorybookFullMotionLibrary,
   isStorybookAnimalMeta,
@@ -1169,6 +1170,9 @@ export function resolveRigSettings(
     headMotion: saved.headMotion ?? defaults.headMotion,
     facingOffsetDeg: saved.facingOffsetDeg ?? defaults.facingOffsetDeg,
     handGesturePresets: cloneHandGesturePresets(saved.handGesturePresets ?? defaults.handGesturePresets),
+    ...(saved.handRigCalibration || defaults.handRigCalibration
+      ? { handRigCalibration: cloneHandRigCalibration(saved.handRigCalibration ?? defaults.handRigCalibration) }
+      : {}),
     ...(saved.visemeLibrary ?? defaults.visemeLibrary ? { visemeLibrary: saved.visemeLibrary ?? defaults.visemeLibrary } : {}),
     ...(typeof (saved.visemeMouthIntensity ?? defaults.visemeMouthIntensity) === 'number'
       ? { visemeMouthIntensity: saved.visemeMouthIntensity ?? defaults.visemeMouthIntensity }
@@ -1726,6 +1730,7 @@ function instantiateFromCached(
         meshJawRig: next.meshJawRig ? { ...next.meshJawRig } : undefined,
         proceduralFaceRig: cloneProceduralFaceRigSettings(next.proceduralFaceRig),
         handGesturePresets: cloneHandGesturePresets(next.handGesturePresets),
+        handRigCalibration: cloneHandRigCalibration(next.handRigCalibration),
         visemeLibrary: next.visemeLibrary,
         visemeMouthIntensity: next.visemeMouthIntensity,
         voiceMoodPresets: next.voiceMoodPresets,

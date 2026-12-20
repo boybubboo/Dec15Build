@@ -38,6 +38,12 @@ import {
   type SculptedHandRigTargets,
 } from '../characterMaker/handBuilder';
 import {
+  applyHandRigCalibration,
+  cloneHandRigCalibration,
+  ensureOriginalHandBindSnapshot,
+  invalidateHandBindSnapshot,
+} from './handRigCalibration';
+import {
   applySpeechVisemeToMouth,
   collectMouthAnimTargets,
   isBrowBoneName,
@@ -1748,6 +1754,7 @@ export class ProceduralRigController {
       invertedRoles: settings.invertedRoles ? { ...settings.invertedRoles } : undefined,
       meshJawRig: settings.meshJawRig ? { ...settings.meshJawRig } : undefined,
       proceduralFaceRig: cloneProceduralFaceRigSettings(settings.proceduralFaceRig),
+      handRigCalibration: cloneHandRigCalibration(settings.handRigCalibration),
     };
     this.customAnimations = customAnimations ? [...customAnimations] : [];
     this.defaultSlotPresets = defaultSlotPresets ? { ...defaultSlotPresets } : {};
@@ -1755,6 +1762,18 @@ export class ProceduralRigController {
   }
 
   private captureRestPose(modelClone: THREE.Object3D) {
+    // Apply ProceduralFaceRig first (on clean GLB rest transforms) so hand calibration
+    // always snapshots and calibrates the final active SkinnedMesh skeletons/bindMatrices.
+    this.proceduralFaceRig.applySettings(this.settings.proceduralFaceRig, this.settings.boneMap);
+    invalidateHandBindSnapshot(modelClone);
+    ensureOriginalHandBindSnapshot(modelClone);
+    if (this.settings.handRigCalibration) {
+      applyHandRigCalibration(
+        modelClone,
+        this.settings.boneMap,
+        this.settings.handRigCalibration
+      );
+    }
     const { nodes } = collectRiggableNodes(modelClone);
     this.charRoot.updateMatrixWorld(true);
 
@@ -1824,7 +1843,6 @@ export class ProceduralRigController {
     });
 
     this.sculptedHands = collectSculptedHandTargets(modelClone);
-    this.proceduralFaceRig.applySettings(this.settings.proceduralFaceRig, this.settings.boneMap);
     this.mouthTargets = collectMouthAnimTargets(
       modelClone,
       this.charRoot,
@@ -3121,8 +3139,10 @@ export class ProceduralRigController {
     this.proceduralFaceRig.setTestPose(pose);
   }
 
-  private refreshFacialTargets() {
-    this.resetToRestPose();
+  private refreshFacialTargets(skipReset = false) {
+    if (!skipReset) {
+      this.resetToRestPose();
+    }
     this.proceduralFaceRig.applySettings(this.settings.proceduralFaceRig, this.settings.boneMap);
     this.mouthTargets = collectMouthAnimTargets(
       this.modelRoot,
@@ -3134,6 +3154,12 @@ export class ProceduralRigController {
   }
 
   public updateSettings(next: CustomRigSettings) {
+    const prevHasHandCal = Boolean(
+      this.settings.handRigCalibration?.left || this.settings.handRigCalibration?.right
+    );
+    const prevHandCalSig = JSON.stringify(this.settings.handRigCalibration ?? null);
+    const nextHandCalSig = JSON.stringify(next.handRigCalibration ?? null);
+    const handCalChanged = prevHandCalSig !== nextHandCalSig;
     this.settings = {
       ...next,
       boneMap: { ...next.boneMap },
@@ -3141,6 +3167,7 @@ export class ProceduralRigController {
       meshJawRig: next.meshJawRig ? { ...next.meshJawRig } : undefined,
       proceduralFaceRig: cloneProceduralFaceRigSettings(next.proceduralFaceRig),
       handGesturePresets: cloneHandGesturePresets(next.handGesturePresets),
+      handRigCalibration: cloneHandRigCalibration(next.handRigCalibration),
       visemeLibrary: next.visemeLibrary,
       visemeMouthIntensity: next.visemeMouthIntensity,
       voiceMoodPresets: next.voiceMoodPresets,
@@ -3153,13 +3180,71 @@ export class ProceduralRigController {
     // so live edits while animating (e.g. during jump/walk or Spring Bones tuning)
     // never capture raised/tucked limbs as the permanent rest floor reference.
     this.resetToRestPose();
+    const faceWillRebuild = this.proceduralFaceRig.willRebuildMeshes(
+      this.settings.proceduralFaceRig,
+      this.settings.boneMap
+    );
+    if (faceWillRebuild && prevHasHandCal) {
+      applyHandRigCalibration(this.modelRoot, this.settings.boneMap, undefined);
+    }
+    const prevFaceVer = this.proceduralFaceRig.getMeshRebuildVersion();
+    this.refreshFacialTargets(true);
+    const faceRebuilt = this.proceduralFaceRig.getMeshRebuildVersion() !== prevFaceVer;
+    if (faceRebuilt) {
+      invalidateHandBindSnapshot(this.modelRoot);
+    }
+    if (faceRebuilt || handCalChanged) {
+      this.applyAndRecaptureHandCalibration();
+    }
     this.charRoot.updateWorldMatrix(true, true);
     this.captureFootAnchors();
     this.handBases = {
       left: this.captureHandBasis('left'),
       right: this.captureHandBasis('right'),
     };
-    this.refreshFacialTargets();
+  }
+
+  public applyAndRecaptureHandCalibration() {
+    applyHandRigCalibration(
+      this.modelRoot,
+      this.settings.boneMap,
+      this.settings.handRigCalibration
+    );
+    this.charRoot.updateMatrixWorld(true);
+    const rootWorldMatInv = new THREE.Matrix4().copy(this.charRoot.matrixWorld).invert();
+    const rootWorldQuat = new THREE.Quaternion();
+    const rootWorldQuatInv = new THREE.Quaternion();
+    this.charRoot.getWorldQuaternion(rootWorldQuat);
+    rootWorldQuatInv.copy(rootWorldQuat).invert();
+    const wp = new THREE.Vector3();
+    const pq = new THREE.Quaternion();
+    this.allBones.forEach((cap) => {
+      cap.restPos.copy(cap.node.position);
+      cap.restQuat.copy(cap.node.quaternion);
+      cap.restQuatInv.copy(cap.node.quaternion).invert();
+      if (cap.node.parent) {
+        cap.node.parent.getWorldQuaternion(pq);
+        pq.premultiply(rootWorldQuatInv);
+      } else {
+        pq.identity();
+      }
+      cap.parentCharQuat.copy(pq);
+      cap.parentCharQuatInv.copy(pq).invert();
+      cap.node.getWorldPosition(wp);
+      wp.applyMatrix4(rootWorldMatInv);
+      cap.charPosX = wp.x;
+      cap.charRestY = wp.y;
+      cap.charRestPos.copy(wp);
+      cap.hasSmoothQuat = false;
+    });
+    this.skeletalHands = {
+      left: this.collectSkeletalHandSide('left', this.modelRoot),
+      right: this.collectSkeletalHandSide('right', this.modelRoot),
+    };
+    this.handBases = {
+      left: this.captureHandBasis('left'),
+      right: this.captureHandBasis('right'),
+    };
   }
 
   private captureFootAnchors() {
@@ -4933,7 +5018,21 @@ export class ProceduralRigController {
     if (!cur) return;
     const next = { ...cur, ...patch };
     this.settings.proceduralFaceRig = next;
+    const hasHandCal = Boolean(
+      this.settings.handRigCalibration?.left || this.settings.handRigCalibration?.right
+    );
+    const faceWillRebuild = this.proceduralFaceRig.willRebuildMeshes(next, this.settings.boneMap);
+    if (faceWillRebuild && hasHandCal) {
+      applyHandRigCalibration(this.modelRoot, this.settings.boneMap, undefined);
+    }
+    const prevFaceVer = this.proceduralFaceRig.getMeshRebuildVersion();
     this.proceduralFaceRig.applySettings(next, this.settings.boneMap);
+    if (this.proceduralFaceRig.getMeshRebuildVersion() !== prevFaceVer) {
+      invalidateHandBindSnapshot(this.modelRoot);
+      if (hasHandCal) {
+        this.applyAndRecaptureHandCalibration();
+      }
+    }
   }
 
   public updateSpeechAnimation(dt: number, applyHeadBob = true) {
@@ -5557,7 +5656,9 @@ export class ProceduralRigController {
       ['pinky', norm.pinkyBend],
     ];
 
+    const excludedSet = new Set(this.settings.handRigCalibration?.[side]?.excludedFingers ?? []);
     for (const [fk, bend] of fingerMap) {
+      if (excludedSet.has(fk)) continue;
       const chain = skelSide[fk];
       if (!chain || chain.length === 0) continue;
       const ext = bend < 0 ? THREE.MathUtils.clamp(-bend / Math.abs(HAND_BEND_MIN), 0, 1) : 0;

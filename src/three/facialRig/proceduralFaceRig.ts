@@ -277,7 +277,8 @@ export function createDefaultProceduralFaceRigSettings(): ProceduralFaceRigSetti
   return {
     enabled: false,
     symmetryX: true,
-    snapToMesh: true,
+    snapToMesh: false,
+    liveSnapToMesh: false,
     ...core,
     ...mouthParts,
     upperTeethStyle: 'rounded',
@@ -2400,10 +2401,34 @@ export class ProceduralFaceRigController {
   private hasCameraWorldPos = false;
   private explicitGazeTargetWorld: THREE.Vector3 | null = null;
   private testPose: FaceRigTestPose | null = null;
+  private meshRebuildVersion = 0;
 
   constructor(modelRoot: THREE.Object3D, charRoot: THREE.Object3D) {
     this.modelRoot = modelRoot;
     this.charRoot = charRoot;
+  }
+
+  public getMeshRebuildVersion(): number {
+    return this.meshRebuildVersion;
+  }
+
+  public willRebuildMeshes(
+    next: ProceduralFaceRigSettings | undefined,
+    boneMap?: Partial<Record<RigBoneRole, string>>
+  ): boolean {
+    if (!next || !next.enabled) {
+      return this.modifiedMeshes.size > 0;
+    }
+    const headBone = findHeadBoneNode(this.modelRoot, boneMap);
+    if (!headBone) {
+      return this.modifiedMeshes.size > 0;
+    }
+    const wasActive = Boolean(this.settings?.enabled && this.headBone === headBone);
+    if (!wasActive || !this.anchorRoot || !this.upperJawBone || !this.lowerJawBone) {
+      return true;
+    }
+    const sigs = this.computeBakeSignatures(next, headBone, boneMap);
+    return sigs.fullBakeSig !== this.lastFullBakeSig;
   }
 
   public isEnabled(): boolean {
@@ -3141,6 +3166,9 @@ export class ProceduralFaceRigController {
       }
 
       this.modifiedMeshes.add(sm);
+    }
+    if (injectedMeshes > 0 || this.modifiedMeshes.size > 0) {
+      this.meshRebuildVersion++;
     }
 
     this.stats.upperJawBoneInjected = doJawSkinning && injectedMeshes > 0;
@@ -4459,11 +4487,11 @@ export class ProceduralFaceRigController {
     }
 
     if (bestDistSq > limitSq) return pos;
-    const round3 = (n: number) => Math.round(n * 1000) / 1000;
+    const round4 = (n: number) => Math.round(n * 10000) / 10000;
     return [
-      round3(THREE.MathUtils.clamp(bestX, -0.6, 0.6)),
-      round3(THREE.MathUtils.clamp(bestY, -0.6, 0.6)),
-      round3(THREE.MathUtils.clamp(bestZ, -0.6, 0.6)),
+      round4(THREE.MathUtils.clamp(bestX, -0.6, 0.6)),
+      round4(THREE.MathUtils.clamp(bestY, -0.6, 0.6)),
+      round4(THREE.MathUtils.clamp(bestZ, -0.6, 0.6)),
     ];
   }
 
@@ -4664,7 +4692,7 @@ export class ProceduralFaceRigController {
     next.landmarks = ensureExpressionLandmarks(next);
     const p = handle.root.position;
     const s = handle.root.scale;
-    const round3 = (n: number) => Math.round(n * 1000) / 1000;
+    const round4 = (n: number) => Math.round(n * 10000) / 10000;
     const normDeg = (rad: number): number => {
       let d = THREE.MathUtils.radToDeg(rad);
       while (d > 180) d -= 360;
@@ -4680,13 +4708,13 @@ export class ProceduralFaceRigController {
     ];
     const hasRot = rotDeg[0] !== 0 || rotDeg[1] !== 0 || rotDeg[2] !== 0;
     let pos: [number, number, number] = [
-      round3(THREE.MathUtils.clamp(p.x, -0.6, 0.6)),
-      round3(THREE.MathUtils.clamp(p.y, -0.6, 0.6)),
-      round3(THREE.MathUtils.clamp(p.z, -0.6, 0.6)),
+      round4(THREE.MathUtils.clamp(p.x, -0.6, 0.6)),
+      round4(THREE.MathUtils.clamp(p.y, -0.6, 0.6)),
+      round4(THREE.MathUtils.clamp(p.z, -0.6, 0.6)),
     ];
 
     if (id === 'eyeL' || id === 'eyeR') {
-      const avgR = round3(
+      const avgR = round4(
         THREE.MathUtils.clamp((Math.abs(s.x) + Math.abs(s.y) + Math.abs(s.z)) / 3, 0.008, 0.16)
       );
       if (id === 'eyeL') {
@@ -4711,13 +4739,13 @@ export class ProceduralFaceRigController {
         }
       }
     } else if (id === 'upperJawPivot') {
-      const avgR = round3(
+      const avgR = round4(
         THREE.MathUtils.clamp((Math.abs(s.x) + Math.abs(s.y) + Math.abs(s.z)) / 3, 0.02, 0.45)
       );
       if (symmetryX) pos[0] = 0;
       next.upperJawPivot = { position: pos, radius: avgR, ...(hasRot ? { rotationDeg: rotDeg } : {}) };
     } else if (id === 'lowerJawPivot') {
-      const avgR = round3(
+      const avgR = round4(
         THREE.MathUtils.clamp((Math.abs(s.x) + Math.abs(s.y) + Math.abs(s.z)) / 3, 0.02, 0.5)
       );
       if (symmetryX) pos[0] = 0;
@@ -4727,9 +4755,9 @@ export class ProceduralFaceRigController {
       const boxAnchor: MouthCavityAnchor = {
         position: pos,
         scale: [
-          round3(THREE.MathUtils.clamp(Math.abs(s.x), 0.012, 0.35)),
-          round3(THREE.MathUtils.clamp(Math.abs(s.y), 0.01, 0.28)),
-          round3(THREE.MathUtils.clamp(Math.abs(s.z), 0.012, 0.35)),
+          round4(THREE.MathUtils.clamp(Math.abs(s.x), 0.012, 0.35)),
+          round4(THREE.MathUtils.clamp(Math.abs(s.y), 0.01, 0.28)),
+          round4(THREE.MathUtils.clamp(Math.abs(s.z), 0.012, 0.35)),
         ],
         ...(hasRot ? { rotationDeg: rotDeg } : {}),
       };
@@ -4741,7 +4769,7 @@ export class ProceduralFaceRigController {
       // Expression surface landmark (brows, mouth curve, nostrils, cheeks)
       const lmId = id as FaceExpressionLandmarkId;
       const meta = EXPRESSION_LANDMARK_META.find((m) => m.id === lmId);
-      const avgR = round3(
+      const avgR = round4(
         THREE.MathUtils.clamp((Math.abs(s.x) + Math.abs(s.y) + Math.abs(s.z)) / 3, 0.012, 0.22)
       );
       if (snapToMesh) {
@@ -4763,7 +4791,8 @@ export class ProceduralFaceRigController {
       }
     }
 
-    this.syncGizmoVisualsOnly(next);
+    // Do not overwrite the actively dragged handle's root transform during free drag so TransformControls stays silky-smooth
+    this.syncGizmoVisualsOnly(next, snapToMesh ? null : id);
     return next;
   }
 
@@ -4798,7 +4827,7 @@ export class ProceduralFaceRigController {
       4.0
     );
 
-    const round3 = (n: number) => Math.round(n * 1000) / 1000;
+    const round4 = (n: number) => Math.round(n * 10000) / 10000;
     const transformPos = (basePos: [number, number, number]): [number, number, number] => {
       _multiRel.set(
         (basePos[0] - pivotStartPos.x) * _multiScale.x,
@@ -4807,9 +4836,9 @@ export class ProceduralFaceRigController {
       );
       _multiRel.applyQuaternion(_multiQuat);
       return [
-        round3(THREE.MathUtils.clamp(pivotStartPos.x + _multiRel.x + _multiDelta.x, -0.6, 0.6)),
-        round3(THREE.MathUtils.clamp(pivotStartPos.y + _multiRel.y + _multiDelta.y, -0.6, 0.6)),
-        round3(THREE.MathUtils.clamp(pivotStartPos.z + _multiRel.z + _multiDelta.z, -0.6, 0.6)),
+        round4(THREE.MathUtils.clamp(pivotStartPos.x + _multiRel.x + _multiDelta.x, -0.6, 0.6)),
+        round4(THREE.MathUtils.clamp(pivotStartPos.y + _multiRel.y + _multiDelta.y, -0.6, 0.6)),
+        round4(THREE.MathUtils.clamp(pivotStartPos.z + _multiRel.z + _multiDelta.z, -0.6, 0.6)),
       ];
     };
 
@@ -4825,11 +4854,11 @@ export class ProceduralFaceRigController {
         if (symmetryX && bothSelected) {
           const pL = transformPos(baseSettings.eyeL.position);
           const pR = transformPos(baseSettings.eyeR.position);
-          const absX = Math.max(0.004, round3((Math.abs(pL[0]) + Math.abs(pR[0])) * 0.5));
-          const avgY = round3((pL[1] + pR[1]) * 0.5);
-          const avgZ = round3((pL[2] + pR[2]) * 0.5);
+          const absX = Math.max(0.004, round4((Math.abs(pL[0]) + Math.abs(pR[0])) * 0.5));
+          const avgY = round4((pL[1] + pR[1]) * 0.5);
+          const avgZ = round4((pL[2] + pR[2]) * 0.5);
           const baseR = (baseSettings.eyeL.radius + baseSettings.eyeR.radius) * 0.5;
-          const r = round3(THREE.MathUtils.clamp(baseR * avgScale, 0.008, 0.16));
+          const r = round4(THREE.MathUtils.clamp(baseR * avgScale, 0.008, 0.16));
           next.eyeL = { ...next.eyeL, position: [absX, avgY, avgZ], radius: r };
           next.eyeR = { ...next.eyeR, position: [-absX, avgY, avgZ], radius: r };
           handled.add('eyeL');
@@ -4837,7 +4866,7 @@ export class ProceduralFaceRigController {
         } else if (id === 'eyeL') {
           const p = transformPos(baseSettings.eyeL.position);
           if (symmetryX && p[0] < 0.004) p[0] = 0.004;
-          const r = round3(THREE.MathUtils.clamp(baseSettings.eyeL.radius * avgScale, 0.008, 0.16));
+          const r = round4(THREE.MathUtils.clamp(baseSettings.eyeL.radius * avgScale, 0.008, 0.16));
           next.eyeL = { ...next.eyeL, position: p, radius: r };
           if (symmetryX) {
             next.eyeR = { ...next.eyeR, position: [-p[0], p[1], p[2]], radius: r };
@@ -4847,7 +4876,7 @@ export class ProceduralFaceRigController {
         } else {
           const p = transformPos(baseSettings.eyeR.position);
           if (symmetryX && p[0] > -0.004) p[0] = -0.004;
-          const r = round3(THREE.MathUtils.clamp(baseSettings.eyeR.radius * avgScale, 0.008, 0.16));
+          const r = round4(THREE.MathUtils.clamp(baseSettings.eyeR.radius * avgScale, 0.008, 0.16));
           next.eyeR = { ...next.eyeR, position: p, radius: r };
           if (symmetryX) {
             next.eyeL = { ...next.eyeL, position: [-p[0], p[1], p[2]], radius: r };
@@ -4858,13 +4887,13 @@ export class ProceduralFaceRigController {
       } else if (id === 'upperJawPivot') {
         const p = transformPos(baseSettings.upperJawPivot.position);
         if (symmetryX) p[0] = 0;
-        const r = round3(THREE.MathUtils.clamp(baseSettings.upperJawPivot.radius * avgScale, 0.02, 0.45));
+        const r = round4(THREE.MathUtils.clamp(baseSettings.upperJawPivot.radius * avgScale, 0.02, 0.45));
         next.upperJawPivot = { ...next.upperJawPivot, position: p, radius: r };
         handled.add(id);
       } else if (id === 'lowerJawPivot') {
         const p = transformPos(baseSettings.lowerJawPivot.position);
         if (symmetryX) p[0] = 0;
-        const r = round3(THREE.MathUtils.clamp(baseSettings.lowerJawPivot.radius * avgScale, 0.02, 0.5));
+        const r = round4(THREE.MathUtils.clamp(baseSettings.lowerJawPivot.radius * avgScale, 0.02, 0.5));
         next.lowerJawPivot = { ...next.lowerJawPivot, position: p, radius: r };
         handled.add(id);
       } else if (id === 'mouthCavity' || id === 'upperTeeth' || id === 'lowerTeeth' || id === 'tongue') {
@@ -4882,9 +4911,9 @@ export class ProceduralFaceRigController {
           ...src,
           position: p,
           scale: [
-            round3(THREE.MathUtils.clamp(src.scale[0] * Math.abs(_multiScale.x), 0.012, 0.35)),
-            round3(THREE.MathUtils.clamp(src.scale[1] * Math.abs(_multiScale.y), 0.01, 0.28)),
-            round3(THREE.MathUtils.clamp(src.scale[2] * Math.abs(_multiScale.z), 0.012, 0.35)),
+            round4(THREE.MathUtils.clamp(src.scale[0] * Math.abs(_multiScale.x), 0.012, 0.35)),
+            round4(THREE.MathUtils.clamp(src.scale[1] * Math.abs(_multiScale.y), 0.01, 0.28)),
+            round4(THREE.MathUtils.clamp(src.scale[2] * Math.abs(_multiScale.z), 0.012, 0.35)),
           ],
         };
         if (id === 'mouthCavity') next.mouthCavity = boxAnchor;
@@ -4904,16 +4933,16 @@ export class ProceduralFaceRigController {
           const pL = transformPos(baseLandmarks[leftId].position);
           const pR = transformPos(baseLandmarks[rightId].position);
           let avgPos: [number, number, number] = [
-            Math.max(0.002, round3((Math.abs(pL[0]) + Math.abs(pR[0])) * 0.5)),
-            round3((pL[1] + pR[1]) * 0.5),
-            round3((pL[2] + pR[2]) * 0.5),
+            Math.max(0.002, round4((Math.abs(pL[0]) + Math.abs(pR[0])) * 0.5)),
+            round4((pL[1] + pR[1]) * 0.5),
+            round4((pL[2] + pR[2]) * 0.5),
           ];
           if (snapToMesh) {
             avgPos = this.snapPointToHeadSurface(avgPos);
             if (avgPos[0] < 0.002) avgPos[0] = 0.002;
           }
           const baseR = (baseLandmarks[leftId].radius + baseLandmarks[rightId].radius) * 0.5;
-          const r = round3(THREE.MathUtils.clamp(baseR * avgScale, 0.012, 0.22));
+          const r = round4(THREE.MathUtils.clamp(baseR * avgScale, 0.012, 0.22));
           next.landmarks[leftId] = { position: avgPos, radius: r };
           next.landmarks[rightId] = { position: [-avgPos[0], avgPos[1], avgPos[2]], radius: r };
           handled.add(leftId);
@@ -4930,7 +4959,7 @@ export class ProceduralFaceRigController {
             if (isLeft && p[0] < 0.002) p[0] = 0.002;
             if (!isLeft && p[0] > -0.002) p[0] = -0.002;
           }
-          const r = round3(THREE.MathUtils.clamp(baseLandmarks[lmId].radius * avgScale, 0.012, 0.22));
+          const r = round4(THREE.MathUtils.clamp(baseLandmarks[lmId].radius * avgScale, 0.012, 0.22));
           next.landmarks[lmId] = { position: p, radius: r };
           handled.add(lmId);
           if (symmetryX && pairId) {
@@ -4949,7 +4978,7 @@ export class ProceduralFaceRigController {
    * Lightweight live visual sync while dragging (moves/rotates/scales eyes, teeth, tongue, mouth cavity
    * & spline curves immediately without rebuilding SkinnedMesh buffers on every pixel of pointer drag).
    */
-  public syncGizmoVisualsOnly(cfg: ProceduralFaceRigSettings) {
+  public syncGizmoVisualsOnly(cfg: ProceduralFaceRigSettings, skipMoveId?: FaceAnchorId | null) {
     const syncOne = (
       id: FaceAnchorId,
       pos: [number, number, number],
@@ -4958,9 +4987,11 @@ export class ProceduralFaceRigController {
     ) => {
       const h = this.gizmos.get(id);
       if (!h) return;
-      h.root.position.set(pos[0], pos[1], pos[2]);
-      applyAnchorRotation(h.root, rotDeg);
-      h.root.scale.set(sc[0], sc[1], sc[2]);
+      if (id !== skipMoveId) {
+        h.root.position.set(pos[0], pos[1], pos[2]);
+        applyAnchorRotation(h.root, rotDeg);
+        h.root.scale.set(sc[0], sc[1], sc[2]);
+      }
       h.coreMesh.scale.set(
         1 / Math.max(0.004, sc[0]),
         1 / Math.max(0.004, sc[1]),
@@ -5970,7 +6001,11 @@ export class ProceduralFaceRigController {
         sm.bind(orig.skeleton, orig.bindMatrix.clone());
       }
     });
+    const hadModifiedMeshes = this.modifiedMeshes.size > 0;
     this.modifiedMeshes.clear();
+    if (hadModifiedMeshes) {
+      this.meshRebuildVersion++;
+    }
     this.expressionMorphBindings = [];
     this.pinDeformBindings = [];
     this.lastAppliedPinSig = '';

@@ -332,8 +332,10 @@ export interface ProceduralFaceRigSettings {
   enabled: boolean;
   /** Mirror left/right eye and landmark placement across X=0 and keep midline anchors centered */
   symmetryX: boolean;
-  /** Snap dragged surface expression pins onto the nearest point on the head mesh surface (default true) */
+  /** Legacy flag; live drag auto-snap is now controlled by `liveSnapToMesh` (default false) */
   snapToMesh?: boolean;
+  /** When true, dragged expression pins snap onto the head mesh live during drag; default false for smooth free adjustment before clicking Snap to Mesh */
+  liveSnapToMesh?: boolean;
   eyeL: FaceAnchorPoint;
   eyeR: FaceAnchorPoint;
   upperJawPivot: FaceAnchorPoint;
@@ -581,6 +583,8 @@ export interface CustomRigSettings {
   defaultHandGrip?: number;
   /** Per-character saved overrides for the 6 hand gesture presets (open, relaxed, grip, fist, thumbsUp, point) */
   handGesturePresets?: Partial<Record<HandGesturePresetId, HandPoseState>>;
+  /** Per-hand bone alignment & auto-reweight calibration (fixes misaligned Mixamo/Tripo finger bones) */
+  handRigCalibration?: HandRigCalibration;
   /** Per-character saved viseme mouth shapes (persisted in IndexedDB & .character.zip) */
   visemeLibrary?: SavedPhonemeEntry[];
   /** Per-character saved Mouth Open Strength (0.15..1.5) */
@@ -588,6 +592,36 @@ export interface CustomRigSettings {
   /** Per-character saved facial expression presets */
   voiceMoodPresets?: SavedVoiceMoodPreset[];
   slotTuning?: Partial<Record<CustomClipSlot, Partial<SlotMotionTuning>>>;
+}
+
+export type FingerBoneKey = 'thumb' | 'index' | 'middle' | 'ring' | 'pinky';
+export type HandSideKey = 'left' | 'right';
+
+export interface HandBoneTransformOverride {
+  /** Local position offset relative to original GLB bind position [dx, dy, dz] */
+  posDelta?: [number, number, number];
+  /** Local quaternion offset relative to original GLB bind quaternion [qx, qy, qz, qw] (node.quat = origQuat * quatDelta) */
+  quatDelta?: [number, number, number, number];
+}
+
+export interface HandSideRigCalibration {
+  /** Per-bone bind-pose offsets applied before computing boneInverses */
+  boneOffsets?: Record<string, HandBoneTransformOverride>;
+  /** When true, recomputes smooth finger-bone capsule weights for hand vertices */
+  reweightFingers?: boolean;
+  /** Falloff tightness multiplier for capsule auto-reweighting (0.5..2.0, default 1.0) */
+  weightSharpness?: number;
+  /** Palm/wrist blend transition radius multiplier (0.4..1.8, default 1.0) */
+  palmBlendRadius?: number;
+  /** Extra finger chains excluded from X-Ray, Auto-Align, Re-Skin, and grip curl (e.g., ['ring'] for 3-finger + thumb hands) */
+  excludedFingers?: FingerBoneKey[];
+  /** ISO timestamp of last alignment/reweight edit */
+  updatedAt?: string;
+}
+
+export interface HandRigCalibration {
+  left?: HandSideRigCalibration;
+  right?: HandSideRigCalibration;
 }
 
 export type MotionEasing = 'linear' | 'smooth' | 'easeIn' | 'easeOut' | 'elastic';

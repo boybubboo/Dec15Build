@@ -18,6 +18,7 @@ import {
   CircleDot,
   Compass,
   Copy,
+  Download,
   Eye,
   Film,
   FlipHorizontal2,
@@ -82,6 +83,12 @@ import {
   type RigTestOverride,
 } from '../../three/animation/proceduralRigAnimator';
 import {
+  cloneHandRigCalibration,
+  type AutoAlignHandResult,
+  type HandCalibrationSummary,
+  type ReweightHandResult,
+} from '../../three/animation/handRigCalibration';
+import {
   autoBlendLoopSeam,
   autoFitPresetTiming,
   clampPresetToNaturalRange,
@@ -106,8 +113,12 @@ import type {
   CustomRigSettings,
   FaceAnchorId,
   FaceRigTestPose,
+  HandBoneTransformOverride,
   HandGesturePresetId,
   HandPoseState,
+  HandRigCalibration,
+  HandSideKey,
+  HandSideRigCalibration,
   HeldHandKind,
   KeyframeHandPoses,
   LogicChainStep,
@@ -186,6 +197,12 @@ import {
 } from '../../three/facialRig/proceduralExpressionMorphs';
 import type { VoiceRigInspectionReport } from '../../three/characterMaker/mouthAnimator';
 import { SavedPosesSidebar } from '../motion/SavedPosesSidebar';
+import { CharacterRigTransferModal } from '../motion/CharacterRigTransferModal';
+import {
+  applyCharacterRigSetupPresetToAsset,
+  type CharacterRigSetupPreset,
+  type CharacterRigSetupSections,
+} from '../../utils/storage/characterRigPreset';
 import {
   buildStandardMotionPresetTemplate,
   getSlotsForActorCategory,
@@ -633,6 +650,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [uploading, setUploading] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [rigTransferModalMode, setRigTransferModalMode] = useState<'save' | 'apply' | null>(null);
 
   // Context Props & Compare Original (A/B) state (default: empty-handed idle stance)
   const [contextProps, setContextProps] = useState<StudioContextPropsState>(() => ({
@@ -789,6 +807,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [cameraPreset, setCameraPreset] = useState<StageCameraPreset>('threeQuarter');
   const [cameraResetNonce, setCameraResetNonce] = useState(0);
   const [showSkeleton, setShowSkeleton] = useState(false);
+  const [xrayMesh, setXrayMesh] = useState(false);
+  const [handXrayMode, setHandXrayMode] = useState(false);
+  const [handFixMode, setHandFixMode] = useState(false);
+  const [handFixSide, setHandFixSide] = useState<HandSideKey>('right');
+  const [handFixGizmoMode, setHandFixGizmoMode] = useState<'translate' | 'rotate'>('translate');
+  const [handFixSelectedBone, setHandFixSelectedBone] = useState<string | null>(null);
+  const [handSummary, setHandSummary] = useState<HandCalibrationSummary | null>(null);
   const [showGizmo, setShowGizmo] = useState(true);
   const [showJointDots, setShowJointDots] = useState(true);
   const [showLoopGhost, setShowLoopGhost] = useState(false);
@@ -919,6 +944,16 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   }>({});
   const snapViewAngleRef = useRef<((angle: StageViewAngle) => void) | null>(null);
   const groundCharacterToFloorRef = useRef<(() => GroundCharacterResult | null) | null>(null);
+  const autoAlignHandRef = useRef<((side: HandSideKey) => AutoAlignHandResult | null) | null>(null);
+  const reweightHandRef = useRef<
+    ((side: HandSideKey, sharpness: number, palmBlend: number) => ReweightHandResult | null) | null
+  >(null);
+  const mirrorHandRef = useRef<
+    ((sourceSide: HandSideKey) => HandSideRigCalibration | null) | null
+  >(null);
+  const inspectHandSummaryRef = useRef<
+    ((side: HandSideKey) => HandCalibrationSummary | null) | null
+  >(null);
 
   const flashToast = useCallback((msg: string) => {
     setToast(msg);
@@ -1115,8 +1150,42 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     if (studioMode !== 'rig') {
       setFacePickMode('idle');
       setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
+      setHandFixMode(false);
+      setHandXrayMode(false);
     }
   }, [studioMode]);
+
+  const handleApplyRigTransferPreset = useCallback(
+    (preset: CharacterRigSetupPreset, sections: CharacterRigSetupSections) => {
+      if (!selectedAsset || !effectiveRig) return;
+      const result = applyCharacterRigSetupPresetToAsset(
+        selectedAsset,
+        effectiveRig,
+        preset,
+        sections,
+        boneNames,
+        selectedAsset.animationClips ?? []
+      );
+      void store.updateCustomAssetMeta(result.nextAsset);
+      if (result.voiceBundle) {
+        const actorKey = `customAsset:${selectedAsset.id}`;
+        store.updateProject('apply character voice defaults', (p) => ({
+          ...p,
+          actorVoiceDefaults: {
+            ...(p.actorVoiceDefaults ?? {}),
+            [actorKey]: result.voiceBundle!,
+          },
+        }));
+      }
+      if (!sections.handCalibration) {
+        setHandFixMode(false);
+        setHandXrayMode(false);
+      }
+      setSelectedSpringChainId(result.nextAsset.springBoneChains?.[0]?.id ?? null);
+      flashToast(result.summary);
+    },
+    [selectedAsset, effectiveRig, boneNames, store, flashToast]
+  );
 
   const switchRigSubTab = useCallback((nextTab: 'body' | 'facial' | 'spring') => {
     setRigSubTab(nextTab);
@@ -1126,12 +1195,16 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       setRigPaused(false);
       setRigTestOverride(null);
       setShowSkeleton(false);
+      setHandFixMode(false);
+      setHandXrayMode(false);
       setCameraPreset('head');
       setCameraResetNonce((n) => n + 1);
     } else if (nextTab === 'spring') {
       setRigTestOverride(null);
       setRigBindPose(false);
       setShowSkeleton(false);
+      setHandFixMode(false);
+      setHandXrayMode(false);
       setFaceTestPose(DEFAULT_FACE_RIG_TEST_POSE);
       setCameraPreset('threeQuarter');
       setCameraResetNonce((n) => n + 1);
@@ -1426,7 +1499,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       if (!snapped) return;
       handleChangeFaceRigSettings(snapped);
       flashToast(
-        ids.length > 1
+        ids.length === 0
+          ? 'Snapped all facial expression pins onto head mesh'
+          : ids.length > 1
           ? 'Snapped selected expression pins onto head mesh'
           : 'Snapped expression pin onto head mesh'
       );
@@ -1474,7 +1549,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     const base =
       cloneProceduralFaceRigSettings(effectiveRig?.proceduralFaceRig) ??
       createDefaultProceduralFaceRigSettings();
-    base.snapToMesh = !(base.snapToMesh !== false);
+    const nextLive = !(base.liveSnapToMesh === true);
+    base.liveSnapToMesh = nextLive;
+    base.snapToMesh = nextLive;
     handleChangeFaceRigSettings(base);
   }, [effectiveRig?.proceduralFaceRig, handleChangeFaceRigSettings]);
 
@@ -2496,6 +2573,277 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       }
     },
     [selectedAsset, effectiveRig, store, flashToast]
+  );
+
+  // Refresh hand bone summary whenever actor, side, runtime, or calibration updates
+  useEffect(() => {
+    if (studioMode !== 'rig' || rigSubTab !== 'body' || !selectedAsset) {
+      setHandSummary(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const next = inspectHandSummaryRef.current?.(handFixSide) ?? null;
+      setHandSummary(next);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [
+    studioMode,
+    rigSubTab,
+    selectedAsset,
+    activeActorKey,
+    handFixSide,
+    handXrayMode,
+    runtimeState,
+    effectiveRig?.handRigCalibration,
+  ]);
+
+  const persistHandRigCalibration = useCallback(
+    (nextCalRaw: HandRigCalibration | undefined) => {
+      if (!selectedAsset) return;
+      const baseRig: CustomRigSettings = effectiveRig ?? selectedAsset.rigSettings ?? {
+        mode: 'procedural',
+        boneMap: {},
+        limbSwingAxis: 'auto',
+        armRelaxAngle: 0,
+        armSpreadAngle: 0,
+        idleArmSpreadAngle: 0,
+        mirrorArmRelax: true,
+        mirrorLimbSwing: false,
+        motionStrength: 1,
+        headMotion: 1,
+        facingOffsetDeg: 0,
+      };
+      const cleaned = cloneHandRigCalibration(nextCalRaw);
+      const nextRig: CustomRigSettings = { ...baseRig };
+      if (cleaned) {
+        nextRig.handRigCalibration = cleaned;
+      } else {
+        delete nextRig.handRigCalibration;
+      }
+      setGaitRigDraft((prev) =>
+        prev
+          ? cleaned
+            ? { ...prev, handRigCalibration: cleaned }
+            : (() => {
+                const copy = { ...prev };
+                delete copy.handRigCalibration;
+                return copy;
+              })()
+          : null
+      );
+      void store.updateCustomAssetMeta({
+        ...selectedAsset,
+        rigSettings: nextRig,
+      });
+    },
+    [selectedAsset, effectiveRig, store]
+  );
+
+  const handleZoomHand = useCallback((side: HandSideKey) => {
+    setHandFixSide(side);
+    setRigTestOverride(null);
+    setRigBindPose(true);
+    setRigHandTestPoses({});
+    setHandXrayMode(true);
+    setCameraPreset(side === 'left' ? 'leftHand' : 'rightHand');
+    setCameraResetNonce((n) => n + 1);
+  }, []);
+
+  const handleResetHandCamera = useCallback(() => {
+    setCameraPreset('threeQuarter');
+    setCameraResetNonce((n) => n + 1);
+  }, []);
+
+  const handleToggleHandXray = useCallback(() => {
+    setHandXrayMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setRigTestOverride(null);
+        setRigBindPose(true);
+      } else {
+        setHandFixMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleHandFixMode = useCallback(() => {
+    setHandFixMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setRigTestOverride(null);
+        setRigBindPose(true);
+        setRigHandTestPoses({});
+        setHandXrayMode(true);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectHandFixBone = useCallback((boneName: string | null, side?: HandSideKey) => {
+    if (side) setHandFixSide(side);
+    setHandFixSelectedBone(boneName);
+    if (boneName) {
+      setHandXrayMode(true);
+      setRigTestOverride(null);
+      setRigBindPose(true);
+    }
+  }, []);
+
+  const handleCommitHandBoneOffset = useCallback(
+    (side: HandSideKey, boneName: string, offset: HandBoneTransformOverride) => {
+      const curCal = cloneHandRigCalibration(effectiveRig?.handRigCalibration) ?? {};
+      const sideCal: HandSideRigCalibration = { ...(curCal[side] ?? {}) };
+      const offsets: Record<string, HandBoneTransformOverride> = {
+        ...(sideCal.boneOffsets ?? {}),
+      };
+      if (offset.posDelta || offset.quatDelta) {
+        offsets[boneName] = offset;
+      } else {
+        delete offsets[boneName];
+      }
+      if (Object.keys(offsets).length > 0) {
+        sideCal.boneOffsets = offsets;
+      } else {
+        delete sideCal.boneOffsets;
+      }
+      sideCal.updatedAt = new Date().toISOString();
+      curCal[side] = sideCal;
+      persistHandRigCalibration(curCal);
+    },
+    [effectiveRig, persistHandRigCalibration]
+  );
+
+  const handleNudgeHandBone = useCallback(
+    (side: HandSideKey, boneName: string, posDelta: [number, number, number]) => {
+      const curCal = cloneHandRigCalibration(effectiveRig?.handRigCalibration) ?? {};
+      const sideCal: HandSideRigCalibration = { ...(curCal[side] ?? {}) };
+      const offsets: Record<string, HandBoneTransformOverride> = {
+        ...(sideCal.boneOffsets ?? {}),
+      };
+      const existing = offsets[boneName] ?? {};
+      const hasPos =
+        Math.abs(posDelta[0]) > 1e-6 ||
+        Math.abs(posDelta[1]) > 1e-6 ||
+        Math.abs(posDelta[2]) > 1e-6;
+      const nextEntry: HandBoneTransformOverride = {
+        ...(existing.quatDelta ? { quatDelta: existing.quatDelta } : {}),
+        ...(hasPos ? { posDelta } : {}),
+      };
+      if (nextEntry.posDelta || nextEntry.quatDelta) {
+        offsets[boneName] = nextEntry;
+      } else {
+        delete offsets[boneName];
+      }
+      if (Object.keys(offsets).length > 0) {
+        sideCal.boneOffsets = offsets;
+      } else {
+        delete sideCal.boneOffsets;
+      }
+      sideCal.updatedAt = new Date().toISOString();
+      curCal[side] = sideCal;
+      persistHandRigCalibration(curCal);
+    },
+    [effectiveRig, persistHandRigCalibration]
+  );
+
+  const handleAutoAlignHand = useCallback(
+    (side: HandSideKey) => {
+      setRigTestOverride(null);
+      setRigBindPose(true);
+      setRigHandTestPoses({});
+      setHandXrayMode(true);
+      const res = autoAlignHandRef.current?.(side);
+      if (!res) {
+        flashToast(`Could not detect finger bones on the ${side} hand.`);
+        return;
+      }
+      const curCal = cloneHandRigCalibration(effectiveRig?.handRigCalibration) ?? {};
+      curCal[side] = res.calibration;
+      persistHandRigCalibration(curCal);
+      setHandSummary(inspectHandSummaryRef.current?.(side) ?? null);
+      flashToast(res.message);
+    },
+    [effectiveRig, persistHandRigCalibration, flashToast]
+  );
+
+  const handleReweightHand = useCallback(
+    (side: HandSideKey, sharpness: number, palmBlend: number) => {
+      setRigTestOverride(null);
+      setRigBindPose(true);
+      setRigHandTestPoses({});
+      const curCal = cloneHandRigCalibration(effectiveRig?.handRigCalibration) ?? {};
+      const sideCal: HandSideRigCalibration = {
+        ...(curCal[side] ?? {}),
+        reweightFingers: true,
+        weightSharpness: sharpness,
+        palmBlendRadius: palmBlend,
+        updatedAt: new Date().toISOString(),
+      };
+      curCal[side] = sideCal;
+      persistHandRigCalibration(curCal);
+      const rw = reweightHandRef.current?.(side, sharpness, palmBlend);
+      flashToast(
+        rw?.message ?? `Re-skinned ${side} hand weights (tightness ${sharpness.toFixed(2)}).`
+      );
+    },
+    [effectiveRig, persistHandRigCalibration, flashToast]
+  );
+
+  const handleMirrorHand = useCallback(
+    (sourceSide: HandSideKey) => {
+      const targetSide: HandSideKey = sourceSide === 'left' ? 'right' : 'left';
+      const mirrored = mirrorHandRef.current?.(sourceSide);
+      if (!mirrored) {
+        flashToast(`No ${sourceSide} hand calibration available to mirror.`);
+        return;
+      }
+      const curCal = cloneHandRigCalibration(effectiveRig?.handRigCalibration) ?? {};
+      curCal[targetSide] = mirrored;
+      persistHandRigCalibration(curCal);
+      flashToast(`Mirrored ${sourceSide} hand alignment to ${targetSide} hand.`);
+    },
+    [effectiveRig, persistHandRigCalibration, flashToast]
+  );
+
+  const handleResetHand = useCallback(
+    (side: HandSideKey) => {
+      const curCal = cloneHandRigCalibration(effectiveRig?.handRigCalibration);
+      if (!curCal || !curCal[side]) return;
+      delete curCal[side];
+      persistHandRigCalibration(curCal.left || curCal.right ? curCal : undefined);
+      setHandFixSelectedBone(null);
+      flashToast(`Reset ${side} hand to original model bones & weights.`);
+    },
+    [effectiveRig, persistHandRigCalibration, flashToast]
+  );
+
+  const handleToggleExcludeFinger = useCallback(
+    (side: HandSideKey, finger: 'thumb' | 'index' | 'middle' | 'ring' | 'pinky') => {
+      const curCal = cloneHandRigCalibration(effectiveRig?.handRigCalibration) ?? {};
+      const existing = curCal[side] ?? {};
+      const curList = existing.excludedFingers ?? [];
+      const isExcluded = curList.includes(finger);
+      const nextList = isExcluded
+        ? curList.filter((f) => f !== finger)
+        : [...curList, finger];
+      curCal[side] = {
+        ...existing,
+        excludedFingers: nextList.length > 0 ? nextList : undefined,
+        reweightFingers: true,
+        updatedAt: new Date().toISOString(),
+      };
+      if (handFixSelectedBone && !isExcluded && new RegExp(finger, 'i').test(handFixSelectedBone)) {
+        setHandFixSelectedBone(null);
+      }
+      persistHandRigCalibration(curCal);
+      flashToast(
+        isExcluded
+          ? `Re-enabled ${finger} finger on ${side} hand. Click Auto-Align or Re-Skin to update weights.`
+          : `Ignored extra ${finger} bone on ${side} hand (hidden from X-Ray & Auto-Align; click Auto-Align & Re-Skin to transfer weights).`
+      );
+    },
+    [effectiveRig, handFixSelectedBone, persistHandRigCalibration, flashToast]
   );
 
   const handleScrub = useCallback(
@@ -4088,6 +4436,32 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     <Upload size={13} className="text-[#2BB673]" />
                     <span>{uploading ? 'Loading…' : 'Import 3D Model (.GLB)'}</span>
                   </button>
+                  {selectedAsset && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowImportDrawer(false);
+                          setRigTransferModalMode('save');
+                        }}
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                      >
+                        <Download size={12} className="text-[#F3C454]" />
+                        <span>Save Setup</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowImportDrawer(false);
+                          setRigTransferModalMode('apply');
+                        }}
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                      >
+                        <Copy size={12} className="text-[#2BB673]" />
+                        <span>Apply Setup</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -4711,6 +5085,28 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 }
                 suppressEmbeddedClips={isFacialRigActive}
                 showSkeleton={showSkeleton && !isFacialRigActive && !isSpringRigActive}
+                xrayMesh={xrayMesh && !isFacialRigActive && !isSpringRigActive}
+                handXrayMode={
+                  studioMode === 'rig' &&
+                  !isFacialRigActive &&
+                  !isSpringRigActive &&
+                  handXrayMode
+                }
+                handFixMode={
+                  studioMode === 'rig' &&
+                  !isFacialRigActive &&
+                  !isSpringRigActive &&
+                  handFixMode
+                }
+                handFixSide={handFixSide}
+                handFixGizmoMode={handFixGizmoMode}
+                handFixSelectedBone={handFixSelectedBone}
+                onSelectHandFixBone={handleSelectHandFixBone}
+                onCommitHandBoneOffset={handleCommitHandBoneOffset}
+                autoAlignHandRef={autoAlignHandRef}
+                reweightHandRef={reweightHandRef}
+                mirrorHandRef={mirrorHandRef}
+                inspectHandSummaryRef={inspectHandSummaryRef}
                 cameraPreset={cameraPreset}
                 cameraResetNonce={cameraResetNonce}
                 testOverride={isFacialRigActive || isSpringRigActive ? null : effectiveTestOverride}
@@ -4938,14 +5334,38 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                       type="button"
                       onClick={handleToggleFaceSnapToMesh}
                       className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
-                        effectiveRig?.proceduralFaceRig?.snapToMesh !== false
+                        effectiveRig?.proceduralFaceRig?.liveSnapToMesh === true
                           ? 'bg-[#38BDF8] text-slate-950'
                           : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
                       }`}
-                      title="Nearest-neighbour surface snap: dragged expression pins automatically snap onto the head mesh surface"
+                      title="Auto Snap while dragging: keep OFF to move pins freely & smoothly, then click Snap to Mesh when ready"
                     >
                       <Magnet size={11} />
-                      <span>Mesh Snap</span>
+                      <span>
+                        {effectiveRig?.proceduralFaceRig?.liveSnapToMesh === true
+                          ? 'Auto Snap: On'
+                          : 'Auto Snap'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const candidates: FaceAnchorId[] =
+                          selectedFaceAnchors.length > 0
+                            ? selectedFaceAnchors
+                            : selectedFaceAnchor
+                            ? [selectedFaceAnchor]
+                            : [];
+                        const exprIds = candidates.filter((id) =>
+                          EXPRESSION_LANDMARK_META.some((m) => m.id === id)
+                        );
+                        handleSnapFaceAnchorsToMesh(exprIds);
+                      }}
+                      className="px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap bg-[#22473e] text-[#9be4cb] hover:bg-[#2d584b] border border-[#4fb59a]/50"
+                      title="Snap selected expression pin(s) (or all expression pins if none selected) onto the head mesh surface"
+                    >
+                      <Magnet size={11} />
+                      <span>Snap to Mesh</span>
                     </button>
                   </div>
                 </div>
@@ -4970,6 +5390,27 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 >
                   <Bone size={11} />
                   <span>{showSkeleton ? 'Bones On' : 'Bones'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (xrayMesh || handXrayMode) {
+                      setXrayMesh(false);
+                      setHandXrayMode(false);
+                      setHandFixMode(false);
+                    } else {
+                      setXrayMesh(true);
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
+                    xrayMesh || handXrayMode
+                      ? 'bg-[#F3C454] text-[#171C18]'
+                      : 'bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#243C2E]'
+                  }`}
+                  title="Make the character mesh translucent to see bones inside"
+                >
+                  <Eye size={11} />
+                  <span>{xrayMesh || handXrayMode ? 'X-Ray On' : 'X-Ray'}</span>
                 </button>
                 <button
                   type="button"
@@ -5387,6 +5828,20 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
                 <button
                   type="button"
+                  onClick={() => setXrayMesh((v) => !v)}
+                  className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center justify-between ${
+                    xrayMesh ? 'bg-[#F3C454] text-[#171C18]' : 'bg-[#0F1C14] text-[#DCE8DC]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Eye size={12} />
+                    <span>Mesh X-Ray</span>
+                  </span>
+                  <span>{xrayMesh ? 'ON' : 'OFF'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => triggerCamera('back')}
                   className="w-full px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[#0F1C14] text-[#DCE8DC] hover:bg-[#1B2F23] text-left"
                 >
@@ -5663,6 +6118,27 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onResetSpringChainPose={handleResetSpringChainPose}
               onDeleteSpringChain={handleDeleteSpringChain}
               onGroundCharacter={handleGroundCharacter}
+              handFixSide={handFixSide}
+              handXrayMode={handXrayMode}
+              handFixMode={handFixMode}
+              handFixGizmoMode={handFixGizmoMode}
+              handFixSelectedBone={handFixSelectedBone}
+              handSummary={handSummary}
+              onChangeHandFixSide={setHandFixSide}
+              onZoomHand={handleZoomHand}
+              onResetHandCamera={handleResetHandCamera}
+              onToggleHandXray={handleToggleHandXray}
+              onToggleHandFixMode={handleToggleHandFixMode}
+              onChangeHandFixGizmoMode={setHandFixGizmoMode}
+              onSelectHandFixBone={handleSelectHandFixBone}
+              onAutoAlignHand={handleAutoAlignHand}
+              onReweightHand={handleReweightHand}
+              onNudgeHandBone={handleNudgeHandBone}
+              onMirrorHand={handleMirrorHand}
+              onResetHand={handleResetHand}
+              onToggleExcludeFinger={handleToggleExcludeFinger}
+              onOpenSaveRigSetup={selectedAsset ? () => setRigTransferModalMode('save') : undefined}
+              onOpenApplyRigSetup={selectedAsset ? () => setRigTransferModalMode('apply') : undefined}
             />
           ) : boneNames.length === 0 ? (
             <div className="py-10 text-center text-xs text-[#3C5C47] dark:text-[#A4BFA9]">
@@ -7460,6 +7936,20 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             setMixamoModalOpen(false);
             setMixamoInitialSlot(null);
           }}
+        />
+      )}
+      {rigTransferModalMode && selectedAsset && effectiveRig && (
+        <CharacterRigTransferModal
+          initialMode={rigTransferModalMode}
+          targetAsset={selectedAsset}
+          targetEffectiveRig={effectiveRig}
+          targetBoneNames={boneNames}
+          targetClipNames={selectedAsset.animationClips ?? []}
+          allCharacters={store.customAssets}
+          actorVoiceDefaultsMap={store.currentProject?.actorVoiceDefaults}
+          onApplyPreset={handleApplyRigTransferPreset}
+          onFlashToast={flashToast}
+          onClose={() => setRigTransferModalMode(null)}
         />
       )}
     </div>

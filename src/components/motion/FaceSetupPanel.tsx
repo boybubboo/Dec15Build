@@ -142,7 +142,7 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
   const mouthParts = ensureMouthPartAnchors(cfg);
   const landmarks = ensureExpressionLandmarks(cfg);
   const isEnabled = Boolean(settings?.enabled);
-  const snapToMeshEnabled = cfg.snapToMesh !== false;
+  const snapToMeshEnabled = cfg.liveSnapToMesh === true;
   const activeSelectedList: FaceAnchorId[] =
     selectedAnchors !== undefined
       ? selectedAnchors
@@ -1225,17 +1225,43 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
                   type="button"
                   onClick={() =>
                     commitPatch((d) => {
-                      d.snapToMesh = !(d.snapToMesh !== false);
+                      const nextLive = !(d.liveSnapToMesh === true);
+                      d.liveSnapToMesh = nextLive;
+                      d.snapToMesh = nextLive;
                     })
                   }
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
                     snapToMeshEnabled ? btnActiveCls : btnIdleCls
                   }`}
-                  title="Nearest-neighbour surface snap: dragged expression pins automatically snap onto the closest point on the head mesh instead of floating in air"
+                  title="Auto Snap while dragging: keep OFF to move pins freely and smoothly, then click Snap to Mesh when finished"
                 >
                   <Magnet size={11} />
-                  <span>Mesh Snap</span>
+                  <span>{snapToMeshEnabled ? 'Auto Snap: On' : 'Auto Snap'}</span>
                 </button>
+                {onSnapSelectedToMesh && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const exprTargets = activeSelectedList.filter((id) =>
+                        isExpressionAnchor(id)
+                      );
+                      onSnapSelectedToMesh(exprTargets);
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${btnIdleCls}`}
+                    title={
+                      activeSelectedList.some((id) => isExpressionAnchor(id))
+                        ? 'Snap the selected expression pin(s) onto the nearest point on the head mesh'
+                        : 'Snap all expression pins (mouth, brows, nostrils, cheeks) onto the head mesh'
+                    }
+                  >
+                    <Magnet size={11} />
+                    <span>
+                      {activeSelectedList.some((id) => isExpressionAnchor(id))
+                        ? 'Snap to Mesh'
+                        : 'Snap All Pins'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onToggleGuides}
@@ -1427,10 +1453,29 @@ export const FaceSetupPanel: React.FC<FaceSetupPanelProps> = ({
               <div className="space-y-2">
                 {exprGroups.map(({ title, group }) => {
                   const items = EXPRESSION_LANDMARK_META.filter((m) => m.group === group);
+                  const groupSnapLabel =
+                    group === 'mouth'
+                      ? 'Snap Mouth'
+                      : group === 'brow'
+                      ? 'Snap Brows'
+                      : 'Snap Group';
                   return (
                     <div key={group} className="space-y-1">
-                      <div className={`text-[10px] font-bold uppercase tracking-wider ${subTextCls}`}>
-                        {title}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className={`text-[10px] font-bold uppercase tracking-wider ${subTextCls}`}>
+                          {title}
+                        </div>
+                        {onSnapSelectedToMesh && (
+                          <button
+                            type="button"
+                            onClick={() => onSnapSelectedToMesh(items.map((m) => m.id))}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${btnIdleCls}`}
+                            title={`Snap all ${group === 'mouth' ? 'mouth & lip' : group === 'brow' ? 'eyebrow' : 'nostril & cheek'} pins onto the head mesh`}
+                          >
+                            <Magnet size={9} />
+                            <span>{groupSnapLabel}</span>
+                          </button>
+                        )}
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
                         {items.map((lm) => {
