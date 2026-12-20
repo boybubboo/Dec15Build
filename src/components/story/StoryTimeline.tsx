@@ -24,6 +24,7 @@ import {
   Pause,
   Pin,
   Play,
+  Plus,
   Redo2,
   Repeat,
   Scissors,
@@ -34,7 +35,10 @@ import {
   Trash2,
   Undo2,
   User,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import type { DialogueWord } from '../../three/animation/voiceDirector';
 import type {
   StoryAnimLayerMask,
   StoryBeatMarker,
@@ -63,8 +67,10 @@ import {
   computeStretchedMotionStepPatch,
   estimateDialogueDurationSec,
   formatFrameTimecode,
+  phonemeShortBadge,
   resolveMotionChainSpans,
   STORY_EXPRESSION_PRESETS,
+  STORY_VISEME_CHART,
   type StoryModifyContext,
 } from './storyHelpers';
 import { getActiveTargetLayer } from './storyLayerCurveHelpers';
@@ -78,6 +84,16 @@ import {
   type TimelineBatchMoveOrigin,
   type TimelineSelectableTarget,
 } from './storyTimelineClipboard';
+import {
+  deleteSpeechPhonemeChip,
+  insertSpeechPhonemeChipAt,
+  QUICK_INSERT_PHONEMES,
+  resizePhonemeChipDivider,
+  resizeSpeechWordEdge,
+  splitSpeechPhonemeChip,
+  useAudioClipWaveforms,
+} from './storySpeechEnhancements';
+import { useStoryToolHelp } from './StoryToolHelpContext';
 
 export type TimelineSelectionTarget = TimelineSelectableTarget | null;
 
@@ -145,6 +161,20 @@ interface StoryTimelineProps {
     recordUndo?: boolean
   ) => void;
   onUpdateVisibleTracks?: (tracks: StoryTimelineVisibleTracks) => void;
+  audioScrubEnabled?: boolean;
+  onToggleAudioScrub?: () => void;
+  onMoveSpeechClip?: (charId: string, clipId: string, nextStartNorm: number) => void;
+  onDeleteSpeechClip?: (charId: string, clipId: string) => void;
+  onUpdateSpeechClipWords?: (charId: string, clipId: string, nextWords: DialogueWord[]) => void;
+  onGenerateSpeechClipReactions?: (charId: string, clipId: string) => void;
+  onSelectTimelinePhoneme?: (
+    charId: string,
+    clipId: string,
+    wordId: string,
+    chipId: string,
+    phonemeId: string,
+    centerTimeNorm: number
+  ) => void;
 }
 
 const WAVEFORM_BARS = [
@@ -157,6 +187,13 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   activeCharacter,
   modifyContext,
   onUpdateVisibleTracks,
+  audioScrubEnabled = true,
+  onToggleAudioScrub,
+  onMoveSpeechClip,
+  onDeleteSpeechClip,
+  onUpdateSpeechClipWords,
+  onGenerateSpeechClipReactions,
+  onSelectTimelinePhoneme,
   isPlaying,
   playhead,
   isRecording,
@@ -203,6 +240,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   onSmoothRecordedPath,
   onUpdateLayerKeyframes,
 }) => {
+  const { showTips, hoverBind } = useStoryToolHelp();
   const [bottomTab, setBottomTab] = useState<'timeline' | 'curves'>('timeline');
   const [stretchMode, setStretchMode] = useState<StoryMotionStretchMode>('speed');
   const [heightPx, setHeightPx] = useState(212);
@@ -215,11 +253,41 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     curY: number;
     additive: boolean;
     baseSelection: TimelineSelectableTarget[];
+    clickedSpeechTarget: TimelineSelectableTarget | null;
   } | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
     target: Exclude<TimelineSelectionTarget, null>;
+  } | null>(null);
+  const [phonemeInsertMenu, setPhonemeInsertMenu] = useState<{
+    x: number;
+    y: number;
+    charId: string;
+    clipId: string;
+    wordId: string;
+    wordText: string;
+    insertIndex: number;
+    clipStartNorm: number;
+    wordStart: number;
+    wordEnd: number;
+    origWords: DialogueWord[];
+  } | null>(null);
+  const [phonemeChipMenu, setPhonemeChipMenu] = useState<{
+    x: number;
+    y: number;
+    charId: string;
+    clipId: string;
+    wordId: string;
+    wordText: string;
+    chipId: string;
+    chipIdx: number;
+    chipCount: number;
+    phoneme: string;
+    clipStartNorm: number;
+    wordStart: number;
+    wordEnd: number;
+    origWords: DialogueWord[];
   } | null>(null);
 
   const resizeDragRef = useRef<{ startY: number; startH: number } | null>(null);
@@ -288,6 +356,37 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
         startX: number;
       }
     | {
+        mode: 'speechClipMove';
+        charId: string;
+        clipId: string;
+        origStart: number;
+        durNorm: number;
+        startX: number;
+      }
+    | {
+        mode: 'speechWordEdge';
+        charId: string;
+        clipId: string;
+        wordId: string;
+        edge: 'left' | 'right';
+        clipStartNorm: number;
+        clipDurSec: number;
+        origWords: DialogueWord[];
+      }
+    | {
+        mode: 'speechPhonemeDivider';
+        charId: string;
+        clipId: string;
+        wordId: string;
+        leftChipIndex: number;
+        origLeftWeight: number;
+        origRightWeight: number;
+        totalWordWeight: number;
+        wordWidthPx: number;
+        startX: number;
+        origWords: DialogueWord[];
+      }
+    | {
         mode: 'cue';
         cueId: string;
         startX: number;
@@ -321,6 +420,30 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     () => sceneState.items.filter((i) => i.kind === 'audio'),
     [sceneState.items]
   );
+
+  const allSpeechClips = useMemo(() => {
+    const out: { charId: string; charName: string; clip: NonNullable<StorySceneItem['speechClips']>[number] }[] = [];
+    for (const item of sceneState.items) {
+      if (item.kind !== 'character' || !item.speechClips?.length) continue;
+      for (const clip of item.speechClips) {
+        out.push({ charId: item.id, charName: item.name, clip });
+      }
+    }
+    return out;
+  }, [sceneState.items]);
+
+  const allAudioClipIdsForWaveforms = useMemo(() => {
+    const ids: string[] = [];
+    for (const sc of allSpeechClips) {
+      if (sc.clip.audioClipId) ids.push(sc.clip.audioClipId);
+    }
+    for (const au of audioItems) {
+      if (au.audioClipId) ids.push(au.audioClipId);
+    }
+    return ids;
+  }, [allSpeechClips, audioItems]);
+
+  const waveformPeaksMap = useAudioClipWaveforms(allAudioClipIdsForWaveforms);
 
   const characterTargetItem = useMemo(() => {
     const sel = selectedIds
@@ -441,7 +564,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     );
     const next: StoryTimelineVisibleTracks = {
       camLook: cues.length > 0 || (sceneState.cameras?.length ?? 0) > 0,
-      audio: audioItems.length > 0 || Boolean(activeCharacter?.dialogueText),
+      audio: audioItems.length > 0 || allSpeechClips.length > 0 || Boolean(activeCharacter?.dialogueText),
       character: characterItems.length > 0,
       emotions: hasEmotions,
       prop: propItems.length > 0,
@@ -455,6 +578,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     cues.length,
     sceneState.cameras,
     audioItems.length,
+    allSpeechClips.length,
     activeCharacter?.dialogueText,
     characterItems.length,
     propItems.length,
@@ -472,7 +596,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   const characterCount = characterItems.length;
   const emotionCount = emotionKeyframes.length;
   const propCount = propItems.length;
-  const audioCount = audioItems.length + (activeCharacter?.dialogueText ? 1 : 0);
+  const audioCount = audioItems.length + allSpeechClips.length + (activeCharacter?.dialogueText ? 1 : 0);
   const camLookCount = cues.length;
 
   const trackCategories = useMemo(
@@ -733,6 +857,18 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
               durationNorm: au.clipDuration,
             });
           }
+        } else if (t.kind === 'speechClip') {
+          const charItem = sceneState.items.find((i) => i.id === t.charId && i.kind === 'character');
+          const sc = charItem?.speechClips?.find((c) => c.id === t.clipId);
+          if (sc) {
+            const startNorm = clampNum(sc.startTimeNorm, 0, 0.98);
+            const durNorm = clampNum(Math.max(0.25, sc.durationSec) / durationSec, 0.04, 1 - startNorm);
+            origins.push({
+              target: t,
+              origTime: startNorm,
+              durationNorm: durNorm,
+            });
+          }
         } else if (t.kind === 'keyframe') {
           const item = sceneState.items.find((i) => i.id === t.itemId);
           if (!item) continue;
@@ -757,7 +893,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
       }
       return origins;
     },
-    [sceneState]
+    [durationSec, sceneState]
   );
 
   const clipboardCount = clipboardItemCount(clipboard);
@@ -787,6 +923,12 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           onDeleteKeyframe(single.itemId, single.keyframeId);
         } else if (single.kind === 'audioClip') {
           onDeleteSceneItem(single.itemId);
+        } else if (single.kind === 'speechClip') {
+          if (onDeleteSpeechClip) {
+            onDeleteSpeechClip(single.charId, single.clipId);
+          } else {
+            onBatchDeleteTimelineTargets([single], 'Delete Speech Clip');
+          }
         } else if (single.kind === 'cameraLookCue') {
           onDeleteCameraLookCue(single.cueId);
         } else if (single.kind === 'beat') {
@@ -808,6 +950,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
       onDeleteKeyframe,
       onDeleteMotionStep,
       onDeleteSceneItem,
+      onDeleteSpeechClip,
     ]
   );
 
@@ -863,9 +1006,11 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
       }
 
       if (ev.key === 'Escape') {
-        if (multiSelection.length > 0 || contextMenu) {
+        if (multiSelection.length > 0 || contextMenu || phonemeInsertMenu || phonemeChipMenu) {
           setMultiSelection([]);
           setContextMenu(null);
+          setPhonemeInsertMenu(null);
+          setPhonemeChipMenu(null);
         }
         return;
       }
@@ -874,6 +1019,36 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
         if (effectiveSelection.length > 0) {
           ev.preventDefault();
           handleActionDelete();
+          return;
+        }
+        if (
+          modifyContext?.kind === 'viseme' &&
+          modifyContext.characterId &&
+          modifyContext.speechClipId &&
+          modifyContext.wordId &&
+          modifyContext.chipId &&
+          onUpdateSpeechClipWords
+        ) {
+          const charItem = sceneState.items.find((i) => i.id === modifyContext.characterId);
+          const sc = charItem?.speechClips?.find((c) => c.id === modifyContext.speechClipId);
+          const word = sc?.words.find((w) => w.id === modifyContext.wordId);
+          if (sc && word && word.chips.length > 1) {
+            ev.preventDefault();
+            const res = deleteSpeechPhonemeChip(sc.words, word.id, modifyContext.chipId);
+            onUpdateSpeechClipWords(modifyContext.characterId, sc.id, res.words);
+            if (res.fallbackChipId && res.fallbackPhoneme) {
+              const midSec = (word.start + word.end) * 0.5;
+              const startNorm = clampNum(sc.startTimeNorm, 0, 0.98);
+              onSelectTimelinePhoneme?.(
+                modifyContext.characterId,
+                sc.id,
+                word.id,
+                res.fallbackChipId,
+                res.fallbackPhoneme,
+                clampNum(startNorm + midSec / durationSec, 0, 1)
+              );
+            }
+          }
         }
         return;
       }
@@ -898,7 +1073,14 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     bottomTab,
     clipboard,
     contextMenu,
+    phonemeInsertMenu,
+    phonemeChipMenu,
     effectiveSelection,
+    modifyContext,
+    sceneState.items,
+    durationSec,
+    onUpdateSpeechClipWords,
+    onSelectTimelinePhoneme,
     handleActionCopy,
     handleActionCut,
     handleActionDelete,
@@ -931,6 +1113,12 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           });
         } else if (kind === 'audioClip' && node.dataset.tlItemId) {
           hits.push({ kind: 'audioClip', itemId: node.dataset.tlItemId });
+        } else if (kind === 'speechClip' && node.dataset.tlCharId && node.dataset.tlClipId) {
+          hits.push({
+            kind: 'speechClip',
+            charId: node.dataset.tlCharId,
+            clipId: node.dataset.tlClipId,
+          });
         } else if (kind === 'keyframe' && node.dataset.tlItemId && node.dataset.tlKfId) {
           hits.push({
             kind: 'keyframe',
@@ -1028,6 +1216,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             <button
               type="button"
               onClick={() => setBottomTab('timeline')}
+              {...hoverBind('tlTimelineTab')}
               className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wide whitespace-nowrap ${
                 bottomTab === 'timeline'
                   ? 'bg-[#F3C454] text-[#171C18]'
@@ -1042,6 +1231,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 setBottomTab('curves');
                 setHeightPx((h) => Math.max(h, 260));
               }}
+              {...hoverBind('tlCurvesTab')}
               className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wide whitespace-nowrap ${
                 bottomTab === 'curves'
                   ? 'bg-[#F3C454] text-[#171C18]'
@@ -1054,6 +1244,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={onTogglePlay}
+            {...hoverBind('tlPlay')}
             className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
               isPlaying ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
             }`}
@@ -1065,7 +1256,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={onStop}
-            title="Stop & Return to Start"
+            {...hoverBind('tlStop')}
+            title={showTips ? undefined : 'Stop & Return to Start'}
             className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
           >
             <Square size={10} />
@@ -1074,7 +1266,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={onToggleLoop}
-            title="Loop Playback"
+            {...hoverBind('tlLoop')}
+            title={showTips ? undefined : 'Loop Playback'}
             className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 border-2 ${
               sceneState.loop
                 ? 'bg-[#2BB673]/20 border-[#2BB673] text-[#15803D] dark:text-[#6EE7B7]'
@@ -1090,7 +1283,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={stepPrevKey}
-            title="Previous Keyframe"
+            {...hoverBind('tlPrevKey')}
+            title={showTips ? undefined : 'Previous Keyframe'}
             className="px-1.5 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] text-[10px] font-bold"
           >
             <ChevronFirst size={12} />
@@ -1098,7 +1292,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={() => onScrub(clampNum(playhead - frameStepNorm, 0, 1))}
-            title="Step -1 Frame"
+            {...hoverBind('tlStepBack')}
+            title={showTips ? undefined : 'Step -1 Frame'}
             className="px-1.5 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] text-[10px] font-bold inline-flex items-center"
           >
             <ChevronLeft size={12} />
@@ -1106,7 +1301,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={() => onScrub(clampNum(playhead + frameStepNorm, 0, 1))}
-            title="Step +1 Frame"
+            {...hoverBind('tlStepFwd')}
+            title={showTips ? undefined : 'Step +1 Frame'}
             className="px-1.5 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] text-[10px] font-bold inline-flex items-center"
           >
             <ChevronRight size={12} />
@@ -1114,7 +1310,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={stepNextKey}
-            title="Next Keyframe"
+            {...hoverBind('tlNextKey')}
+            title={showTips ? undefined : 'Next Keyframe'}
             className="px-1.5 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] text-[10px] font-bold"
           >
             <ChevronLast size={12} />
@@ -1123,26 +1320,30 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <div className="w-px h-5 bg-[#365B43] mx-0.5" />
 
           {/* Undo / Redo */}
-          <button
-            type="button"
-            disabled={!canUndo}
-            onClick={onUndo}
-            title={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
-            aria-label="Undo"
-            className="p-1.5 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] disabled:opacity-35"
-          >
-            <Undo2 size={11} />
-          </button>
-          <button
-            type="button"
-            disabled={!canRedo}
-            onClick={onRedo}
-            title={redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}
-            aria-label="Redo"
-            className="p-1.5 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] disabled:opacity-35"
-          >
-            <Redo2 size={11} />
-          </button>
+          <span className="inline-flex" {...hoverBind('tlUndo')}>
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={onUndo}
+              title={showTips ? undefined : undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+              aria-label="Undo"
+              className="p-1.5 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] disabled:opacity-35"
+            >
+              <Undo2 size={11} />
+            </button>
+          </span>
+          <span className="inline-flex" {...hoverBind('tlRedo')}>
+            <button
+              type="button"
+              disabled={!canRedo}
+              onClick={onRedo}
+              title={showTips ? undefined : redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}
+              aria-label="Redo"
+              className="p-1.5 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] disabled:opacity-35"
+            >
+              <Redo2 size={11} />
+            </button>
+          </span>
 
           <div className="w-px h-5 bg-[#365B43] mx-0.5" />
 
@@ -1150,7 +1351,12 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={onToggleAutoKey}
-            title="Auto-Key: moving characters, joints, or expressions drops a keyframe automatically"
+            {...hoverBind('tlAutoKey')}
+            title={
+              showTips
+                ? undefined
+                : 'Auto-Key: moving characters, joints, or expressions drops a keyframe automatically'
+            }
             className={`px-2 py-1 rounded-lg text-[10px] font-black inline-flex items-center gap-1 border-2 ${
               sceneState.autoKey
                 ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
@@ -1161,20 +1367,23 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             <span>Auto-Key</span>
           </button>
 
-          <button
-            type="button"
-            disabled={!motionTargetItem}
-            onClick={onAddKeyframeForSelected}
-            title="Pin Keyframe at Playhead"
-            className="px-2 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#F3C454] hover:border-[#F3C454] text-[10px] font-black disabled:opacity-40"
-          >
-            + Key
-          </button>
+          <span className="inline-flex" {...hoverBind('tlAddKey')}>
+            <button
+              type="button"
+              disabled={!motionTargetItem}
+              onClick={onAddKeyframeForSelected}
+              title={showTips ? undefined : 'Pin Keyframe at Playhead'}
+              className="px-2 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#F3C454] hover:border-[#F3C454] text-[10px] font-black disabled:opacity-40"
+            >
+              + Key
+            </button>
+          </span>
 
           {/* Live Puppet Record + Countdown + Smooth Path */}
           <button
             type="button"
             onClick={onToggleRecord}
+            {...hoverBind('tlRecordMove')}
             className={`px-2.5 py-1 rounded-lg text-[10px] font-black inline-flex items-center gap-1 border-2 ${
               isRecording || recordCountdown !== null
                 ? 'bg-[#E11D48] text-white border-[#881337]'
@@ -1194,7 +1403,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={onToggleUseCountdown}
-            title="Toggle 3-2-1 countdown before recording"
+            {...hoverBind('tlCountdown')}
+            title={showTips ? undefined : 'Toggle 3-2-1 countdown before recording'}
             className={`px-1.5 py-1 rounded-lg text-[10px] font-bold border ${
               useCountdown
                 ? 'bg-[#3C1C22] border-[#F43F5E] text-[#FDA4AF]'
@@ -1204,16 +1414,18 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             3-2-1
           </button>
 
-          <button
-            type="button"
-            disabled={!motionTargetItem || activeLayerKeyframes.length < 3}
-            onClick={onSmoothRecordedPath}
-            title="Smooth jitter on recorded keyframes"
-            className="px-2 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-35"
-          >
-            <Sparkles size={10} className="text-[#F3C454]" />
-            <span>Smooth</span>
-          </button>
+          <span className="inline-flex" {...hoverBind('tlSmooth')}>
+            <button
+              type="button"
+              disabled={!motionTargetItem || activeLayerKeyframes.length < 3}
+              onClick={onSmoothRecordedPath}
+              title={showTips ? undefined : 'Smooth jitter on recorded keyframes'}
+              className="px-2 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-35"
+            >
+              <Sparkles size={10} className="text-[#F3C454]" />
+              <span>Smooth</span>
+            </button>
+          </span>
         </div>
 
         {/* Center/Right: Track Tabs + Clip Stretch Mode + Clip Actions + FPS + Duration + Timecode + Zoom */}
@@ -1228,7 +1440,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             <button
               type="button"
               onClick={handleShowAllTracks}
-              title="Show all timeline rows"
+              {...hoverBind('tlTrackAll')}
+              title={showTips ? undefined : 'Show all timeline rows'}
               className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight transition-colors ${
                 allTracksVisible
                   ? 'bg-[#2BB673] text-[#0A160F]'
@@ -1248,6 +1461,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 <button
                   key={cat.key}
                   type="button"
+                  {...hoverBind('tlTrackFilter')}
                   onClick={(e) => {
                     if (e.altKey) {
                       handleSoloTrackCategory(cat.key);
@@ -1256,7 +1470,9 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                     }
                   }}
                   title={
-                    isVisible
+                    showTips
+                      ? undefined
+                      : isVisible
                       ? `Hide ${cat.label} row (Alt+click to solo)`
                       : `Show ${cat.label} row (Alt+click to solo)`
                   }
@@ -1291,7 +1507,12 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             <button
               type="button"
               onClick={handleHideEmptyTracks}
-              title="Hide all rows with 0 items (e.g. empty audio or prop tracks)"
+              {...hoverBind('tlHideEmpty')}
+              title={
+                showTips
+                  ? undefined
+                  : 'Hide all rows with 0 items (e.g. empty audio or prop tracks)'
+              }
               className="px-1 py-0.5 rounded text-[8px] font-black uppercase tracking-tight text-[#9CB0A3] hover:text-[#F3C454] transition-colors"
             >
               Hide Empty
@@ -1301,14 +1522,19 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <div
             role="group"
             aria-label="Motion clip stretch mode"
-            title="Choose what dragging a motion clip edge does"
+            title={showTips ? undefined : 'Choose what dragging a motion clip edge does'}
             className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#0B1710] border border-[#365B43]"
           >
             <button
               type="button"
               onClick={() => setStretchMode('speed')}
+              {...hoverBind('tlStretchSpeed')}
               aria-pressed={stretchMode === 'speed'}
-              title="Speed: shorten or lengthen clip to speed up or slow down playback"
+              title={
+                showTips
+                  ? undefined
+                  : 'Speed: shorten or lengthen clip to speed up or slow down playback'
+              }
               className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight inline-flex items-center gap-0.5 transition-colors ${
                 stretchMode === 'speed'
                   ? 'bg-[#F3C454] text-[#171C18]'
@@ -1321,8 +1547,13 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             <button
               type="button"
               onClick={() => setStretchMode('loop')}
+              {...hoverBind('tlStretchLoop')}
               aria-pressed={stretchMode === 'loop'}
-              title="Loop: stretch clip edge to repeat/loop the motion for as long as you drag"
+              title={
+                showTips
+                  ? undefined
+                  : 'Loop: stretch clip edge to repeat/loop the motion for as long as you drag'
+              }
               className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight inline-flex items-center gap-0.5 transition-colors ${
                 stretchMode === 'loop'
                   ? 'bg-[#2BB673] text-[#09150E]'
@@ -1335,8 +1566,13 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             <button
               type="button"
               onClick={() => setStretchMode('size')}
+              {...hoverBind('tlStretchSize')}
               aria-pressed={stretchMode === 'size'}
-              title="Size: trim or reveal more of a shortened clip at normal speed without looping"
+              title={
+                showTips
+                  ? undefined
+                  : 'Size: trim or reveal more of a shortened clip at normal speed without looping'
+              }
               className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight inline-flex items-center gap-0.5 transition-colors ${
                 stretchMode === 'size'
                   ? 'bg-[#38BDF8] text-[#082032]'
@@ -1354,40 +1590,46 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             aria-label="Timeline clipboard"
             className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#0B1710] border border-[#365B43]"
           >
-            <button
-              type="button"
-              disabled={effectiveSelection.length === 0}
-              onClick={() => handleActionCut()}
-              title="Cut selected clips (Ctrl+X)"
-              className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight text-[#DCE8DC] hover:text-[#F3C454] disabled:opacity-35 inline-flex items-center gap-0.5"
-            >
-              <Scissors size={9} />
-              <span>Cut</span>
-            </button>
-            <button
-              type="button"
-              disabled={effectiveSelection.length === 0}
-              onClick={() => handleActionCopy()}
-              title="Copy selected clips (Ctrl+C)"
-              className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight text-[#DCE8DC] hover:text-[#F3C454] disabled:opacity-35 inline-flex items-center gap-0.5"
-            >
-              <Copy size={9} />
-              <span>Copy</span>
-            </button>
-            <button
-              type="button"
-              disabled={clipboardCount === 0}
-              onClick={() => handleActionPaste()}
-              title="Paste copied clips at Playhead (Ctrl+V)"
-              className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight disabled:opacity-35 inline-flex items-center gap-0.5 ${
-                clipboardCount > 0
-                  ? 'bg-[#2BB673]/25 text-[#6EE7B7] hover:bg-[#2BB673]/40'
-                  : 'text-[#DCE8DC]'
-              }`}
-            >
-              <ClipboardPaste size={9} />
-              <span>{clipboardCount > 1 ? `Paste (${clipboardCount})` : 'Paste'}</span>
-            </button>
+            <span className="inline-flex" {...hoverBind('tlCut')}>
+              <button
+                type="button"
+                disabled={effectiveSelection.length === 0}
+                onClick={() => handleActionCut()}
+                title={showTips ? undefined : 'Cut selected clips (Ctrl+X)'}
+                className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight text-[#DCE8DC] hover:text-[#F3C454] disabled:opacity-35 inline-flex items-center gap-0.5"
+              >
+                <Scissors size={9} />
+                <span>Cut</span>
+              </button>
+            </span>
+            <span className="inline-flex" {...hoverBind('tlCopy')}>
+              <button
+                type="button"
+                disabled={effectiveSelection.length === 0}
+                onClick={() => handleActionCopy()}
+                title={showTips ? undefined : 'Copy selected clips (Ctrl+C)'}
+                className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight text-[#DCE8DC] hover:text-[#F3C454] disabled:opacity-35 inline-flex items-center gap-0.5"
+              >
+                <Copy size={9} />
+                <span>Copy</span>
+              </button>
+            </span>
+            <span className="inline-flex" {...hoverBind('tlPaste')}>
+              <button
+                type="button"
+                disabled={clipboardCount === 0}
+                onClick={() => handleActionPaste()}
+                title={showTips ? undefined : 'Paste copied clips at Playhead (Ctrl+V)'}
+                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tight disabled:opacity-35 inline-flex items-center gap-0.5 ${
+                  clipboardCount > 0
+                    ? 'bg-[#2BB673]/25 text-[#6EE7B7] hover:bg-[#2BB673]/40'
+                    : 'text-[#DCE8DC]'
+                }`}
+              >
+                <ClipboardPaste size={9} />
+                <span>{clipboardCount > 1 ? `Paste (${clipboardCount})` : 'Paste'}</span>
+              </button>
+            </span>
           </div>
 
           {/* Selected Clip/Key Action Bar */}
@@ -1405,7 +1647,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 <button
                   type="button"
                   onClick={() => handleActionHoldPose()}
-                  title="Hold Pose across span"
+                  {...hoverBind('tlHoldPose')}
+                  title={showTips ? undefined : 'Hold Pose across span'}
                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-0.5 ${
                     selectedMotionStep?.holdPose || selectedKf?.holdPose
                       ? 'bg-[#F3C454] text-[#171C18]'
@@ -1423,7 +1666,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 <button
                   type="button"
                   onClick={() => handleActionLoop()}
-                  title="Loop Clip"
+                  {...hoverBind('tlLoopClip')}
+                  title={showTips ? undefined : 'Loop Clip'}
                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-0.5 ${
                     selectedMotionStep?.loop || selectedAudioClip?.loop
                       ? 'bg-[#2BB673] text-[#09150E]'
@@ -1439,7 +1683,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 <button
                   type="button"
                   onClick={() => handleActionSplit()}
-                  title="Split Clip at Playhead"
+                  {...hoverBind('tlSplitClip')}
+                  title={showTips ? undefined : 'Split Clip at Playhead'}
                   className="px-1.5 py-0.5 rounded text-[10px] font-bold text-[#DCE8DC] hover:text-[#F3C454] inline-flex items-center gap-0.5"
                 >
                   <Scissors size={10} />
@@ -1454,7 +1699,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 <button
                   type="button"
                   onClick={() => handleActionDuplicate()}
-                  title="Duplicate"
+                  {...hoverBind('tlDuplicateClip')}
+                  title={showTips ? undefined : 'Duplicate'}
                   className="px-1.5 py-0.5 rounded text-[10px] font-bold text-[#DCE8DC] hover:text-[#F3C454]"
                 >
                   <Copy size={10} />
@@ -1463,8 +1709,11 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
               <button
                 type="button"
                 onClick={() => handleActionDelete()}
+                {...hoverBind('tlDeleteClip')}
                 title={
-                  effectiveSelection.length > 1
+                  showTips
+                    ? undefined
+                    : effectiveSelection.length > 1
                     ? `Delete ${effectiveSelection.length} Selected (Del)`
                     : 'Delete Selected (Del)'
                 }
@@ -1479,7 +1728,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           <button
             type="button"
             onClick={onAddBeatAtPlayhead}
-            title="Add Story Beat Marker at Playhead"
+            {...hoverBind('tlAddBeat')}
+            title={showTips ? undefined : 'Add Story Beat Marker at Playhead'}
             className="px-2 py-1 rounded-lg bg-[#15251B] border border-[#365B43] text-[#2BB673] hover:border-[#2BB673] text-[10px] font-black inline-flex items-center gap-1"
           >
             <Flag size={10} />
@@ -1491,6 +1741,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             aria-label="Timeline FPS"
             value={fps}
             onChange={(e) => onChangeFps(Number(e.target.value) as StoryFps)}
+            {...hoverBind('tlFps')}
             className="px-1.5 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#0B1710] border border-[#365B43] text-[10px] font-black text-[#17281E] dark:text-[#F3C454] focus:outline-none"
           >
             <option value={24}>24 FPS</option>
@@ -1499,7 +1750,10 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
           </select>
 
           {/* Duration Input */}
-          <label className="inline-flex items-center gap-1 text-[10px] font-bold">
+          <label
+            className="inline-flex items-center gap-1 text-[10px] font-bold"
+            {...hoverBind('tlDuration')}
+          >
             <input
               type="number"
               min={1}
@@ -1527,6 +1781,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
               step={0.1}
               value={zoom}
               onChange={(e) => onChangeZoom(Number(e.target.value))}
+              {...hoverBind('tlZoom')}
               className="w-16 accent-[#F3C454] cursor-pointer"
             />
             <button
@@ -1535,7 +1790,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 onChangeZoom(1);
                 if (scrollWrapRef.current) scrollWrapRef.current.scrollLeft = 0;
               }}
-              title="Fit All"
+              {...hoverBind('tlFit')}
+              title={showTips ? undefined : 'Fit All'}
               className="px-1.5 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-[10px] font-bold text-[#DCE8DC] hover:border-[#F3C454] inline-flex items-center gap-0.5"
             >
               <Maximize2 size={9} />
@@ -1578,7 +1834,11 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
 
             {/* 1. Audio & Speech Label */}
             {visibleTracks.audio !== false && (
-              <div className="flex-1 min-h-[38px] px-2.5 border-b border-[#365B43]/70 flex items-center justify-between gap-1.5">
+              <div
+                className={`flex-1 ${
+                  allSpeechClips.length > 0 ? 'min-h-[92px]' : 'min-h-[38px]'
+                } px-2.5 border-b border-[#365B43]/70 flex items-center justify-between gap-1`}
+              >
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
                   <Music size={12} className="text-[#F3C454] shrink-0" />
                   <div className="min-w-0 flex-1">
@@ -1586,11 +1846,33 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                       Audio &amp; Speech
                     </div>
                     <div className="text-[9px] text-slate-600 dark:text-[#9CB0A3] truncate">
-                      {audioItems.length} clip{audioItems.length === 1 ? '' : 's'}
-                      {activeCharacter?.dialogueText ? ' · Voice' : ''}
+                      {audioItems.length} audio
+                      {allSpeechClips.length > 0
+                        ? ` · ${allSpeechClips.length} speech`
+                        : activeCharacter?.dialogueText
+                        ? ' · Voice'
+                        : ''}
                     </div>
                   </div>
                 </div>
+                {onToggleAudioScrub && (
+                  <button
+                    type="button"
+                    onClick={onToggleAudioScrub}
+                    title={
+                      audioScrubEnabled
+                        ? 'Audio Scrubbing ON — Hear syllables while scrubbing playhead (click to mute)'
+                        : 'Audio Scrubbing OFF — Click to hear audio grains while scrubbing'
+                    }
+                    className={`p-1 rounded border transition-colors shrink-0 ${
+                      audioScrubEnabled
+                        ? 'bg-[#2B210E] border-[#F3C454]/70 text-[#F3C454] hover:border-[#F3C454]'
+                        : 'bg-[#0B1710] border-[#365B43]/60 text-[#6F8777] hover:text-white'
+                    }`}
+                  >
+                    {audioScrubEnabled ? <Volume2 size={11} /> : <VolumeX size={11} />}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleToggleTrackCategory('audio')}
@@ -1874,6 +2156,17 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 const x = clampNum(e.clientX - rect.left, 0, rect.width);
                 const y = clampNum(e.clientY - rect.top, 0, rect.height);
                 const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                const speechEl = (e.target as HTMLElement | null)?.closest?.(
+                  '[data-tl-kind="speechClip"]'
+                ) as HTMLElement | null;
+                const clickedSpeechTarget: TimelineSelectableTarget | null =
+                  speechEl?.dataset.tlCharId && speechEl?.dataset.tlClipId
+                    ? {
+                        kind: 'speechClip',
+                        charId: speechEl.dataset.tlCharId,
+                        clipId: speechEl.dataset.tlClipId,
+                      }
+                    : null;
                 container.setPointerCapture(e.pointerId);
                 setMarquee({
                   startX: x,
@@ -1882,6 +2175,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                   curY: y,
                   additive,
                   baseSelection: additive ? effectiveSelection : [],
+                  clickedSpeechTarget,
                 });
               }}
               onPointerMove={(e) => {
@@ -1915,7 +2209,9 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 const top = Math.min(marquee.startY, marquee.curY);
                 const bottom = Math.max(marquee.startY, marquee.curY);
                 if (right - left < 4 && bottom - top < 4) {
-                  if (!marquee.additive) {
+                  if (marquee.clickedSpeechTarget) {
+                    selectOrToggleTarget(marquee.clickedSpeechTarget, marquee.additive);
+                  } else if (!marquee.additive) {
                     setMultiSelection([]);
                     onSelectTimelineTarget(null);
                   }
@@ -1934,6 +2230,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
             {/* TRACK 1: AUDIO & SPEECH */}
             {visibleTracks.audio !== false && (
             <div
+              data-story-audio-track="true"
               onPointerMove={(e) => {
                 const act = dragActionRef.current;
                 if (!act || e.buttons !== 1) return;
@@ -1962,6 +2259,36 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                   onUpdateSceneItem(act.itemId, {
                     clipDuration: clampNum(act.origDur + dxNorm, 0.04, 1 - act.origStart),
                   });
+                } else if (act.mode === 'speechClipMove') {
+                  const dxNorm = (e.clientX - act.startX) / rect.width;
+                  const nextStart = clampNum(act.origStart + dxNorm, 0, Math.max(0, 1 - act.durNorm));
+                  onMoveSpeechClip?.(act.charId, act.clipId, nextStart);
+                } else if (act.mode === 'speechWordEdge') {
+                  const pointerNorm = clampNum((e.clientX - rect.left) / rect.width, 0, 1);
+                  const nextLocalSec = (pointerNorm - act.clipStartNorm) * durationSec;
+                  const nextWords = resizeSpeechWordEdge(
+                    act.origWords,
+                    act.wordId,
+                    act.edge,
+                    nextLocalSec,
+                    act.clipDurSec
+                  );
+                  onUpdateSpeechClipWords?.(act.charId, act.clipId, nextWords);
+                  // Scrub playhead gently to the dragged word edge for instant visual & audio feedback
+                  onScrub(clampNum(act.clipStartNorm + clampNum(nextLocalSec, 0, act.clipDurSec) / durationSec, 0, 1));
+                } else if (act.mode === 'speechPhonemeDivider') {
+                  const dxPx = e.clientX - act.startX;
+                  const deltaFrac = dxPx / Math.max(16, act.wordWidthPx);
+                  const deltaWeight = deltaFrac * act.totalWordWeight;
+                  const nextWords = resizePhonemeChipDivider(
+                    act.origWords,
+                    act.wordId,
+                    act.leftChipIndex,
+                    act.origLeftWeight,
+                    act.origRightWeight,
+                    deltaWeight
+                  );
+                  onUpdateSpeechClipWords?.(act.charId, act.clipId, nextWords);
                 }
               }}
               onPointerUp={(e) => {
@@ -1970,10 +2297,437 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 }
                 dragActionRef.current = null;
               }}
-              className="flex-1 min-h-[38px] bg-[#D1E2CE]/65 dark:bg-[#0B1710] border-b border-[#365B43]/70 relative select-none touch-none"
+              className={`flex-1 ${
+                allSpeechClips.length > 0 ? 'min-h-[92px]' : 'min-h-[38px]'
+              } bg-[#D1E2CE]/65 dark:bg-[#0B1710] border-b border-[#365B43]/70 relative select-none touch-none`}
             >
-              {/* Active Dialogue Speech Bubble indicator if character has dialogue text */}
-              {activeCharacter?.dialogueText && (() => {
+              {/* Multi-Clip Voice Audio (with Real Waveform) + Draggable Word & Phoneme/Viseme Breakdown */}
+              {allSpeechClips.map(({ charId, charName, clip }) => {
+                const startNorm = clampNum(clip.startTimeNorm, 0, 0.98);
+                const clipDurSec = Math.max(0.25, clip.durationSec);
+                const durNorm = clampNum(clipDurSec / durationSec, 0.04, 1 - startNorm);
+                const speechTarget: TimelineSelectableTarget = {
+                  kind: 'speechClip',
+                  charId,
+                  clipId: clip.id,
+                };
+                const isSpeechSel = isTargetSelected(speechTarget);
+                const selectedVisemeCtx =
+                  modifyContext?.kind === 'viseme' && modifyContext.speechClipId === clip.id
+                    ? modifyContext
+                    : null;
+                const realPeaks = clip.audioClipId ? waveformPeaksMap[clip.audioClipId] : undefined;
+
+                return (
+                  <div
+                    key={clip.id}
+                    data-tl-selectable="true"
+                    data-tl-kind="speechClip"
+                    data-tl-char-id={charId}
+                    data-tl-clip-id={clip.id}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setPhonemeInsertMenu(null);
+                      setPhonemeChipMenu(null);
+                      if (!isTargetSelected(speechTarget)) {
+                        setMultiSelection([speechTarget]);
+                        onSelectTimelineTarget(speechTarget);
+                      }
+                      setContextMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        target: speechTarget,
+                      });
+                    }}
+                    style={{
+                      left: `${startNorm * 100}%`,
+                      width: `${Math.max(4, durNorm * 100)}%`,
+                    }}
+                    className={`absolute top-1 bottom-1 rounded-lg bg-[#0E2419]/90 overflow-hidden flex flex-col z-10 transition-shadow ${
+                      isSpeechSel
+                        ? 'border-2 border-[#F3C454] ring-2 ring-[#F3C454]/40 shadow-[0_0_12px_rgba(243,196,84,0.3)]'
+                        : 'border border-[#2BB673]/80 shadow-sm hover:border-[#6EE7B7]'
+                    }`}
+                  >
+                    {/* Top Lane: Draggable Voice Audio Bar + Full-Width Time-Aligned Waveform */}
+                    <div
+                      onPointerDown={(e) => {
+                        if (e.button === 2) return;
+                        e.stopPropagation();
+                        const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                        const nextSel = selectOrToggleTarget(speechTarget, additive);
+                        if (additive) return;
+                        (e.currentTarget.parentElement?.parentElement as HTMLElement)?.setPointerCapture(
+                          e.pointerId
+                        );
+                        if (nextSel.length > 1) {
+                          dragActionRef.current = {
+                            mode: 'batchMove',
+                            origins: collectBatchMoveOrigins(nextSel),
+                            startX: e.clientX,
+                            moved: false,
+                          };
+                        } else {
+                          dragActionRef.current = {
+                            mode: 'speechClipMove',
+                            charId,
+                            clipId: clip.id,
+                            origStart: startNorm,
+                            durNorm,
+                            startX: e.clientX,
+                          };
+                        }
+                      }}
+                      title={`${charName} · ${clip.name} (${clipDurSec.toFixed(1)}s) — Click to select · Drag header to move · Del to remove`}
+                      className={`relative h-8 px-1.5 border-b flex items-center gap-1 cursor-grab active:cursor-grabbing shrink-0 overflow-hidden ${
+                        isSpeechSel
+                          ? 'bg-[#262010]/95 border-[#F3C454]/70'
+                          : 'bg-[#122D1E]/95 border-[#2BB673]/45'
+                      }`}
+                    >
+                      {/* Real Audio Waveform spanning 0..100% aligned 1:1 with words & phonemes below */}
+                      {clip.audioClipId && (
+                        <div
+                          aria-hidden="true"
+                          className="absolute inset-x-0 inset-y-[2px] flex items-center gap-px pointer-events-none opacity-65 px-[1px]"
+                        >
+                          {(realPeaks ?? WAVEFORM_BARS.map((v) => v / 100)).map((amp, i) => {
+                            const hPct = Math.round(clampNum(amp, 0.08, 1) * 92);
+                            const isHot = amp > 0.72;
+                            return (
+                              <span
+                                key={i}
+                                style={{ height: `${hPct}%` }}
+                                className={`flex-1 min-w-[1px] rounded-full ${
+                                  isHot ? 'bg-[#F3C454]/90' : 'bg-[#2BB673]/75'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="relative z-10 flex items-center gap-1 min-w-0 flex-1 bg-gradient-to-r from-[#0B1B12]/80 via-[#0B1B12]/45 to-transparent pr-2 py-0.5 rounded">
+                        <Mic size={10} className="text-[#F3C454] shrink-0" />
+                        <span className="text-[9.5px] font-black text-[#FDE68A] truncate drop-shadow-sm">
+                          {charName}
+                        </span>
+                        <span className="text-[9px] font-bold text-[#DCE8DC]/85 truncate">
+                          · {clip.name}
+                        </span>
+                      </div>
+
+                      <div className="relative z-10 flex items-center gap-0.5 shrink-0 bg-[#0B1B12]/75 rounded px-0.5 py-0.5">
+                        {onGenerateSpeechClipReactions && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onGenerateSpeechClipReactions(charId, clip.id);
+                            }}
+                            title="Auto-generate facial expressions (brow/squint/head accents) from vocal cues & loud peaks"
+                            className="p-0.5 rounded text-[#F9A8D4] hover:text-[#F3C454] hover:bg-black/30 shrink-0"
+                          >
+                            <Sparkles size={9.5} />
+                          </button>
+                        )}
+                        {onDeleteSpeechClip && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteSpeechClip(charId, clip.id);
+                            }}
+                            title="Remove voice & phoneme clip from timeline"
+                            className="p-0.5 rounded text-[#9CB0A3] hover:text-rose-400 hover:bg-black/30 shrink-0"
+                          >
+                            <Trash2 size={9.5} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Bottom Lane: Faint Dialogue Words (with Draggable Edges) + Solid Clickable Phoneme Chips (with Draggable Dividers) */}
+                    <div className="relative flex-1 min-h-[46px] bg-[#0A1811]/95 overflow-hidden">
+                      {clip.words.length === 0 ? (
+                        <div className="h-full px-2 flex items-center text-[9px] text-[#9CB0A3] italic truncate">
+                          Voice audio only (transcribe &amp; insert phonemes for lip-sync)
+                        </div>
+                      ) : (
+                        clip.words.map((word) => {
+                          const wStartPct = clampNum((word.start / clipDurSec) * 100, 0, 100);
+                          const wEndPct = clampNum((word.end / clipDurSec) * 100, wStartPct + 1, 100);
+                          const wWidthPct = Math.max(1.5, wEndPct - wStartPct);
+                          const chips =
+                            word.chips.length > 0
+                              ? word.chips
+                              : [{ id: `${word.id}_rest`, phoneme: 'rest', weight: 1 }];
+                          const totalWeight =
+                            chips.reduce((sum, c) => sum + (c.weight ?? 1), 0) || 1;
+                          let weightCursor = 0;
+
+                          return (
+                            <div
+                              key={word.id}
+                              style={{
+                                left: `${wStartPct}%`,
+                                width: `${wWidthPct}%`,
+                              }}
+                              className="group/word absolute top-0 bottom-0 border-r border-white/[0.08] flex flex-col px-[2px] py-0.5 overflow-hidden"
+                            >
+                              {/* Left Draggable Word Edge Handle */}
+                              {onUpdateSpeechClipWords && (
+                                <div
+                                  onPointerDown={(e) => {
+                                    if (e.button !== 0) return;
+                                    e.stopPropagation();
+                                    const trackRow = e.currentTarget.closest(
+                                      '[data-story-audio-track="true"]'
+                                    ) as HTMLElement | null;
+                                    trackRow?.setPointerCapture(e.pointerId);
+                                    dragActionRef.current = {
+                                      mode: 'speechWordEdge',
+                                      charId,
+                                      clipId: clip.id,
+                                      wordId: word.id,
+                                      edge: 'left',
+                                      clipStartNorm: startNorm,
+                                      clipDurSec,
+                                      origWords: clip.words,
+                                    };
+                                  }}
+                                  title={`Drag left edge to re-time "${word.text}" (${word.start.toFixed(2)}s)`}
+                                  className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize z-20 bg-transparent group-hover/word:bg-[#F3C454]/25 hover:!bg-[#F3C454] transition-colors"
+                                />
+                              )}
+
+                              {/* Faint / Lighter Dialogue Word */}
+                              <div
+                                title={`${word.text} (${word.start.toFixed(2)}s–${word.end.toFixed(2)}s) — Drag edges to align with waveform`}
+                                className="text-[9px] font-medium text-white/55 leading-tight truncate px-1 select-none"
+                              >
+                                {word.text}
+                              </div>
+
+                              {/* Solid / Crisp Clickable Phoneme / Viseme Breakdown with Draggable Dividers */}
+                              <div className="flex-1 flex items-stretch mt-0.5 min-h-[19px]">
+                                {chips.map((chip, chipIdx) => {
+                                  const wgt = chip.weight ?? 1;
+                                  const chipStartFrac = weightCursor / totalWeight;
+                                  weightCursor += wgt;
+                                  const chipEndFrac = weightCursor / totalWeight;
+                                  const chipCenterLocalSec =
+                                    word.start +
+                                    ((chipStartFrac + chipEndFrac) * 0.5) *
+                                      Math.max(0.02, word.end - word.start);
+                                  const chipCenterNorm = clampNum(
+                                    startNorm + chipCenterLocalSec / durationSec,
+                                    0,
+                                    1
+                                  );
+                                  const isChipSel =
+                                    selectedVisemeCtx?.wordId === word.id &&
+                                    selectedVisemeCtx?.chipId === chip.id;
+                                  const vLabel =
+                                    STORY_VISEME_CHART.find((v) => v.id === chip.phoneme)?.label ??
+                                    chip.phoneme;
+                                  const nextChip = chips[chipIdx + 1];
+
+                                  return (
+                                    <React.Fragment key={chip.id}>
+                                      <button
+                                        type="button"
+                                        style={{ flexGrow: wgt, flexBasis: 0 }}
+                                        onPointerDown={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setMultiSelection([]);
+                                          setPhonemeInsertMenu(null);
+                                          setPhonemeChipMenu(null);
+                                          onSelectTimelinePhoneme?.(
+                                            charId,
+                                            clip.id,
+                                            word.id,
+                                            chip.id,
+                                            chip.phoneme,
+                                            chipCenterNorm
+                                          );
+                                        }}
+                                        onDoubleClick={(e) => {
+                                          if (!onUpdateSpeechClipWords) return;
+                                          e.stopPropagation();
+                                          setPhonemeInsertMenu(null);
+                                          setPhonemeChipMenu(null);
+                                          const res = splitSpeechPhonemeChip(
+                                            clip.words,
+                                            word.id,
+                                            chip.id
+                                          );
+                                          if (!res.newChipId) return;
+                                          onUpdateSpeechClipWords(charId, clip.id, res.words);
+                                          const newCenterSec =
+                                            word.start +
+                                            res.centerFrac *
+                                              Math.max(0.02, word.end - word.start);
+                                          const newCenterNorm = clampNum(
+                                            startNorm + newCenterSec / durationSec,
+                                            0,
+                                            1
+                                          );
+                                          onSelectTimelinePhoneme?.(
+                                            charId,
+                                            clip.id,
+                                            word.id,
+                                            res.newChipId,
+                                            chip.phoneme,
+                                            newCenterNorm
+                                          );
+                                        }}
+                                        onContextMenu={(e) => {
+                                          if (!onUpdateSpeechClipWords) return;
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          setPhonemeInsertMenu(null);
+                                          setContextMenu(null);
+                                          setPhonemeChipMenu({
+                                            x: e.clientX,
+                                            y: e.clientY,
+                                            charId,
+                                            clipId: clip.id,
+                                            wordId: word.id,
+                                            wordText: word.text,
+                                            chipId: chip.id,
+                                            chipIdx,
+                                            chipCount: chips.length,
+                                            phoneme: chip.phoneme,
+                                            clipStartNorm: startNorm,
+                                            wordStart: word.start,
+                                            wordEnd: word.end,
+                                            origWords: clip.words,
+                                          });
+                                        }}
+                                        title={`Word "${word.text}" · Phoneme ${vLabel}${chip.custom ? ' (custom)' : ''} — Click to sculpt · Double-click to split · Right-click for more`}
+                                        className={`min-w-0 px-0.5 rounded-[3px] text-[8.5px] font-black leading-none tracking-tight flex items-center justify-center truncate transition-colors border ${
+                                          isChipSel
+                                            ? 'bg-[#F3C454] text-[#171C18] border-[#171C18] shadow-sm z-10'
+                                            : chip.custom
+                                            ? 'bg-[#2BB673]/55 text-white border-[#86EFAC]/80 hover:border-[#F3C454]'
+                                            : 'bg-[#193A27] text-white border-[#365B43] hover:bg-[#245238] hover:border-[#F3C454]'
+                                        }`}
+                                      >
+                                        <span className="truncate">
+                                          {phonemeShortBadge(chip.phoneme)}
+                                        </span>
+                                      </button>
+
+                                      {/* Draggable Phoneme Divider Handle + Hover '+' Insert Handle */}
+                                      {nextChip && onUpdateSpeechClipWords && (
+                                        <div
+                                          onPointerDown={(e) => {
+                                            if (e.button !== 0) return;
+                                            e.stopPropagation();
+                                            setPhonemeInsertMenu(null);
+                                            setPhonemeChipMenu(null);
+                                            const wordBox = e.currentTarget.parentElement;
+                                            const trackRow = e.currentTarget.closest(
+                                              '[data-story-audio-track="true"]'
+                                            ) as HTMLElement | null;
+                                            trackRow?.setPointerCapture(e.pointerId);
+                                            dragActionRef.current = {
+                                              mode: 'speechPhonemeDivider',
+                                              charId,
+                                              clipId: clip.id,
+                                              wordId: word.id,
+                                              leftChipIndex: chipIdx,
+                                              origLeftWeight: chip.weight ?? 1,
+                                              origRightWeight: nextChip.weight ?? 1,
+                                              totalWordWeight: totalWeight,
+                                              wordWidthPx: Math.max(
+                                                18,
+                                                wordBox?.getBoundingClientRect().width ?? 48
+                                              ),
+                                              startX: e.clientX,
+                                              origWords: clip.words,
+                                            };
+                                          }}
+                                          title={`Drag to resize ${phonemeShortBadge(chip.phoneme)} / ${phonemeShortBadge(nextChip.phoneme)} · Click + to insert phoneme`}
+                                          className="relative w-[5px] -mx-[1.5px] shrink-0 cursor-col-resize z-20 flex items-center justify-center group/pdiv"
+                                        >
+                                          <span className="w-[1.5px] h-3 rounded-full bg-white/15 group-hover/pdiv:bg-[#F3C454] group-hover/pdiv:h-full transition-all pointer-events-none" />
+                                          <button
+                                            type="button"
+                                            aria-label={`Insert phoneme between ${phonemeShortBadge(chip.phoneme)} and ${phonemeShortBadge(nextChip.phoneme)}`}
+                                            onPointerDown={(e) => e.stopPropagation()}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              const r = e.currentTarget.getBoundingClientRect();
+                                              setPhonemeChipMenu(null);
+                                              setContextMenu(null);
+                                              setPhonemeInsertMenu({
+                                                x: r.left + r.width * 0.5,
+                                                y: r.top,
+                                                charId,
+                                                clipId: clip.id,
+                                                wordId: word.id,
+                                                wordText: word.text,
+                                                insertIndex: chipIdx + 1,
+                                                clipStartNorm: startNorm,
+                                                wordStart: word.start,
+                                                wordEnd: word.end,
+                                                origWords: clip.words,
+                                              });
+                                            }}
+                                            title="Insert breath (·), MBP closure, or phoneme here"
+                                            className="absolute top-0 left-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#0E2419] border border-[#F3C454] text-[#F3C454] hover:bg-[#F3C454] hover:text-[#171C18] flex items-center justify-center opacity-0 group-hover/word:opacity-80 group-hover/pdiv:!opacity-100 hover:!opacity-100 transition-opacity shadow-sm z-30"
+                                          >
+                                            <Plus size={8} strokeWidth={3} />
+                                          </button>
+                                        </div>
+                                      )}
+                                    </React.Fragment>
+                                  );
+                                })}
+                              </div>
+
+                              {/* Right Draggable Word Edge Handle */}
+                              {onUpdateSpeechClipWords && (
+                                <div
+                                  onPointerDown={(e) => {
+                                    if (e.button !== 0) return;
+                                    e.stopPropagation();
+                                    const trackRow = e.currentTarget.closest(
+                                      '[data-story-audio-track="true"]'
+                                    ) as HTMLElement | null;
+                                    trackRow?.setPointerCapture(e.pointerId);
+                                    dragActionRef.current = {
+                                      mode: 'speechWordEdge',
+                                      charId,
+                                      clipId: clip.id,
+                                      wordId: word.id,
+                                      edge: 'right',
+                                      clipStartNorm: startNorm,
+                                      clipDurSec,
+                                      origWords: clip.words,
+                                    };
+                                  }}
+                                  title={`Drag right edge to re-time "${word.text}" (${word.end.toFixed(2)}s)`}
+                                  className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize z-20 bg-transparent group-hover/word:bg-[#F3C454]/25 hover:!bg-[#F3C454] transition-colors"
+                                />
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Legacy Active Dialogue Speech Bubble indicator if character has legacy dialogueText without speechClips */}
+              {activeCharacter?.dialogueText && allSpeechClips.length === 0 && (() => {
                 const startNorm = clampNum(activeCharacter.dialogueStartNorm ?? 0, 0, 0.96);
                 const estNorm = clampNum(
                   estimateDialogueDurationSec(activeCharacter.dialogueText) / durationSec,
@@ -2002,6 +2756,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 const auTarget: TimelineSelectableTarget = { kind: 'audioClip', itemId: au.id };
                 const isSel = isTargetSelected(auTarget);
                 const wPct = Math.min(100 - au.clipStart * 100, au.clipDuration * 100);
+                const auPeaks = au.audioClipId ? waveformPeaksMap[au.audioClipId] : undefined;
                 return (
                   <div
                     key={au.id}
@@ -2081,16 +2836,18 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                       {au.name}
                     </span>
 
-                    <div className="flex items-center gap-0.5 flex-1 h-4 opacity-75 pointer-events-none">
-                      {WAVEFORM_BARS.map((h, i) => (
-                        <span
-                          key={i}
-                          style={{
-                            height: `${Math.round(h * Math.max(0.25, au.volume))}%`,
-                          }}
-                          className="flex-1 rounded-full bg-[#F3C454]"
-                        />
-                      ))}
+                    <div className="flex items-center gap-px flex-1 h-5 opacity-80 pointer-events-none">
+                      {(auPeaks ? auPeaks.filter((_, idx) => idx % 2 === 0) : WAVEFORM_BARS.map((v) => v / 100)).map(
+                        (amp, i) => (
+                          <span
+                            key={i}
+                            style={{
+                              height: `${Math.round(clampNum(amp, 0.1, 1) * Math.max(0.25, au.volume) * 100)}%`,
+                            }}
+                            className="flex-1 min-w-[1px] rounded-full bg-[#F3C454]"
+                          />
+                        )
+                      )}
                     </div>
 
                     {/* Right Trim Handle */}
@@ -2895,6 +3652,24 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 <span>Toggle Loop</span>
               </button>
             )}
+            {contextMenu.target.kind === 'speechClip' && onGenerateSpeechClipReactions && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (contextMenu.target.kind === 'speechClip') {
+                    onGenerateSpeechClipReactions(
+                      contextMenu.target.charId,
+                      contextMenu.target.clipId
+                    );
+                  }
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#1E3628] flex items-center gap-2"
+              >
+                <Sparkles size={12} className="text-[#F9A8D4]" />
+                <span>Auto-React Face</span>
+              </button>
+            )}
             {contextMenu.target.kind === 'motionClip' && (
               <button
                 type="button"
@@ -2989,6 +3764,212 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                   : 'Delete (Del)'}
               </span>
             </button>
+          </div>
+        </>
+      )}
+
+      {/* Contextual Quick-Insert Phoneme Popover (from hover '+' handle between chips) */}
+      {phonemeInsertMenu && onUpdateSpeechClipWords && (
+        <>
+          <div
+            className="fixed inset-0 z-[70]"
+            onClick={() => setPhonemeInsertMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setPhonemeInsertMenu(null);
+            }}
+          />
+          <div
+            style={{
+              left: Math.min(window.innerWidth - 216, Math.max(8, phonemeInsertMenu.x - 104)),
+              top: Math.max(8, phonemeInsertMenu.y - 88),
+            }}
+            className="fixed z-[71] w-[208px] p-2 rounded-xl bg-[#0D1A12] border-2 border-[#365B43] shadow-2xl space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-1 px-0.5 text-[9px] font-black uppercase tracking-wider text-[#F3C454]">
+              <span className="truncate">Insert in “{phonemeInsertMenu.wordText}”</span>
+              <span className="text-[#9CB0A3] font-mono shrink-0">ESC</span>
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              {QUICK_INSERT_PHONEMES.map((qp) => (
+                <button
+                  key={qp.id}
+                  type="button"
+                  title={qp.label}
+                  onClick={() => {
+                    const m = phonemeInsertMenu;
+                    const res = insertSpeechPhonemeChipAt(
+                      m.origWords,
+                      m.wordId,
+                      m.insertIndex,
+                      qp.id
+                    );
+                    if (res.newChipId) {
+                      onUpdateSpeechClipWords(m.charId, m.clipId, res.words);
+                      const centerSec =
+                        m.wordStart + res.centerFrac * Math.max(0.02, m.wordEnd - m.wordStart);
+                      const centerNorm = clampNum(
+                        m.clipStartNorm + centerSec / durationSec,
+                        0,
+                        1
+                      );
+                      onSelectTimelinePhoneme?.(
+                        m.charId,
+                        m.clipId,
+                        m.wordId,
+                        res.newChipId,
+                        qp.id,
+                        centerNorm
+                      );
+                    }
+                    setPhonemeInsertMenu(null);
+                  }}
+                  className={`py-1 rounded text-[9px] font-black border transition-colors ${
+                    qp.id === 'rest' || qp.id === 'mbp'
+                      ? 'bg-[#2BB673]/25 text-[#86EFAC] border-[#2BB673]/70 hover:bg-[#F3C454] hover:text-[#171C18] hover:border-[#171C18]'
+                      : 'bg-[#15251B] text-[#DCE8DC] border-[#365B43] hover:bg-[#F3C454] hover:text-[#171C18] hover:border-[#171C18]'
+                  }`}
+                >
+                  {qp.badge}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Right-Click Phoneme Chip Context Menu */}
+      {phonemeChipMenu && onUpdateSpeechClipWords && (
+        <>
+          <div
+            className="fixed inset-0 z-[70]"
+            onClick={() => setPhonemeChipMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setPhonemeChipMenu(null);
+            }}
+          />
+          <div
+            style={{
+              left: Math.min(window.innerWidth - 196, Math.max(8, phonemeChipMenu.x)),
+              top: Math.min(window.innerHeight - 168, Math.max(8, phonemeChipMenu.y)),
+            }}
+            className="fixed z-[71] w-[188px] py-1 rounded-xl bg-[#0D1A12] border-2 border-[#365B43] shadow-2xl text-[11px] font-bold text-[#DCE8DC]"
+          >
+            <div className="px-3 py-1 text-[9px] font-black uppercase tracking-wider text-[#F3C454] border-b border-[#365B43]/60 truncate">
+              “{phonemeChipMenu.wordText}” · {phonemeShortBadge(phonemeChipMenu.phoneme)}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const m = phonemeChipMenu;
+                const res = splitSpeechPhonemeChip(m.origWords, m.wordId, m.chipId);
+                if (res.newChipId) {
+                  onUpdateSpeechClipWords(m.charId, m.clipId, res.words);
+                  const centerSec =
+                    m.wordStart + res.centerFrac * Math.max(0.02, m.wordEnd - m.wordStart);
+                  onSelectTimelinePhoneme?.(
+                    m.charId,
+                    m.clipId,
+                    m.wordId,
+                    res.newChipId,
+                    m.phoneme,
+                    clampNum(m.clipStartNorm + centerSec / durationSec, 0, 1)
+                  );
+                }
+                setPhonemeChipMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#1E3628] flex items-center gap-2"
+            >
+              <Scissors size={12} className="text-[#F3C454]" />
+              <span>Split Phoneme</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const m = phonemeChipMenu;
+                const res = insertSpeechPhonemeChipAt(
+                  m.origWords,
+                  m.wordId,
+                  m.chipIdx + 1,
+                  'rest'
+                );
+                if (res.newChipId) {
+                  onUpdateSpeechClipWords(m.charId, m.clipId, res.words);
+                  const centerSec =
+                    m.wordStart + res.centerFrac * Math.max(0.02, m.wordEnd - m.wordStart);
+                  onSelectTimelinePhoneme?.(
+                    m.charId,
+                    m.clipId,
+                    m.wordId,
+                    res.newChipId,
+                    'rest',
+                    clampNum(m.clipStartNorm + centerSec / durationSec, 0, 1)
+                  );
+                }
+                setPhonemeChipMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#1E3628] flex items-center gap-2"
+            >
+              <Plus size={12} className="text-[#86EFAC]" />
+              <span>Insert Rest (·) After</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const m = phonemeChipMenu;
+                const res = insertSpeechPhonemeChipAt(
+                  m.origWords,
+                  m.wordId,
+                  m.chipIdx + 1,
+                  'mbp'
+                );
+                if (res.newChipId) {
+                  onUpdateSpeechClipWords(m.charId, m.clipId, res.words);
+                  const centerSec =
+                    m.wordStart + res.centerFrac * Math.max(0.02, m.wordEnd - m.wordStart);
+                  onSelectTimelinePhoneme?.(
+                    m.charId,
+                    m.clipId,
+                    m.wordId,
+                    res.newChipId,
+                    'mbp',
+                    clampNum(m.clipStartNorm + centerSec / durationSec, 0, 1)
+                  );
+                }
+                setPhonemeChipMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#1E3628] flex items-center gap-2"
+            >
+              <Plus size={12} className="text-[#86EFAC]" />
+              <span>Insert MBP Closure After</span>
+            </button>
+            {phonemeChipMenu.chipCount > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const m = phonemeChipMenu;
+                  const res = deleteSpeechPhonemeChip(m.origWords, m.wordId, m.chipId);
+                  onUpdateSpeechClipWords(m.charId, m.clipId, res.words);
+                  if (res.fallbackChipId && res.fallbackPhoneme) {
+                    const midSec = (m.wordStart + m.wordEnd) * 0.5;
+                    onSelectTimelinePhoneme?.(
+                      m.charId,
+                      m.clipId,
+                      m.wordId,
+                      res.fallbackChipId,
+                      res.fallbackPhoneme,
+                      clampNum(m.clipStartNorm + midSec / durationSec, 0, 1)
+                    );
+                  }
+                  setPhonemeChipMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#3A161A] text-[#F2545B] flex items-center gap-2 border-t border-[#365B43]/50"
+              >
+                <Trash2 size={12} />
+                <span>Delete Phoneme</span>
+              </button>
+            )}
           </div>
         </>
       )}

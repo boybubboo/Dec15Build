@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Route,
   Scale,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -30,6 +31,7 @@ import type {
   StoryPuppetPartId,
   StorySceneItem,
   StorySceneState,
+  StoryVoiceSourceKind,
 } from '../../../types/maker';
 import { StoryMannequinPoser } from '../StoryMannequinPoser';
 import type { CharacterPinMetrics, TargetPropBounds } from '../storyPinPathPlanner';
@@ -79,6 +81,8 @@ export interface StoryLeftAnimateTabProps {
   onTurnExpressionOff?: () => void;
   selectedFaceRegion?: StoryFaceRegion | null;
   onSelectFaceRegion?: (region: StoryFaceRegion) => void;
+  onOpenVoiceStudio?: (mode: StoryVoiceSourceKind, charId: string) => void;
+  onSelectCharacterForVoice?: (charId: string) => void;
   onChangeDialogueText: (text: string) => void;
   onChangeSpeechAudioClip: (clipId: string) => void;
   onPreviewSpeech: () => void;
@@ -139,10 +143,12 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
   onTurnExpressionOff,
   selectedFaceRegion = null,
   onSelectFaceRegion,
-  onChangeDialogueText,
-  onChangeSpeechAudioClip,
-  onPreviewSpeech,
-  isSpeakingPreview,
+  onOpenVoiceStudio,
+  onSelectCharacterForVoice,
+  onChangeDialogueText: _onChangeDialogueText,
+  onChangeSpeechAudioClip: _onChangeSpeechAudioClip,
+  onPreviewSpeech: _onPreviewSpeech,
+  isSpeakingPreview: _isSpeakingPreview,
   onSelectPuppetPart,
   onTogglePuppetMode,
   onTogglePuppetSymmetry,
@@ -191,7 +197,20 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
   };
   const [motionCat, setMotionCat] = useState<MotionCategoryFilter>('All');
   const [dragChainIdx, setDragChainIdx] = useState<number | null>(null);
-  const speechAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const visemeTileRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const sceneCharacters = useMemo(
+    () => (sceneState?.items ?? []).filter((i) => i.kind === 'character'),
+    [sceneState?.items]
+  );
+
+  useEffect(() => {
+    if (modifyContext?.kind === 'viseme' && animateSubTab === 'face') {
+      const btn = visemeTileRefs.current[modifyContext.visemeId];
+      if (btn) {
+        btn.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+  }, [modifyContext, animateSubTab]);
 
   const filteredMotionPresets = useMemo(
     () =>
@@ -617,80 +636,125 @@ export const StoryLeftAnimateTab: React.FC<StoryLeftAnimateTabProps> = ({
             </div>
           </div>
 
-          {/* Voice & Audio */}
-          <div className="space-y-1.5 pt-1 border-t border-[#365B43]/60">
-            <div className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
-              Voice &amp; Dialogue
+          {/* Voice & Dialogue — Clean 3-Studio Contextual Launcher */}
+          <div className="space-y-2 pt-2 border-t border-[#365B43]/60">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-slate-800 dark:text-[#DCE8DC]">
+                Voice &amp; Dialogue
+              </span>
+              {activeCharacter && (activeCharacter.speechClips?.length ?? 0) > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-[#2BB673]/20 border border-[#2BB673]/50 text-[9px] font-black text-emerald-900 dark:text-[#86EFAC]">
+                  {activeCharacter.speechClips!.length} on timeline
+                </span>
+              )}
             </div>
-            <textarea
-              rows={2}
-              value={activeCharacter?.dialogueText ?? ''}
-              onChange={(e) => onChangeDialogueText(e.target.value)}
-              placeholder="Type dialogue line for lip-sync..."
-              className="w-full px-2.5 py-1.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-semibold resize-none focus:outline-none focus:border-[#F3C454]"
-            />
-            <div className="flex items-center gap-1.5">
-              <select
-                aria-label="Attached speech audio clip"
-                value={activeCharacter?.speechAudioClipId ?? ''}
-                onChange={(e) => onChangeSpeechAudioClip(e.target.value)}
-                className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold focus:outline-none"
-              >
-                <option value="">Synthesized Lip-Sync (Text)</option>
-                {audioClips.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                ref={speechAudioInputRef}
-                type="file"
-                accept=".mp3,.wav,.ogg,.m4a,audio/*"
-                className="hidden"
-                onChange={(e) => void onImportFiles(e.target.files, true)}
-              />
-              <button
-                type="button"
-                onClick={() => speechAudioInputRef.current?.click()}
-                title="Upload audio clip for speech"
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
-              >
-                <Upload size={12} />
-              </button>
-              <button
-                type="button"
-                onClick={onPreviewSpeech}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-black inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${
-                  isSpeakingPreview ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
-                }`}
-              >
-                <Mic size={11} />
-                <span>{isSpeakingPreview ? 'Stop' : 'Speak'}</span>
-              </button>
+
+            {/* Step 1: Select Character to attach voice to */}
+            {sceneCharacters.length > 0 ? (
+              <div className="flex items-center gap-1.5">
+                <User size={12} className="text-[#F3C454] shrink-0" />
+                <select
+                  aria-label="Select character for voice"
+                  value={activeCharacter?.id ?? ''}
+                  onChange={(e) => {
+                    if (e.target.value) onSelectCharacterForVoice?.(e.target.value);
+                  }}
+                  className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-extrabold text-slate-900 dark:text-white focus:outline-none focus:border-[#F3C454]"
+                >
+                  {!activeCharacter && (
+                    <option value="">Select character first...</option>
+                  )}
+                  {sceneCharacters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="px-2 py-1.5 rounded-lg bg-[#E6F0E4]/65 dark:bg-[#15251B] border border-dashed border-[#365B43] text-[10px] text-slate-600 dark:text-[#9CB0A3]">
+                Add &amp; select a character in the scene to attach voice lip-sync.
+              </div>
+            )}
+
+            {/* Step 2: Three focused Voice Studio buttons opening contextual controls on the right */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'record', label: 'Record Voice', icon: Mic },
+                  { id: 'upload', label: 'Upload Voice', icon: Upload },
+                  { id: 'tts', label: 'TTS', icon: Sparkles },
+                ] as const
+              ).map((opt) => {
+                const Icon = opt.icon;
+                const isActive =
+                  modifyContext?.kind === 'voiceStudio' && modifyContext.mode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!activeCharacter}
+                    onClick={() => {
+                      if (activeCharacter) {
+                        onOpenVoiceStudio?.(opt.id, activeCharacter.id);
+                      }
+                    }}
+                    title={
+                      activeCharacter
+                        ? `Open ${opt.label} studio for ${activeCharacter.name}`
+                        : 'Select a character first'
+                    }
+                    className={`py-2 px-1 rounded-xl text-[9.5px] font-black flex flex-col items-center justify-center gap-1 disabled:opacity-40 transition-all ${EMBOSSED_TAB_BASE} ${
+                      isActive ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                    }`}
+                  >
+                    <Icon size={13} />
+                    <span className="leading-tight text-center">{opt.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {/* Interactive Phoneme / Viseme Chart */}
-          <div className="space-y-1.5 pt-1 border-t border-[#365B43]/60">
-            <div className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
-              Phoneme / Viseme Chart
+          <div className="space-y-1.5 pt-2 border-t border-[#365B43]/60">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
+                Phoneme / Viseme Chart
+              </span>
+              {modifyContext?.kind === 'viseme' && (
+                <span className="text-[9px] font-black uppercase text-[#D99B26] dark:text-[#F3C454]">
+                  {STORY_VISEME_CHART.find((v) => v.id === activeVisemeId)?.label}
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-3 gap-1.5">
               {STORY_VISEME_CHART.map((vis) => {
                 const isSelected = activeVisemeId === vis.id && modifyContext?.kind === 'viseme';
+                const hasCustomDefault = Boolean(
+                  activeCharacter?.characterVisemeDefaults?.[vis.id]
+                );
                 return (
                   <button
                     key={vis.id}
+                    ref={(el) => {
+                      visemeTileRefs.current[vis.id] = el;
+                    }}
                     type="button"
                     onClick={() => onSelectViseme(vis.id)}
-                    title={`${vis.label} — ${vis.examples}`}
-                    className={`p-1.5 rounded-xl border-2 flex flex-col items-center gap-1 transition-colors ${
+                    title={`${vis.label} — ${vis.examples}${hasCustomDefault ? ' (Custom character default saved)' : ''}`}
+                    className={`relative p-1.5 rounded-xl border-2 flex flex-col items-center gap-1 transition-colors ${
                       isSelected
-                        ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                        ? 'bg-[#F3C454]/25 border-[#F3C454] ring-1 ring-[#F3C454]/60'
                         : 'bg-[#E6F0E4]/75 dark:bg-[#15251B] border-[#365B43]/80 hover:border-[#F3C454]/70'
                     }`}
                   >
+                    {hasCustomDefault && (
+                      <span
+                        className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#2BB673]"
+                        title="Custom default saved for this character"
+                      />
+                    )}
                     <VisemeMouthGlyph
                       width={vis.mouthWidth}
                       height={vis.mouthHeight}

@@ -4,6 +4,7 @@ import type { GarmentTailoringSpec } from '../clothing';
 import type { StorySpringBoneChain } from '../story';
 import type { BoardPoint } from './world';
 import type { CharacterMakerDoc } from './character';
+import type { SculptAssetData } from '../sculpt';
 
 export const HERO_START_ENTITY_ID = '__hero_start__';
 
@@ -188,6 +189,8 @@ export interface CustomAssetMeta {
   treeRecipe?: StylizedCanopyConfig;
   buildingBlock?: BuildingBlockConfig;
   vertexPaintStrokes?: VertexPaintStroke[];
+  /** Non-destructive sculpt silhouette deltas, baked detail normal maps, and (static-only) extrude ops */
+  sculptData?: SculptAssetData;
   favorite?: boolean;
   defaultRolePreset?: EntityRolePreset;
   defaultDialogue?: string;

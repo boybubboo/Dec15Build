@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Camera,
+  Check,
   Circle,
   Cpu,
   Crosshair,
@@ -10,6 +11,7 @@ import {
   MicOff,
   Sparkles,
   Square,
+  Sun,
   Timer,
   Upload,
   X,
@@ -21,8 +23,10 @@ import {
   DEFAULT_LIVE_FACE_INVERT,
   LocalGnmFaceTracker,
   type GnmOnnxModelInfo,
+  type LiveFaceCalibrationProfile,
   type LiveFaceCaptureFrame,
   type LiveFaceInvertOptions,
+  type LiveFaceRigTuning,
 } from '../../three/facialRig/gnmFaceTracker';
 import { analyzeUploadedAudio, saveAudioRecord } from '../../utils/audio/audioVault';
 import { uid } from '../../utils/terrain';
@@ -54,6 +58,11 @@ interface StoryLiveFaceCamOverlayProps {
     frames: RecordedLiveFaceFrame[],
     voiceRecording?: RecordedLiveFaceVoice
   ) => void;
+  tuning?: LiveFaceRigTuning;
+  calibration?: LiveFaceCalibrationProfile | null;
+  recenterRequestNonce?: number;
+  onZeroNeutralFace?: (baselines: Record<string, number>) => void;
+  onToggleLowLightBoost?: () => void;
   onClose: () => void;
 }
 
@@ -180,6 +189,11 @@ export const StoryLiveFaceCamOverlay: React.FC<StoryLiveFaceCamOverlayProps> = (
   liveFaceCaptureRef,
   onSetIsPlaying,
   onCommitRecordedFrames,
+  tuning,
+  calibration = null,
+  recenterRequestNonce = 0,
+  onZeroNeutralFace,
+  onToggleLowLightBoost,
   onClose,
 }) => {
   const initialPrefsRef = useRef<StoredLiveFacePrefs | null>(null);
@@ -217,6 +231,9 @@ export const StoryLiveFaceCamOverlay: React.FC<StoryLiveFaceCamOverlayProps> = (
   const [onnxError, setOnnxError] = useState<string | null>(null);
   const [recordedCount, setRecordedCount] = useState(0);
   const [invertMenuOpen, setInvertMenuOpen] = useState(false);
+  const [zeroState, setZeroState] = useState<'idle' | 'sampling' | 'done'>('idle');
+  const zeroDoneTimerRef = useRef<number | null>(null);
+  const zeroRafRef = useRef<number>(0);
 
   const [invertOpts, setInvertOpts] = useState<LiveFaceInvertOptions>(
     () => initialPrefsRef.current!.invert
@@ -249,6 +266,16 @@ export const StoryLiveFaceCamOverlay: React.FC<StoryLiveFaceCamOverlayProps> = (
   isPlayingRef.current = isPlaying;
   const sceneDurationRef = useRef(sceneDuration);
   sceneDurationRef.current = sceneDuration;
+  const tuningRef = useRef<LiveFaceRigTuning | undefined>(tuning);
+  tuningRef.current = tuning;
+  const calibrationRef = useRef<LiveFaceCalibrationProfile | null>(calibration);
+  calibrationRef.current = calibration;
+
+  useEffect(() => {
+    if (recenterRequestNonce > 0) {
+      trackerRef.current?.recenterNeutralPose();
+    }
+  }, [recenterRequestNonce]);
 
   // Persist user preferences automatically across sessions
   useEffect(() => {
@@ -448,10 +475,12 @@ export const StoryLiveFaceCamOverlay: React.FC<StoryLiveFaceCamOverlayProps> = (
           const trk = trackerRef.current;
           if (vid && trk) {
             const frame = trk.processVideoFrame(vid, nowMs, {
-              smoothing: 0.34,
-              expressionGain: 1.08,
+              smoothing: tuningRef.current?.smoothing ?? 0.34,
+              expressionGain: 1.0,
               headGain: 1.0,
               invert: invertOptsRef.current,
+              tuning: tuningRef.current,
+              calibration: calibrationRef.current,
             });
             if (frame) {
               liveFaceCaptureRef.current = frame;
@@ -716,6 +745,61 @@ export const StoryLiveFaceCamOverlay: React.FC<StoryLiveFaceCamOverlayProps> = (
     }
   };
 
+  const handleZeroNeutralFace = () => {
+    if (zeroState === 'sampling') return;
+    trackerRef.current?.recenterNeutralPose();
+    if (!onZeroNeutralFace) {
+      setZeroState('done');
+      if (zeroDoneTimerRef.current !== null) window.clearTimeout(zeroDoneTimerRef.current);
+      zeroDoneTimerRef.current = window.setTimeout(() => setZeroState('idle'), 1200);
+      return;
+    }
+
+    setZeroState('sampling');
+    const samples: Record<string, number[]> = {};
+    const startMs = performance.now();
+    const durationMs = 320;
+
+    const collect = (now: number) => {
+      const raw = liveFaceCaptureRef.current?.rawBlendshapes;
+      if (liveFaceCaptureRef.current?.hasFace && raw) {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            if (!samples[k]) samples[k] = [];
+            samples[k].push(v);
+          }
+        }
+      }
+      if (now - startMs < durationMs) {
+        zeroRafRef.current = requestAnimationFrame(collect);
+        return;
+      }
+
+      const baselines: Record<string, number> = {};
+      for (const [k, arr] of Object.entries(samples)) {
+        if (arr.length === 0) continue;
+        arr.sort((a, b) => a - b);
+        const mid = arr[Math.floor(arr.length * 0.5)];
+        baselines[k] = Math.round(mid * 1000) / 1000;
+      }
+      if (Object.keys(baselines).length > 0) {
+        onZeroNeutralFace(baselines);
+      }
+      setZeroState('done');
+      if (zeroDoneTimerRef.current !== null) window.clearTimeout(zeroDoneTimerRef.current);
+      zeroDoneTimerRef.current = window.setTimeout(() => setZeroState('idle'), 1300);
+    };
+
+    zeroRafRef.current = requestAnimationFrame(collect);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (zeroRafRef.current) cancelAnimationFrame(zeroRafRef.current);
+      if (zeroDoneTimerRef.current !== null) window.clearTimeout(zeroDoneTimerRef.current);
+    };
+  }, []);
+
   const isMirrorPreset = invertOptionsEqual(invertOpts, MIRROR_PRESET);
   const isActorPreset = invertOptionsEqual(invertOpts, ACTOR_PRESET);
   const anyAxisInverted = Object.values(invertOpts).some(Boolean);
@@ -753,6 +837,27 @@ export const StoryLiveFaceCamOverlay: React.FC<StoryLiveFaceCamOverlayProps> = (
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onToggleLowLightBoost && (
+            <button
+              type="button"
+              onClick={onToggleLowLightBoost}
+              title={
+                tuning?.lowLightBoost
+                  ? 'Low-Light Boost is ON (click to turn off)'
+                  : 'Turn on Low-Light Boost for dim rooms'
+              }
+              aria-label={
+                tuning?.lowLightBoost ? 'Disable Low-Light Boost' : 'Enable Low-Light Boost'
+              }
+              className={`p-1 rounded-md border transition-colors ${
+                tuning?.lowLightBoost
+                  ? 'bg-[#31260F] border-[#F3C454] text-[#F3C454] shadow-[0_0_8px_rgba(243,196,84,0.35)]'
+                  : 'bg-[#152B1E] border-[#2A4E38] text-[#84A992] hover:text-[#F3C454] hover:border-[#F3C454]/60'
+              }`}
+            >
+              <Sun size={11} />
+            </button>
+          )}
           <span
             className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wide bg-[#152B1E] text-[#86EFAC] border border-[#2A4E38]"
             title={
@@ -793,7 +898,9 @@ export const StoryLiveFaceCamOverlay: React.FC<StoryLiveFaceCamOverlayProps> = (
           ref={videoRef}
           playsInline
           muted
-          className="w-full h-full object-cover scale-x-[-1]"
+          className={`w-full h-full object-cover scale-x-[-1] transition-[filter] duration-150 ${
+            tuning?.lowLightBoost ? 'brightness-125 contrast-125' : ''
+          }`}
         />
         <canvas
           ref={canvasRef}
@@ -888,13 +995,29 @@ export const StoryLiveFaceCamOverlay: React.FC<StoryLiveFaceCamOverlayProps> = (
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={status !== 'ready'}
-            onClick={() => trackerRef.current?.recenterNeutralPose()}
-            title="Set your current relaxed head pose as neutral center"
-            className="h-7 px-2 rounded-lg bg-[#14291D] hover:bg-[#1C3828] disabled:opacity-40 border border-[#2E543D] text-[#D7EDE0] text-[10px] font-bold inline-flex items-center gap-1 transition-colors shrink-0"
+            disabled={status !== 'ready' || !hasFace || zeroState === 'sampling'}
+            onClick={handleZeroNeutralFace}
+            title="Zero Neutral Face & Head — sets your current relaxed face, closed mouth, and head angle as neutral zero"
+            className={`h-7 px-2 rounded-lg disabled:opacity-40 border text-[10px] font-bold inline-flex items-center gap-1 transition-colors shrink-0 ${
+              zeroState === 'done'
+                ? 'bg-[#153623] border-[#22C55E] text-[#86EFAC]'
+                : zeroState === 'sampling'
+                ? 'bg-[#263C2B] border-[#F3C454] text-[#F3C454]'
+                : 'bg-[#14291D] hover:bg-[#1C3828] border-[#2E543D] text-[#D7EDE0]'
+            }`}
           >
-            <Crosshair size={11} className="text-[#86EFAC]" />
-            <span>Center</span>
+            {zeroState === 'done' ? (
+              <Check size={11} className="text-[#86EFAC]" />
+            ) : (
+              <Crosshair size={11} className="text-[#86EFAC]" />
+            )}
+            <span>
+              {zeroState === 'done'
+                ? 'Zeroed'
+                : zeroState === 'sampling'
+                ? 'Zeroing…'
+                : 'Zero'}
+            </span>
           </button>
 
           <button

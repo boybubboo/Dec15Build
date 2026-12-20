@@ -650,6 +650,10 @@ function interpolateMouthShape(
     }
     const va = (a as Record<string, unknown> | undefined)?.[key];
     const vb = (b as Record<string, unknown> | undefined)?.[key];
+    if (key === 'useDirectMorphs') {
+      if (va || vb) out.useDirectMorphs = true;
+      continue;
+    }
     if (typeof va === 'number' || typeof vb === 'number') {
       (out as Record<string, number>)[key] =
         (typeof va === 'number' ? va : 0) +

@@ -580,6 +580,8 @@ export function useMakerStore() {
   const [monsterMakerOpen, setMonsterMakerOpen] = useState(false);
   const [monsterMakerTargetEntityId, setMonsterMakerTargetEntityId] = useState<string | null>(null);
   const [monsterMakerInitialBlueprint, setMonsterMakerInitialBlueprint] = useState<MonsterBlueprint | null>(null);
+  const [sculptStudioOpen, setSculptStudioOpen] = useState(false);
+  const [sculptStudioTargetAssetId, setSculptStudioTargetAssetId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playModalOpen, setPlayModalOpenRaw] = useState(false);
   const setPlayModalOpen = useCallback((val: boolean | ((p: boolean) => boolean)) => {
@@ -6223,6 +6225,7 @@ export function useMakerStore() {
       setPlantMakerOpen(false);
       setCharacterMakerOpen(false);
       setTreeMakerOpen(false);
+      setSculptStudioOpen(false);
       setSelectedTab('world');
       setObjectMakerOpen(true);
     },
@@ -6252,6 +6255,7 @@ export function useMakerStore() {
       setObjectMakerOpen(false);
       setCharacterMakerOpen(false);
       setTreeMakerOpen(false);
+      setSculptStudioOpen(false);
       setSelectedTab('world');
       setPlantMakerOpen(true);
     },
@@ -6265,6 +6269,7 @@ export function useMakerStore() {
       setObjectMakerOpen(false);
       setPlantMakerOpen(false);
       setTreeMakerOpen(false);
+      setSculptStudioOpen(false);
       setCharacterMakerOpen(true);
     },
     treeMakerOpen,
@@ -6281,6 +6286,7 @@ export function useMakerStore() {
       setPlantMakerOpen(false);
       setCharacterMakerOpen(false);
       setMonsterMakerOpen(false);
+      setSculptStudioOpen(false);
       setSelectedTab('world');
       setTreeMakerOpen(true);
     },
@@ -6296,7 +6302,60 @@ export function useMakerStore() {
       setPlantMakerOpen(false);
       setCharacterMakerOpen(false);
       setTreeMakerOpen(false);
+      setSculptStudioOpen(false);
       setMonsterMakerOpen(true);
+    },
+    sculptStudioOpen,
+    setSculptStudioOpen,
+    sculptStudioTargetAssetId,
+    setSculptStudioTargetAssetId,
+    openSculptStudio: (assetId?: string | null) => {
+      setSculptStudioTargetAssetId(assetId ?? null);
+      setShowingAssetVault(false);
+      setObjectMakerOpen(false);
+      setPlantMakerOpen(false);
+      setCharacterMakerOpen(false);
+      setTreeMakerOpen(false);
+      setMonsterMakerOpen(false);
+      setSculptStudioOpen(true);
+    },
+    syncSculptToStory: (opts: {
+      assetId?: string | null;
+      storyItemId?: string | null;
+      sculptData: import('../types/sculpt').SculptAssetData | null | undefined;
+    }) => {
+      const nextSculpt = opts.sculptData ?? undefined;
+      if (opts.assetId) {
+        const meta = customAssetsRef.current.find((a) => a.id === opts.assetId);
+        if (meta) {
+          updateCustomAssetMeta({
+            ...meta,
+            sculptData: nextSculpt,
+          });
+        }
+      }
+      if (opts.storyItemId) {
+        flushImmediateNextRef.current = true;
+        updateProject(
+          'sync sculpt to Story',
+          (p) => {
+            if (!p.storyScene) return p;
+            return {
+              ...p,
+              storyScene: {
+                ...p.storyScene,
+                items: p.storyScene.items.map((it) =>
+                  it.id === opts.storyItemId ? { ...it, sculptData: nextSculpt } : it
+                ),
+              },
+            };
+          },
+          true
+        );
+      } else {
+        flushProjectsToStorage(true);
+      }
+      setStorySyncNonce((n) => n + 1);
     },
     saveCustomMonster,
     spawnMonsterEntity,

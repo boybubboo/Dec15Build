@@ -25,13 +25,18 @@ import {
   type StoryPuppetPartId,
   type StorySceneItem,
   type StorySceneKeyframe,
+  type StorySpeechTrackClip,
+  type StoryVoiceSourceKind,
 } from '../../types/maker';
 import {
   autoTimeWords,
+  loadSavedLibrary,
   NEUTRAL_MOUTH,
+  PHONEME_LIBRARY,
   resolveMouthAt,
   type DialogueWord,
   type MouthShape,
+  type Phoneme,
 } from '../../three/animation/voiceDirector';
 
 export type StoryAssetPreviewTarget =
@@ -93,7 +98,16 @@ export type StoryModifyContext =
   | { kind: 'camera'; cameraId: string }
   | { kind: 'asset'; asset: StoryAssetPreviewTarget }
   | { kind: 'motionPreset'; preset: StoryMotionPresetDef }
-  | { kind: 'viseme'; visemeId: string; expressionId?: string }
+  | {
+      kind: 'viseme';
+      visemeId: string;
+      expressionId?: string;
+      speechClipId?: string;
+      wordId?: string;
+      chipId?: string;
+      characterId?: string;
+    }
+  | { kind: 'voiceStudio'; mode: StoryVoiceSourceKind; characterId: string }
   | { kind: 'puppetPart'; itemId: string; part: StoryPuppetPartId }
   | { kind: 'motionClip'; itemId: string; stepId: string }
   | { kind: 'keyframe'; itemId: string; keyframeId: string }
@@ -141,16 +155,93 @@ export interface StoryVisemeDef {
 export const STORY_VISEME_CHART: StoryVisemeDef[] = [
   { id: 'rest', phonemeId: 'rest', label: 'Rest / Neutral', examples: 'Silence', mouthWidth: 0.56, mouthHeight: 0.06, roundness: 0.15 },
   { id: 'ai', phonemeId: 'ai', label: 'A / I', examples: 'Ah, Cat, Bike', mouthWidth: 0.66, mouthHeight: 0.78, roundness: 0.35 },
-  { id: 'e', phonemeId: 'e', label: 'E', examples: 'Bed, Yes, Eh', mouthWidth: 0.82, mouthHeight: 0.42, roundness: 0.2 },
+  { id: 'e', phonemeId: 'e', label: 'E', examples: 'Bed, Yes, Eh', mouthWidth: 0.8, mouthHeight: 0.44, roundness: 0.2 },
+  { id: 'ee', phonemeId: 'ee', label: 'EE', examples: 'Feet, Me, See', mouthWidth: 0.9, mouthHeight: 0.24, roundness: 0.12 },
   { id: 'o', phonemeId: 'o', label: 'O', examples: 'Go, Hot, Saw', mouthWidth: 0.42, mouthHeight: 0.68, roundness: 0.9 },
-  { id: 'u', phonemeId: 'u', label: 'U', examples: 'You, Boot, Moon', mouthWidth: 0.26, mouthHeight: 0.44, roundness: 0.95 },
+  { id: 'oh', phonemeId: 'oh', label: 'Open O', examples: 'Oh, Open, Wow', mouthWidth: 0.52, mouthHeight: 0.86, roundness: 0.88 },
+  { id: 'u', phonemeId: 'u', label: 'U / OO', examples: 'You, Boot, Moon', mouthWidth: 0.26, mouthHeight: 0.44, roundness: 0.95 },
+  { id: 'wq', phonemeId: 'wq', label: 'W / Q', examples: 'We, Queen, Wow', mouthWidth: 0.32, mouthHeight: 0.34, roundness: 0.85 },
+  { id: 'pur', phonemeId: 'pur', label: 'Pursed', examples: 'Whistle, Who', mouthWidth: 0.2, mouthHeight: 0.26, roundness: 0.98 },
   { id: 'fv', phonemeId: 'fv', label: 'F / V', examples: 'Fish, Very', mouthWidth: 0.6, mouthHeight: 0.16, roundness: 0.1 },
   { id: 'mbp', phonemeId: 'mbp', label: 'M / B / P', examples: 'Mom, Bop, Pup', mouthWidth: 0.58, mouthHeight: 0.03, roundness: 0.05 },
-  { id: 'lth', phonemeId: 'lth', label: 'L / T / D', examples: 'Lull, Tell, Day', mouthWidth: 0.62, mouthHeight: 0.32, roundness: 0.2 },
-  { id: 'cdg', phonemeId: 'cdg', label: 'S / Z', examples: 'See, Sit, Zoo', mouthWidth: 0.76, mouthHeight: 0.18, roundness: 0.1 },
+  { id: 'lth', phonemeId: 'lth', label: 'L / TH', examples: 'Lull, Think, The', mouthWidth: 0.62, mouthHeight: 0.32, roundness: 0.2 },
+  { id: 'cdg', phonemeId: 'cdg', label: 'S / T / D', examples: 'See, Sit, Dog', mouthWidth: 0.76, mouthHeight: 0.2, roundness: 0.12 },
   { id: 'sh', phonemeId: 'sh', label: 'Ch / Sh / J', examples: 'Ship, Chop, Jam', mouthWidth: 0.48, mouthHeight: 0.36, roundness: 0.7 },
-  { id: 'wq', phonemeId: 'wq', label: 'W / R', examples: 'We, Run, Wow', mouthWidth: 0.32, mouthHeight: 0.34, roundness: 0.85 },
+  { id: 'r', phonemeId: 'r', label: 'R', examples: 'Run, Red, Car', mouthWidth: 0.42, mouthHeight: 0.3, roundness: 0.65 },
 ];
+
+export function phonemeShortBadge(phonemeId: string): string {
+  switch (phonemeId) {
+    case 'rest':
+      return '·';
+    case 'ai':
+      return 'AH';
+    case 'e':
+      return 'EH';
+    case 'ee':
+      return 'EE';
+    case 'o':
+      return 'O';
+    case 'oh':
+      return 'OH';
+    case 'u':
+      return 'OO';
+    case 'wq':
+      return 'W';
+    case 'pur':
+      return 'PU';
+    case 'fv':
+      return 'FV';
+    case 'mbp':
+      return 'MBP';
+    case 'lth':
+      return 'LTH';
+    case 'cdg':
+      return 'ST';
+    case 'sh':
+      return 'SH';
+    case 'r':
+      return 'R';
+    default:
+      return phonemeId.slice(0, 3).toUpperCase();
+  }
+}
+
+export function getStoryCharacterVoiceKey(character?: StorySceneItem | null): string | undefined {
+  if (!character) return undefined;
+  if (character.customAssetId) return `asset:${character.customAssetId}`;
+  if (character.actorTarget) {
+    const t = character.actorTarget;
+    if (t.kind === 'customAsset' && t.assetId) return `asset:${t.assetId}`;
+    if (t.kind === 'builtInHero') return 'cm:builtInHero';
+    if (t.kind === 'standardHumanoid') return `std:${t.category}`;
+  }
+  return `story:${character.id}`;
+}
+
+export function buildCharacterPhonemeLibrary(
+  character?: StorySceneItem | null,
+  sceneOverrides?: Record<string, Partial<MouthShape>>
+): Phoneme[] {
+  const charKey = getStoryCharacterVoiceKey(character);
+  const saved = loadSavedLibrary(charKey, character?.name);
+  const charDefaults = character?.characterVisemeDefaults ?? {};
+  return PHONEME_LIBRARY.map((base) => {
+    const fromSaved = saved.find((p) => p.id === base.id)?.shape;
+    const fromScene = sceneOverrides?.[base.id];
+    const fromChar = charDefaults[base.id];
+    return {
+      ...base,
+      shape: {
+        ...NEUTRAL_MOUTH,
+        ...base.shape,
+        ...(fromSaved ?? {}),
+        ...(fromChar ?? {}),
+        ...(fromScene ?? {}),
+      },
+    };
+  });
+}
 
 export interface StoryExpressionDef {
   id: string;
@@ -1226,6 +1317,72 @@ export function evaluateDialoguePerformanceAtSec(
     headYawMod,
     headRollMod,
     browRaiseMod,
+  };
+}
+
+export function evaluateSpeechClipsAtSec(
+  clips: StorySpeechTrackClip[],
+  sceneTimeSec: number,
+  sceneDurationSec: number,
+  library: Phoneme[] = PHONEME_LIBRARY
+): {
+  speaking: boolean;
+  mouth: MouthShape;
+  energy: number;
+  headPitchMod: number;
+  headYawMod: number;
+  headRollMod: number;
+  browRaiseMod: number;
+  activeClipId?: string;
+} {
+  for (const clip of clips) {
+    if (!clip.words || clip.words.length === 0) continue;
+    const clipStartSec = clampNum(clip.startTimeNorm, 0, 0.99) * Math.max(0.5, sceneDurationSec);
+    const clipDurSec = Math.max(0.25, clip.durationSec);
+    const localSec = sceneTimeSec - clipStartSec;
+    if (localSec < -0.05 || localSec > clipDurSec + 0.14) continue;
+    const res = resolveMouthAt(clip.words, localSec, library);
+    const mouth = res.shape;
+    const mouthOpenEnergy = clampNum(
+      (mouth.openAh ?? 0) * 0.65 + (mouth.wideEe ?? 0) * 0.25 + (mouth.roundOo ?? 0) * 0.3,
+      0,
+      1
+    );
+    const energy = res.speaking ? Math.max(0.18, mouthOpenEnergy) : 0;
+    const clean = clip.dialogueText || '';
+    const hasQuestion = clean.includes('?');
+    const hasExclamation = clean.includes('!');
+    const progress = clampNum(localSec / Math.max(0.4, clipDurSec), 0, 1);
+    const phrasePulse = Math.sin(localSec * 5.2) * 0.5 + 0.5;
+    const wordAccent = res.speaking ? energy * (0.65 + 0.35 * phrasePulse) : 0;
+    const exclaimScale = hasExclamation ? 1.35 : 1.0;
+    const questionLift = hasQuestion && progress > 0.65 ? (progress - 0.65) / 0.35 : 0;
+
+    return {
+      speaking: res.speaking,
+      mouth,
+      energy,
+      headPitchMod: res.speaking
+        ? (wordAccent * 0.075 * exclaimScale - questionLift * 0.055) * Math.sin(localSec * 4.1 + 0.4)
+        : 0,
+      headYawMod: res.speaking ? Math.sin(localSec * 1.9) * 0.055 * (0.4 + energy * 0.6) : 0,
+      headRollMod: res.speaking
+        ? Math.sin(localSec * 2.3 + 1.1) * 0.045 + questionLift * 0.09
+        : 0,
+      browRaiseMod: res.speaking
+        ? clampNum(wordAccent * 0.28 * exclaimScale + questionLift * 0.24, 0, 0.45)
+        : 0,
+      activeClipId: clip.id,
+    };
+  }
+  return {
+    speaking: false,
+    mouth: NEUTRAL_MOUTH,
+    energy: 0,
+    headPitchMod: 0,
+    headYawMod: 0,
+    headRollMod: 0,
+    browRaiseMod: 0,
   };
 }
 

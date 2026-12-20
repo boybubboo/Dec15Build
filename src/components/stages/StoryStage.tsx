@@ -10,6 +10,8 @@ import { isLocomotionSlot } from '../story/storyWalkGait';
 import type { MakerStore } from '../../store/useMakerStore';
 import {
   computeEnvelope,
+  saveLibraryAsDefault,
+  type DialogueWord,
   type MouthShape,
 } from '../../three/animation/voiceDirector';
 import {
@@ -48,9 +50,11 @@ import {
   type StorySceneItem,
   type StorySceneKeyframe,
   type StorySceneState,
+  type StorySpeechTrackClip,
   type StoryTransformTool,
   type StoryViewAngle,
   type StoryViewportStats,
+  type StoryVoiceSourceKind,
 } from '../../types/maker';
 import { AudioEngine } from '../../utils/audio/audio';
 import { upgradeDefaultStorySceneWithCharacter } from '../../utils/storage/bundledDefaultCharacter';
@@ -69,7 +73,15 @@ import type {
   RecordedLiveFaceFrame,
   RecordedLiveFaceVoice,
 } from '../story/StoryLiveFaceCamOverlay';
-import type { LiveFaceCaptureFrame } from '../../three/facialRig/gnmFaceTracker';
+import {
+  loadLiveFaceCalibration,
+  loadLiveFaceRigTuning,
+  saveLiveFaceCalibration,
+  saveLiveFaceRigTuning,
+  type LiveFaceCalibrationProfile,
+  type LiveFaceCaptureFrame,
+  type LiveFaceRigTuning,
+} from '../../three/facialRig/gnmFaceTracker';
 import type { StoryAnimPreviewState } from '../story/rightPanel/StoryAnimationImportInspector';
 import type {
   StoryMixPreviewState,
@@ -108,6 +120,10 @@ import {
 } from '../story/storyTimelineClipboard';
 import { StoryToolbar } from '../story/StoryToolbar';
 import {
+  StoryHoverHelpOverlay,
+  StoryToolHelpProvider,
+} from '../story/StoryToolHelpContext';
+import {
   StoryViewport3D,
   type StoryViewportActions,
 } from '../story/StoryViewport3D';
@@ -125,6 +141,7 @@ import {
 } from '../../three/story/storyCinemaExport';
 import {
   bakePropPhysicsKeyframes,
+  buildCharacterPhonemeLibrary,
   buildDialoguePerformanceTrack,
   clampNum,
   DEFAULT_HAND_POSE,
@@ -132,6 +149,7 @@ import {
   estimateDialogueDurationSec,
   evaluateDialoguePerformanceAtSec,
   formatFrameTimecode,
+  getStoryCharacterVoiceKey,
   hasActiveCinemaPostEffects,
   resolveAnimationFormatBadge,
   resolveMotionChainSpans,
@@ -158,6 +176,14 @@ import {
   getNormalizedItemLayers,
   mergeLayerDown,
 } from '../story/storyLayerCurveHelpers';
+import {
+  buildVocalReactionsForClip,
+  deleteSpeechPhonemeChip,
+  generateVocalReactionKeyframes,
+  playStoryAudioScrubGrain,
+  splitSpeechPhonemeChip,
+  stopAudioScrubGrain,
+} from '../story/storySpeechEnhancements';
 
 function normalizeStorySceneState(
   raw: StorySceneState | undefined,
@@ -233,6 +259,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   const [leftTab, setLeftTab] = useState<StoryLeftTab>('scene');
   const [animateSubTab, setAnimateSubTab] = useState<StoryAnimateSubTab>('mannequin');
+  const [audioScrubEnabled, setAudioScrubEnabled] = useState<boolean>(true);
   const [pinClickMode, setPinClickMode] = useState<'none' | 'placeRed' | 'addWaypoint'>('none');
   const [selectedPinTarget, setSelectedPinTarget] = useState<'none' | 'green' | 'red'>('none');
   const [selectedFaceRegion, setSelectedFaceRegion] = useState<StoryFaceRegion | null>(null);
@@ -735,7 +762,28 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     lockTurn: false,
   });
   const [liveFaceCamOpen, setLiveFaceCamOpen] = useState(false);
+  const [liveFaceTuning, setLiveFaceTuning] = useState<LiveFaceRigTuning>(() =>
+    loadLiveFaceRigTuning()
+  );
+  const [liveFaceCalibration, setLiveFaceCalibration] =
+    useState<LiveFaceCalibrationProfile | null>(() => loadLiveFaceCalibration());
+  const [liveFaceRecenterNonce, setLiveFaceRecenterNonce] = useState(0);
+  const [lastLiveFaceTake, setLastLiveFaceTake] = useState<{
+    charId: string;
+    charName: string;
+    startTimeNorm: number;
+    frameCount: number;
+    hasVoice: boolean;
+  } | null>(null);
   const liveFaceCaptureRef = useRef<LiveFaceCaptureFrame | null>(null);
+
+  useEffect(() => {
+    saveLiveFaceRigTuning(liveFaceTuning);
+  }, [liveFaceTuning]);
+
+  useEffect(() => {
+    saveLiveFaceCalibration(liveFaceCalibration);
+  }, [liveFaceCalibration]);
 
   useEffect(() => {
     if (leftTab === 'animate' && animateSubTab === 'face') {
@@ -1467,6 +1515,47 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       activeAudioNodesRef.current.push(src);
     };
 
+    const triggerSpeechClipAudio = async (
+      clip: StorySpeechTrackClip,
+      initialOffsetSec = 0
+    ) => {
+      if (!clip.audioClipId || clip.muted) return;
+      const res = await AudioEngine.getClipBuffer(clip.audioClipId);
+      if (!active || !res.buffer) return;
+      const ctx = AudioEngine.getContext();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      const offset = clampNum(initialOffsetSec, 0, Math.max(0, res.buffer.duration - 0.02));
+      const remaining = Math.max(0.04, Math.min(clip.durationSec - offset, res.buffer.duration - offset));
+      if (remaining <= 0.03) return;
+      const src = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      gain.gain.value = clampNum(clip.volume ?? 1, 0, 1);
+      src.buffer = res.buffer;
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(0, offset, remaining);
+      activeAudioNodesRef.current.push(src);
+    };
+
+    // If starting playback mid-way through any speech clip, start its audio at the exact playhead offset
+    const startTimeSec = curNorm * Math.max(0.5, sceneState.duration);
+    for (const item of sceneState.items) {
+      if (!item.visible || item.kind !== 'character' || !item.speechClips?.length) continue;
+      for (const sc of item.speechClips) {
+        if (!sc.audioClipId || sc.muted) continue;
+        const scStartSec = clampNum(sc.startTimeNorm, 0, 0.99) * Math.max(0.5, sceneState.duration);
+        const scEndSec = scStartSec + Math.max(0.25, sc.durationSec);
+        if (startTimeSec >= scStartSec && startTimeSec < scEndSec - 0.04) {
+          const speechKey = `speechClip:${item.id}:${sc.id}`;
+          triggeredAudioThisLoopRef.current.add(speechKey);
+          void triggerSpeechClipAudio(sc, startTimeSec - scStartSec);
+        }
+      }
+    }
+
     const step = (now: number) => {
       if (!active) return;
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
@@ -1501,22 +1590,38 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             triggeredAudioThisLoopRef.current.add(item.id);
             void triggerAudioItem(item);
           }
-        } else if (item.kind === 'character' && item.speechAudioClipId) {
-          const speechKey = `speech:${item.id}`;
-          const already = triggeredAudioThisLoopRef.current.has(speechKey);
-          const diagStart = clampNum(item.dialogueStartNorm ?? 0.04, 0, 0.94);
-          const crossedStart =
-            (prevNorm <= diagStart && nextNorm >= diagStart) ||
-            (nextNorm < prevNorm && diagStart <= nextNorm);
-          if (!already && crossedStart) {
-            triggeredAudioThisLoopRef.current.add(speechKey);
-            void triggerAudioItem({
-              ...item,
-              audioClipId: item.speechAudioClipId,
-              loop: false,
-              clipTrimStart: 0,
-              clipDuration: item.dialogueDurationNorm ?? 0.5,
-            });
+        } else if (item.kind === 'character') {
+          if (item.speechClips && item.speechClips.length > 0) {
+            for (const sc of item.speechClips) {
+              if (!sc.audioClipId || sc.muted) continue;
+              const speechKey = `speechClip:${item.id}:${sc.id}`;
+              const already = triggeredAudioThisLoopRef.current.has(speechKey);
+              const scStart = clampNum(sc.startTimeNorm, 0, 0.99);
+              const crossedStart =
+                (prevNorm <= scStart && nextNorm >= scStart) ||
+                (nextNorm < prevNorm && scStart <= nextNorm);
+              if (!already && crossedStart) {
+                triggeredAudioThisLoopRef.current.add(speechKey);
+                void triggerSpeechClipAudio(sc, 0);
+              }
+            }
+          } else if (item.speechAudioClipId) {
+            const speechKey = `speech:${item.id}`;
+            const already = triggeredAudioThisLoopRef.current.has(speechKey);
+            const diagStart = clampNum(item.dialogueStartNorm ?? 0.04, 0, 0.94);
+            const crossedStart =
+              (prevNorm <= diagStart && nextNorm >= diagStart) ||
+              (nextNorm < prevNorm && diagStart <= nextNorm);
+            if (!already && crossedStart) {
+              triggeredAudioThisLoopRef.current.add(speechKey);
+              void triggerAudioItem({
+                ...item,
+                audioClipId: item.speechAudioClipId,
+                loop: false,
+                clipTrimStart: 0,
+                clipDuration: item.dialogueDurationNorm ?? 0.5,
+              });
+            }
           }
         }
       }
@@ -3224,15 +3329,75 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const handleBatchDeleteTimelineTargets = useCallback(
     (targets: TimelineSelectableTarget[], label = 'Delete Timeline Selection') => {
       if (targets.length === 0) return;
-      updateStoryScene((prev) => applyBatchDeleteTimelineTargets(prev, targets), { label });
       const deletedAudioIds = new Set(
         targets.filter((t) => t.kind === 'audioClip').map((t) => t.itemId)
+      );
+      const deletedSpeechByChar = new Map<string, Set<string>>();
+      for (const t of targets) {
+        if (t.kind !== 'speechClip') continue;
+        const s = deletedSpeechByChar.get(t.charId) ?? new Set<string>();
+        s.add(t.clipId);
+        deletedSpeechByChar.set(t.charId, s);
+      }
+      const deletedSpeechClipIds = new Set(
+        targets.filter((t) => t.kind === 'speechClip').map((t) => t.clipId)
+      );
+      updateStoryScene(
+        (prev) => {
+          const next = applyBatchDeleteTimelineTargets(prev, targets);
+          if (deletedSpeechByChar.size === 0) return next;
+          return {
+            ...next,
+            items: next.items.map((it) => {
+              const dropIds = deletedSpeechByChar.get(it.id);
+              if (!dropIds || dropIds.size === 0) return it;
+              const noSpeechLeft = (it.speechClips?.length ?? 0) === 0;
+              const isDropReactKf = (kfId: string) => {
+                for (const cid of dropIds) {
+                  if (kfId.startsWith(`kf_vreact_${cid}_`)) return true;
+                }
+                return false;
+              };
+              const cleanKf = (k: StorySceneKeyframe): StorySceneKeyframe => {
+                if (!noSpeechLeft) return k;
+                const copy = { ...k };
+                if (copy.visemeId && copy.visemeId !== 'rest') copy.visemeId = 'rest';
+                delete copy.mouthShape;
+                return copy;
+              };
+              const nextLayers = (it.animationLayers ?? []).map((layer) => ({
+                ...layer,
+                ...(noSpeechLeft ? { visemeId: 'rest' } : {}),
+                keyframes: layer.keyframes
+                  .filter((k) => !isDropReactKf(k.id))
+                  .map(cleanKf),
+              }));
+              const nextItemKfs = (it.keyframes ?? [])
+                .filter((k) => !isDropReactKf(k.id))
+                .map(cleanKf);
+              return {
+                ...it,
+                ...(noSpeechLeft ? { visemeId: 'rest' } : {}),
+                keyframes: nextItemKfs,
+                animationLayers: nextLayers.length > 0 ? nextLayers : it.animationLayers,
+              };
+            }),
+          };
+        },
+        { label }
       );
       if (deletedAudioIds.size > 0) {
         setSelectedIds((prev) => prev.filter((id) => !deletedAudioIds.has(id)));
       }
       setModifyContext((prev) => {
         if (!prev) return prev;
+        if (
+          prev.kind === 'viseme' &&
+          prev.speechClipId &&
+          deletedSpeechClipIds.has(prev.speechClipId)
+        ) {
+          return prev.characterId ? { kind: 'sceneItem', itemId: prev.characterId } : null;
+        }
         if (
           prev.kind === 'motionClip' &&
           targets.some((t) => t.kind === 'motionClip' && t.stepId === prev.stepId)
@@ -3305,6 +3470,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         if (first.kind === 'audioClip') {
           setSelectedIds([first.itemId]);
           setModifyContext({ kind: 'sceneItem', itemId: first.itemId });
+        } else if (first.kind === 'speechClip') {
+          setSelectedIds([first.charId]);
+          setModifyContext({ kind: 'sceneItem', itemId: first.charId });
         } else {
           setModifyContext(first);
         }
@@ -3663,7 +3831,25 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   const handleSelectTimelineTarget = useCallback(
     (target: TimelineSelectionTarget) => {
-      if (!target) return;
+      if (!target) {
+        setModifyContext((prev) => {
+          if (!prev) return prev;
+          if (
+            prev.kind === 'motionClip' ||
+            prev.kind === 'keyframe' ||
+            prev.kind === 'cameraLookCue' ||
+            prev.kind === 'beat'
+          ) {
+            return null;
+          }
+          if (prev.kind === 'sceneItem') {
+            const it = sceneState.items.find((i) => i.id === prev.itemId);
+            if (it?.kind === 'audio') return null;
+          }
+          return prev;
+        });
+        return;
+      }
       if (target.kind === 'motionClip') {
         setSelectedIds([target.itemId]);
         setModifyContext({
@@ -3681,13 +3867,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       } else if (target.kind === 'audioClip') {
         setSelectedIds([target.itemId]);
         setModifyContext({ kind: 'sceneItem', itemId: target.itemId });
+      } else if (target.kind === 'speechClip') {
+        setSelectedIds([target.charId]);
       } else if (target.kind === 'cameraLookCue') {
         setModifyContext({ kind: 'cameraLookCue', cueId: target.cueId });
       } else if (target.kind === 'beat') {
         setModifyContext({ kind: 'beat', beatId: target.beatId });
       }
     },
-    []
+    [sceneState.items]
   );
 
   // Active Motion Chain sequenced playback loop (from ANIMATE panel quick preview)
@@ -3830,6 +4018,677 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
     startPerformanceLoop(estMs);
   }, [activeCharacter, isSpeakingPreview, sceneState.customVisemeOverrides, stopSpeechPreview]);
+
+  // Voice Studio & Timeline Lip-Sync Clip Handlers
+  const handleOpenVoiceStudio = useCallback((mode: StoryVoiceSourceKind, charId: string) => {
+    setSelectedIds([charId]);
+    setLeftTab('animate');
+    setAnimateSubTab('face');
+    setModifyContext({ kind: 'voiceStudio', mode, characterId: charId });
+  }, []);
+
+  const handleInsertSpeechClip = useCallback(
+    (
+      charId: string,
+      clip: StorySpeechTrackClip,
+      insertMode: 'voiceOnly' | 'phonemesOnly' | 'voiceAndPhonemes',
+      options?: { autoReactFace?: boolean; audioEnv?: Float32Array | null }
+    ) => {
+      updateStoryScene(
+        (prev) => {
+          const curDur = Math.max(1, prev.duration);
+          const startSec = clampNum(clip.startTimeNorm, 0, 0.98) * curDur;
+          const endSec = startSec + Math.max(0.3, clip.durationSec);
+          const nextDuration = endSec > curDur ? Math.ceil(endSec + 0.5) : curDur;
+          const adjustedStartNorm = clampNum(startSec / nextDuration, 0, 0.98);
+          const placedClip: StorySpeechTrackClip = {
+            ...clip,
+            startTimeNorm: adjustedStartNorm,
+          };
+
+          let addedReactions = false;
+
+          const items = prev.items.map((it) => {
+            if (it.id !== charId) return it;
+            const existing = [...(it.speechClips ?? [])];
+            let effectiveClip = placedClip;
+            let nextClips: StorySpeechTrackClip[];
+
+            // If inserting phonemes right where a voice-only clip sits, merge them neatly!
+            if (insertMode === 'phonemesOnly') {
+              const mergeIdx = existing.findIndex(
+                (c) =>
+                  c.audioClipId &&
+                  c.words.length === 0 &&
+                  Math.abs(c.startTimeNorm * curDur - startSec) < 0.45
+              );
+              if (mergeIdx >= 0) {
+                const target = existing[mergeIdx];
+                effectiveClip = {
+                  ...target,
+                  startTimeNorm: clampNum((target.startTimeNorm * curDur) / nextDuration, 0, 0.98),
+                  dialogueText: placedClip.dialogueText,
+                  words: placedClip.words,
+                  durationSec: Math.max(target.durationSec, placedClip.durationSec),
+                };
+                existing[mergeIdx] = effectiveClip;
+                nextClips = existing;
+              } else {
+                const rescaled =
+                  nextDuration !== curDur
+                    ? existing.map((c) => ({
+                        ...c,
+                        startTimeNorm: clampNum((c.startTimeNorm * curDur) / nextDuration, 0, 0.98),
+                      }))
+                    : existing;
+                nextClips = [...rescaled, placedClip];
+              }
+            } else {
+              // If scene duration expanded, rescale existing clip startTimeNorm so they stay at exact timestamps
+              const rescaled =
+                nextDuration !== curDur
+                  ? existing.map((c) => ({
+                      ...c,
+                      startTimeNorm: clampNum((c.startTimeNorm * curDur) / nextDuration, 0, 0.98),
+                    }))
+                  : existing;
+              nextClips = [...rescaled, placedClip];
+            }
+
+            let updatedItem: StorySceneItem = {
+              ...it,
+              speechClips: nextClips,
+            };
+
+            if (options?.autoReactFace) {
+              const reactKfs = generateVocalReactionKeyframes({
+                clip: effectiveClip,
+                sceneDurationSec: nextDuration,
+                audioEnv: options.audioEnv,
+                baseExpressionId: it.expressionId ?? 'neutral',
+                baseFaceParams: it.faceParams,
+                baseHeadPose: it.faceHeadPose,
+              });
+              if (reactKfs.length > 0) {
+                addedReactions = true;
+                const activeLayer = getActiveTargetLayer(updatedItem);
+                const prefix = `kf_vreact_${effectiveClip.id}_`;
+                const kept = (activeLayer.keyframes ?? []).filter(
+                  (k) => !k.id.startsWith(prefix)
+                );
+                const mergedKfs = [...kept, ...reactKfs].sort((a, b) => a.time - b.time);
+                updatedItem = commitLayerPatchToItem(updatedItem, activeLayer.id, (layer) => ({
+                  ...layer,
+                  keyframes: mergedKfs,
+                }));
+              }
+            }
+
+            return updatedItem;
+          });
+
+          return {
+            ...prev,
+            duration: nextDuration,
+            timelineVisibleTracks: {
+              ...(prev.timelineVisibleTracks ?? {}),
+              audio: true,
+              ...(addedReactions ? { emotions: true } : {}),
+            },
+            items,
+          };
+        },
+        {
+          label:
+            insertMode === 'voiceOnly'
+              ? 'Insert Voice to Timeline'
+              : insertMode === 'phonemesOnly'
+              ? 'Insert Phonemes to Timeline'
+              : 'Insert Voice & Lip-Sync',
+        }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleMoveSpeechClip = useCallback(
+    (charId: string, clipId: string, nextStartNorm: number) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id !== charId
+              ? it
+              : {
+                  ...it,
+                  speechClips: (it.speechClips ?? []).map((sc) =>
+                    sc.id === clipId
+                      ? { ...sc, startTimeNorm: clampNum(nextStartNorm, 0, 0.98) }
+                      : sc
+                  ),
+                }
+          ),
+        }),
+        { label: 'Move Speech Clip', coalesceKey: `story:speechMove:${clipId}` }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleUpdateSpeechClipWords = useCallback(
+    (charId: string, clipId: string, nextWords: DialogueWord[]) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id !== charId
+              ? it
+              : {
+                  ...it,
+                  speechClips: (it.speechClips ?? []).map((sc) =>
+                    sc.id === clipId ? { ...sc, words: nextWords } : sc
+                  ),
+                }
+          ),
+        }),
+        { label: 'Re-Time Speech Words & Phonemes', coalesceKey: `story:speechTiming:${clipId}` }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleGenerateSpeechClipReactions = useCallback(
+    (charId: string, clipId: string) => {
+      const charItem = sceneState.items.find((it) => it.id === charId);
+      const clip = charItem?.speechClips?.find((sc) => sc.id === clipId);
+      if (!charItem || !clip) return;
+
+      void buildVocalReactionsForClip({
+        clip,
+        sceneDurationSec: Math.max(0.5, sceneState.duration),
+        baseExpressionId: charItem.expressionId ?? 'neutral',
+        baseFaceParams: charItem.faceParams,
+        baseHeadPose: charItem.faceHeadPose,
+      }).then((reactKfs) => {
+        if (reactKfs.length === 0) return;
+        updateStoryScene(
+          (prev) => ({
+            ...prev,
+            timelineVisibleTracks: {
+              ...(prev.timelineVisibleTracks ?? {}),
+              emotions: true,
+            },
+            items: prev.items.map((it) => {
+              if (it.id !== charId) return it;
+              const activeLayer = getActiveTargetLayer(it);
+              const prefix = `kf_vreact_${clipId}_`;
+              const kept = (activeLayer.keyframes ?? []).filter((k) => !k.id.startsWith(prefix));
+              const mergedKfs = [...kept, ...reactKfs].sort((a, b) => a.time - b.time);
+              return commitLayerPatchToItem(it, activeLayer.id, (layer) => ({
+                ...layer,
+                keyframes: mergedKfs,
+              }));
+            }),
+          }),
+          { label: 'Auto-Generate Vocal Expressions' }
+        );
+      });
+    },
+    [sceneState.duration, sceneState.items, updateStoryScene]
+  );
+
+  const handleApplyCharacterExpression = useCallback(
+    (charId: string, expressionId: string) => {
+      stopSpeechPreview();
+      setSelectedFaceRegion(null);
+      setIsExpressionPresetMode(true);
+      const tNow = clampNum(Math.round(playheadRef.current * 1000) / 1000, 0, 1);
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) => {
+            if (it.id !== charId) return it;
+            const activeLayer = getActiveTargetLayer(it);
+            const updatedBase = activeLayer.isBase
+              ? { ...it, expressionId, visemeId: 'rest', faceParams: undefined }
+              : { ...it, expressionId, visemeId: 'rest' };
+            return commitLayerPatchToItem(updatedBase, activeLayer.id, (layer) => {
+              const hasFaceKfs = layer.keyframes.some(
+                (k) =>
+                  k.kind === 'face' ||
+                  Boolean(k.expressionId) ||
+                  Boolean(k.faceParams) ||
+                  Boolean(k.visemeId) ||
+                  Boolean(k.mouthShape)
+              );
+              const nextLayer = {
+                ...layer,
+                expressionId,
+                visemeId: 'rest',
+                faceParams: undefined,
+              };
+              if (prev.autoKey || isRecording || hasFaceKfs) {
+                nextLayer.keyframes = upsertKeyframeIntoList(
+                  layer.keyframes,
+                  {
+                    position: layer.isBase ? it.position : [0, 0, 0],
+                    rotationDeg: layer.isBase ? it.rotationDeg : [0, 0, 0],
+                    scale: layer.isBase ? it.scale : [1, 1, 1],
+                    puppetPose: layer.puppetPose,
+                    handPoses: layer.handPoses,
+                    expressionId,
+                    visemeId: 'rest',
+                    faceParams: undefined,
+                  },
+                  'face',
+                  tNow,
+                  0.025
+                );
+              }
+              return nextLayer;
+            });
+          }),
+        }),
+        { label: `Set Expression: ${expressionId}` }
+      );
+      setSelectedIds([charId]);
+      if (modifyContext?.kind === 'viseme') {
+        setModifyContext({ kind: 'sceneItem', itemId: charId });
+      }
+    },
+    [isRecording, modifyContext, stopSpeechPreview, updateStoryScene]
+  );
+
+  const handleResetFaceToNeutral = useCallback(
+    (charId: string) => {
+      stopSpeechPreview();
+      setSelectedFaceRegion(null);
+      setIsExpressionPresetMode(true);
+      const tNow = clampNum(Math.round(playheadRef.current * 1000) / 1000, 0, 1);
+      const isOpenMouthOverride = (ov?: Partial<MouthShape>) =>
+        Boolean(ov && ((ov.openAh ?? 0) > 0.02 || (ov.jawBoneAmount ?? 0) > 0.02));
+      updateStoryScene(
+        (prev) => {
+          const nextSceneVisemes = { ...(prev.customVisemeOverrides ?? {}) };
+          if (isOpenMouthOverride(nextSceneVisemes.rest)) {
+            delete nextSceneVisemes.rest;
+          }
+          return {
+            ...prev,
+            customVisemeOverrides: nextSceneVisemes,
+            items: prev.items.map((it) => {
+              if (it.id !== charId) return it;
+              const noSpeech = (it.speechClips?.length ?? 0) === 0;
+              const nextCharDefs = it.characterVisemeDefaults
+                ? { ...it.characterVisemeDefaults }
+                : undefined;
+              if (nextCharDefs && isOpenMouthOverride(nextCharDefs.rest)) {
+                delete nextCharDefs.rest;
+              }
+              const stripFaceFields = (k: StorySceneKeyframe): StorySceneKeyframe => {
+                const copy = { ...k };
+                delete copy.expressionId;
+                delete copy.faceParams;
+                delete copy.mouthShape;
+                delete copy.faceHeadPose;
+                copy.visemeId = 'rest';
+                return copy;
+              };
+              const resetKfs = (list: StorySceneKeyframe[]) => {
+                if (noSpeech) {
+                  return list
+                    .filter((k) => k.kind !== 'face')
+                    .map(stripFaceFields);
+                }
+                const cleaned = list.map((k) => {
+                  if (Math.abs(k.time - tNow) <= 0.03 || k.visemeId || k.mouthShape) {
+                    const copy = { ...k };
+                    delete copy.mouthShape;
+                    if (copy.visemeId && copy.visemeId !== 'rest') copy.visemeId = 'rest';
+                    return copy;
+                  }
+                  return k;
+                });
+                return upsertKeyframeIntoList(
+                  cleaned,
+                  {
+                    position: it.position,
+                    rotationDeg: it.rotationDeg,
+                    scale: it.scale,
+                    puppetPose: it.puppetPose,
+                    handPoses: it.handPoses,
+                    expressionId: 'neutral',
+                    visemeId: 'rest',
+                    faceParams: undefined,
+                    faceHeadPose: undefined,
+                  },
+                  'face',
+                  tNow,
+                  0.025
+                );
+              };
+              const nextLayers = (it.animationLayers ?? []).map((layer) => ({
+                ...layer,
+                expressionId: 'neutral',
+                visemeId: 'rest',
+                faceParams: undefined,
+                faceHeadPose: undefined,
+                keyframes: noSpeech
+                  ? layer.keyframes.filter((k) => k.kind !== 'face').map(stripFaceFields)
+                  : layer.isBase
+                  ? resetKfs(layer.keyframes)
+                  : layer.keyframes.map((k) => {
+                      const copy = { ...k };
+                      delete copy.mouthShape;
+                      if (copy.visemeId && copy.visemeId !== 'rest') copy.visemeId = 'rest';
+                      return copy;
+                    }),
+              }));
+              return {
+                ...it,
+                expressionId: 'neutral',
+                visemeId: 'rest',
+                faceParams: undefined,
+                faceHeadPose: undefined,
+                ...(nextCharDefs ? { characterVisemeDefaults: nextCharDefs } : {}),
+                keyframes: resetKfs(it.keyframes ?? []),
+                animationLayers: nextLayers.length > 0 ? nextLayers : it.animationLayers,
+              };
+            }),
+          };
+        },
+        { label: 'Reset Face to Neutral' }
+      );
+      setSelectedIds([charId]);
+      if (modifyContext?.kind === 'viseme') {
+        setModifyContext({ kind: 'sceneItem', itemId: charId });
+      }
+    },
+    [modifyContext, stopSpeechPreview, updateStoryScene]
+  );
+
+  const handleDeleteSpeechClip = useCallback(
+    (charId: string, clipId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) => {
+            if (it.id !== charId) return it;
+            const remainingSpeech = (it.speechClips ?? []).filter((sc) => sc.id !== clipId);
+            const noSpeechLeft = remainingSpeech.length === 0;
+            const reactPrefix = `kf_vreact_${clipId}_`;
+            const cleanKf = (k: StorySceneKeyframe): StorySceneKeyframe => {
+              if (!noSpeechLeft) return k;
+              const copy = { ...k };
+              if (copy.visemeId && copy.visemeId !== 'rest') copy.visemeId = 'rest';
+              delete copy.mouthShape;
+              return copy;
+            };
+            const nextLayers = (it.animationLayers ?? []).map((layer) => ({
+              ...layer,
+              ...(noSpeechLeft ? { visemeId: 'rest' } : {}),
+              keyframes: layer.keyframes
+                .filter((k) => !k.id.startsWith(reactPrefix))
+                .map(cleanKf),
+            }));
+            return {
+              ...it,
+              speechClips: remainingSpeech,
+              ...(noSpeechLeft ? { visemeId: 'rest' } : {}),
+              keyframes: (it.keyframes ?? [])
+                .filter((k) => !k.id.startsWith(reactPrefix))
+                .map(cleanKf),
+              animationLayers: nextLayers.length > 0 ? nextLayers : it.animationLayers,
+            };
+          }),
+        }),
+        { label: 'Remove Speech Clip' }
+      );
+      if (modifyContext?.kind === 'viseme' && modifyContext.speechClipId === clipId) {
+        setModifyContext({ kind: 'sceneItem', itemId: charId });
+      }
+    },
+    [modifyContext, updateStoryScene]
+  );
+
+  const handleSelectTimelinePhoneme = useCallback(
+    (
+      charId: string,
+      clipId: string,
+      wordId: string,
+      chipId: string,
+      phonemeId: string,
+      centerTimeNorm: number
+    ) => {
+      setIsPlaying(false);
+      setPlayhead(centerTimeNorm);
+      if (audioScrubEnabled) {
+        playStoryAudioScrubGrain(sceneState, centerTimeNorm);
+      }
+      setSelectedIds([charId]);
+      setLeftTab('animate');
+      setAnimateSubTab('face');
+      setModifyContext({
+        kind: 'viseme',
+        visemeId: phonemeId,
+        characterId: charId,
+        speechClipId: clipId,
+        wordId,
+        chipId,
+      });
+    },
+    [audioScrubEnabled, sceneState]
+  );
+
+  const handleUpdateTimelineChipPhoneme = useCallback(
+    (
+      charId: string,
+      clipId: string,
+      wordId: string,
+      chipId: string,
+      nextPhonemeId: string
+    ) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id !== charId
+              ? it
+              : {
+                  ...it,
+                  speechClips: (it.speechClips ?? []).map((sc) =>
+                    sc.id !== clipId
+                      ? sc
+                      : {
+                          ...sc,
+                          words: sc.words.map((w) =>
+                            w.id !== wordId
+                              ? w
+                              : {
+                                  ...w,
+                                  chips: w.chips.map((c) =>
+                                    c.id !== chipId
+                                      ? c
+                                      : { ...c, phoneme: nextPhonemeId, custom: undefined }
+                                  ),
+                                }
+                          ),
+                        }
+                  ),
+                }
+          ),
+        }),
+        { label: 'Change Timeline Phoneme' }
+      );
+      setModifyContext((prev) =>
+        prev?.kind === 'viseme' && prev.chipId === chipId
+          ? { ...prev, visemeId: nextPhonemeId }
+          : prev
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleUpdateTimelineChipShape = useCallback(
+    (
+      charId: string,
+      clipId: string,
+      wordId: string,
+      chipId: string,
+      patch: Partial<MouthShape>
+    ) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) => {
+            if (it.id !== charId) return it;
+            const charLib = buildCharacterPhonemeLibrary(it, prev.customVisemeOverrides);
+            return {
+              ...it,
+              speechClips: (it.speechClips ?? []).map((sc) =>
+                sc.id !== clipId
+                  ? sc
+                  : {
+                      ...sc,
+                      words: sc.words.map((w) =>
+                        w.id !== wordId
+                          ? w
+                          : {
+                              ...w,
+                              chips: w.chips.map((c) => {
+                                if (c.id !== chipId) return c;
+                                const baseShape =
+                                  charLib.find((p) => p.id === c.phoneme)?.shape ??
+                                  charLib[0].shape;
+                                return {
+                                  ...c,
+                                  custom: {
+                                    ...baseShape,
+                                    ...(c.custom ?? {}),
+                                    ...patch,
+                                  },
+                                };
+                              }),
+                            }
+                      ),
+                    }
+              ),
+            };
+          }),
+        }),
+        { label: 'Edit Timeline Phoneme Mouth', coalesceKey: `story:chipShape:${chipId}` }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleResetTimelineChipShape = useCallback(
+    (charId: string, clipId: string, wordId: string, chipId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id !== charId
+              ? it
+              : {
+                  ...it,
+                  speechClips: (it.speechClips ?? []).map((sc) =>
+                    sc.id !== clipId
+                      ? sc
+                      : {
+                          ...sc,
+                          words: sc.words.map((w) =>
+                            w.id !== wordId
+                              ? w
+                              : {
+                                  ...w,
+                                  chips: w.chips.map((c) =>
+                                    c.id !== chipId ? c : { ...c, custom: undefined }
+                                  ),
+                                }
+                          ),
+                        }
+                  ),
+                }
+          ),
+        }),
+        { label: 'Reset Timeline Phoneme Mouth' }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleSplitTimelineChip = useCallback(
+    (charId: string, clipId: string, wordId: string, chipId: string) => {
+      const charItem = sceneState.items.find((it) => it.id === charId);
+      const clip = charItem?.speechClips?.find((sc) => sc.id === clipId);
+      const word = clip?.words.find((w) => w.id === wordId);
+      const chip = word?.chips.find((c) => c.id === chipId);
+      if (!clip || !word || !chip) return;
+      const res = splitSpeechPhonemeChip(clip.words, wordId, chipId);
+      if (!res.newChipId) return;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id !== charId
+              ? it
+              : {
+                  ...it,
+                  speechClips: (it.speechClips ?? []).map((sc) =>
+                    sc.id !== clipId ? sc : { ...sc, words: res.words }
+                  ),
+                }
+          ),
+        }),
+        { label: 'Split Timeline Phoneme' }
+      );
+      const dur = Math.max(0.5, sceneState.duration);
+      const centerSec = word.start + res.centerFrac * Math.max(0.02, word.end - word.start);
+      const centerNorm = clampNum(clip.startTimeNorm + centerSec / dur, 0, 1);
+      handleSelectTimelinePhoneme(charId, clipId, wordId, res.newChipId, chip.phoneme, centerNorm);
+    },
+    [handleSelectTimelinePhoneme, sceneState.duration, sceneState.items, updateStoryScene]
+  );
+
+  const handleDeleteTimelineChip = useCallback(
+    (charId: string, clipId: string, wordId: string, chipId: string) => {
+      const charItem = sceneState.items.find((it) => it.id === charId);
+      const clip = charItem?.speechClips?.find((sc) => sc.id === clipId);
+      const word = clip?.words.find((w) => w.id === wordId);
+      if (!clip || !word || word.chips.length <= 1) return;
+      const res = deleteSpeechPhonemeChip(clip.words, wordId, chipId);
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id !== charId
+              ? it
+              : {
+                  ...it,
+                  speechClips: (it.speechClips ?? []).map((sc) =>
+                    sc.id !== clipId ? sc : { ...sc, words: res.words }
+                  ),
+                }
+          ),
+        }),
+        { label: 'Delete Timeline Phoneme' }
+      );
+      if (res.fallbackChipId && res.fallbackPhoneme) {
+        const dur = Math.max(0.5, sceneState.duration);
+        const midSec = (word.start + word.end) * 0.5;
+        handleSelectTimelinePhoneme(
+          charId,
+          clipId,
+          wordId,
+          res.fallbackChipId,
+          res.fallbackPhoneme,
+          clampNum(clip.startTimeNorm + midSec / dur, 0, 1)
+        );
+      }
+    },
+    [handleSelectTimelinePhoneme, sceneState.duration, sceneState.items, updateStoryScene]
+  );
 
   // Sync live puppet pose with active target layer & its pose keyframes when auto-key is off
   const syncPuppetPoseInLayer = useCallback(
@@ -5297,6 +6156,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   }, [store, handleEnterWorldFromStory]);
 
   return (
+    <StoryToolHelpProvider>
     <div
       className={
         isPreviewMode
@@ -5396,7 +6256,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           className={
             isPreviewMode
               ? 'flex-1 min-h-0 flex overflow-hidden'
-              : 'flex-1 min-h-0 flex flex-col lg:flex-row gap-2 sm:gap-2.5 overflow-hidden'
+              : 'relative flex-1 min-h-0 flex flex-col lg:flex-row gap-2 sm:gap-2.5 overflow-hidden'
           }
         >
           {!isPreviewMode && (
@@ -5442,57 +6302,23 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               isPlayingChain={isPlayingChain}
               onTogglePlayMotionChain={() => setIsPlayingChain((p) => !p)}
               onSelectExpression={(expressionId) => {
-                setSelectedFaceRegion(null);
-                setIsExpressionPresetMode(true);
                 if (activeCharacter) {
-                  if (modifyContext?.kind === 'viseme') {
-                    setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
+                  if (expressionId === 'neutral') {
+                    handleResetFaceToNeutral(activeCharacter.id);
+                  } else {
+                    handleApplyCharacterExpression(activeCharacter.id, expressionId);
                   }
-                  updateStoryScene((prev) => ({
-                    ...prev,
-                    items: prev.items.map((it) => {
-                      if (it.id !== activeCharacter.id) return it;
-                      const activeLayer = getActiveTargetLayer(it);
-                      return commitLayerPatchToItem(it, activeLayer.id, (layer) => {
-                        const nextLayer = { ...layer, expressionId, faceParams: undefined };
-                        if (prev.autoKey || isRecording) {
-                          nextLayer.keyframes = upsertKeyframeIntoList(
-                            layer.keyframes,
-                            {
-                              position: layer.isBase ? it.position : [0, 0, 0],
-                              rotationDeg: layer.isBase ? it.rotationDeg : [0, 0, 0],
-                              scale: layer.isBase ? it.scale : [1, 1, 1],
-                              puppetPose: layer.puppetPose,
-                              handPoses: layer.handPoses,
-                              expressionId,
-                              visemeId: layer.visemeId,
-                              faceParams: undefined,
-                            },
-                            'face',
-                            playheadRef.current,
-                            0.02
-                          );
-                        }
-                        return nextLayer;
-                      });
-                    }),
-                  }));
-                }
-                if (modifyContext?.kind === 'viseme') {
-                  setModifyContext({ ...modifyContext, expressionId });
-                } else if (activeCharacter) {
-                  setSelectedIds([activeCharacter.id]);
-                  setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
+                } else {
+                  setSelectedFaceRegion(null);
+                  setIsExpressionPresetMode(true);
                 }
               }}
               isExpressionPresetMode={isExpressionPresetMode}
               onTurnExpressionOff={() => {
-                setIsExpressionPresetMode(false);
                 if (activeCharacter) {
-                  handleUpdateSceneItem(activeCharacter.id, {
-                    expressionId: 'neutral',
-                    faceParams: undefined,
-                  });
+                  handleResetFaceToNeutral(activeCharacter.id);
+                } else {
+                  setIsExpressionPresetMode(false);
                 }
               }}
               selectedFaceRegion={selectedFaceRegion}
@@ -5503,6 +6329,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
                 }
               }}
+              onOpenVoiceStudio={handleOpenVoiceStudio}
               onSelectViseme={(visemeId) => {
                 if (activeCharacter) {
                   updateStoryScene((prev) => ({
@@ -5857,6 +6684,23 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             liveFaceCharName={activeCharacter?.name ?? 'Character'}
             liveFacePlayheadRef={playheadRef}
             liveFaceCaptureRef={liveFaceCaptureRef}
+            liveFaceTuning={liveFaceTuning}
+            liveFaceCalibration={liveFaceCalibration}
+            liveFaceRecenterNonce={liveFaceRecenterNonce}
+            onZeroLiveFaceNeutral={(baselines) => {
+              setLiveFaceCalibration((prev) => ({
+                baselines: { ...(prev?.baselines ?? {}), ...baselines },
+                peaks: { ...(prev?.peaks ?? {}) },
+                completedSteps: Array.from(new Set([...(prev?.completedSteps ?? []), 'neutral'])),
+                updatedAt: new Date().toISOString(),
+              }));
+            }}
+            onToggleLiveFaceLowLight={() =>
+              setLiveFaceTuning((prev) => ({
+                ...prev,
+                lowLightBoost: !prev.lowLightBoost,
+              }))
+            }
             onSetLiveFaceIsPlaying={setIsPlaying}
             onCloseLiveFaceCam={() => setLiveFaceCamOpen(false)}
             onCommitLiveFaceFrames={(
@@ -5983,7 +6827,45 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               playheadRef.current = cueTime;
               triggeredAudioThisLoopRef.current.clear();
               setPlayhead(cueTime);
+              const targetCharName =
+                sceneState.items.find((it) => it.id === charId)?.name ??
+                activeCharacter?.name ??
+                'Character';
+              setLastLiveFaceTake({
+                charId,
+                charName: targetCharName,
+                startTimeNorm: cueTime,
+                frameCount: frames.length,
+                hasVoice: Boolean(voiceRecording),
+              });
             }}
+            liveFaceReviewTake={lastLiveFaceTake}
+            onPlayLiveFaceReviewTake={() => {
+              if (!lastLiveFaceTake) return;
+              if (isPlaying) {
+                setIsPlaying(false);
+                playheadRef.current = lastLiveFaceTake.startTimeNorm;
+                triggeredAudioThisLoopRef.current.clear();
+                setPlayhead(lastLiveFaceTake.startTimeNorm);
+                return;
+              }
+              playheadRef.current = lastLiveFaceTake.startTimeNorm;
+              triggeredAudioThisLoopRef.current.clear();
+              setPlayhead(lastLiveFaceTake.startTimeNorm);
+              setIsPlaying(true);
+            }}
+            onRetakeLiveFaceTake={() => {
+              if (!lastLiveFaceTake) return;
+              setIsPlaying(false);
+              playheadRef.current = lastLiveFaceTake.startTimeNorm;
+              triggeredAudioThisLoopRef.current.clear();
+              setPlayhead(lastLiveFaceTake.startTimeNorm);
+              setSelectedIds([lastLiveFaceTake.charId]);
+              setModifyContext({ kind: 'sceneItem', itemId: lastLiveFaceTake.charId });
+              setLastLiveFaceTake(null);
+              setLiveFaceCamOpen(true);
+            }}
+            onDismissLiveFaceReviewTake={() => setLastLiveFaceTake(null)}
           />
 
           {!isPreviewMode && (
@@ -6033,6 +6915,13 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 );
               }}
               liveFaceCamOpen={liveFaceCamOpen}
+              liveFaceCaptureRef={liveFaceCaptureRef}
+              liveFaceTuning={liveFaceTuning}
+              liveFaceCalibration={liveFaceCalibration}
+              onChangeLiveFaceTuning={setLiveFaceTuning}
+              onChangeLiveFaceCalibration={setLiveFaceCalibration}
+              onOpenLiveFaceCam={() => setLiveFaceCamOpen(true)}
+              onRecenterLiveFaceHead={() => setLiveFaceRecenterNonce((n) => n + 1)}
               onToggleLiveFaceCam={() => setLiveFaceCamOpen((open) => !open)}
               onClearLiveFaceCamLayer={(charId) => {
                 updateStoryScene(
@@ -6073,6 +6962,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onAddAssetToScene={(asset) => handleAddAssetToScene(asset)}
               onApplyBackdrop={handleApplyBackdrop}
               onUpdateSceneItem={handleUpdateSceneItem}
+              onSelectCharacterExpression={handleApplyCharacterExpression}
+              onResetFaceToNeutral={handleResetFaceToNeutral}
               onKeyFaceExpression={(itemId, expressionId, faceParams) => {
                 const t = clampNum(Math.round(playheadRef.current * 1000) / 1000, 0, 1);
                 updateStoryScene(
@@ -6140,7 +7031,20 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   (prev) => {
                     const next = { ...(prev.customVisemeOverrides ?? {}) };
                     delete next[visemeId];
-                    return { ...prev, customVisemeOverrides: next };
+                    const targetCharId =
+                      modifyContext?.kind === 'viseme' && modifyContext.characterId
+                        ? modifyContext.characterId
+                        : activeCharacter?.id;
+                    return {
+                      ...prev,
+                      customVisemeOverrides: next,
+                      items: prev.items.map((it) => {
+                        if (it.id !== targetCharId || !it.characterVisemeDefaults) return it;
+                        const nextCharDef = { ...it.characterVisemeDefaults };
+                        delete nextCharDef[visemeId];
+                        return { ...it, characterVisemeDefaults: nextCharDef };
+                      }),
+                    };
                   },
                   { label: 'Reset Mouth Shape' }
                 );
@@ -6151,9 +7055,61 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   { label: 'Adjust Mouth Intensity', coalesceKey: 'story:visemeStrength' }
                 )
               }
-              onSaveVisemeOverride={() => {
-                updateStoryScene((prev) => ({ ...prev }), { label: 'Save Mouth Shape' });
+              onSaveVisemeOverride={(visemeId, shape) => {
+                const targetCharId =
+                  modifyContext?.kind === 'viseme' && modifyContext.characterId
+                    ? modifyContext.characterId
+                    : activeCharacter?.id;
+                const targetChar = targetCharId
+                  ? sceneState.items.find((i) => i.id === targetCharId) ?? activeCharacter
+                  : activeCharacter;
+                if (targetChar) {
+                  const updatedLib = buildCharacterPhonemeLibrary(
+                    targetChar,
+                    sceneState.customVisemeOverrides
+                  ).map((p) => (p.id === visemeId ? { ...p, shape: { ...shape } } : p));
+                  const charKey = getStoryCharacterVoiceKey(targetChar);
+                  saveLibraryAsDefault(updatedLib, charKey, targetChar.name);
+                  updateStoryScene(
+                    (prev) => {
+                      const nextSceneOverrides = { ...(prev.customVisemeOverrides ?? {}) };
+                      delete nextSceneOverrides[visemeId];
+                      return {
+                        ...prev,
+                        customVisemeOverrides: nextSceneOverrides,
+                        items: prev.items.map((it) =>
+                          it.id !== targetChar.id
+                            ? it
+                            : {
+                                ...it,
+                                characterVisemeDefaults: {
+                                  ...(it.characterVisemeDefaults ?? {}),
+                                  [visemeId]: { ...shape },
+                                },
+                              }
+                        ),
+                      };
+                    },
+                    { label: `Save Default Phoneme (${visemeId}) for ${targetChar.name}` }
+                  );
+                } else {
+                  updateStoryScene((prev) => ({ ...prev }), { label: 'Save Mouth Shape' });
+                }
               }}
+              onOpenVoiceStudio={handleOpenVoiceStudio}
+              onCloseVoiceStudio={() => {
+                if (activeCharacter) {
+                  setModifyContext({ kind: 'sceneItem', itemId: activeCharacter.id });
+                } else {
+                  setModifyContext(null);
+                }
+              }}
+              onInsertSpeechClip={handleInsertSpeechClip}
+              onUpdateTimelineChipPhoneme={handleUpdateTimelineChipPhoneme}
+              onUpdateTimelineChipShape={handleUpdateTimelineChipShape}
+              onResetTimelineChipShape={handleResetTimelineChipShape}
+              onSplitTimelineChip={handleSplitTimelineChip}
+              onDeleteTimelineChip={handleDeleteTimelineChip}
               onBakePropPhysics={handleBakePropPhysics}
               onSmoothItemPath={handleSmoothItemPath}
               onUpdateMotionStep={handleUpdateMotionStep}
@@ -6323,6 +7279,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               }}
             />
           )}
+          {!isPreviewMode && <StoryHoverHelpOverlay />}
         </div>
 
         {/* Full-Width Drag-Resizable Bottom 3-Track Timeline & Curve Editor */}
@@ -6346,12 +7303,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onUndo={store.undo}
             onRedo={store.redo}
             onTogglePlay={() => {
+              stopAudioScrubGrain();
               setIsPreviewingStoryboardShot(false);
               setViewportPreviewSource('main');
               if (!isPlaying && playhead >= 0.99) setPlayhead(0);
               setIsPlaying((p) => !p);
             }}
             onStop={() => {
+              stopAudioScrubGrain();
               setIsPreviewingStoryboardShot(false);
               setViewportPreviewSource('main');
               setIsPlaying(false);
@@ -6363,6 +7322,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               setViewportPreviewSource('main');
               setIsPlaying(false);
               setPlayhead(t);
+              if (audioScrubEnabled) {
+                playStoryAudioScrubGrain(sceneState, t);
+              }
             }}
             onToggleLoop={() =>
               updateStoryScene((prev) => ({ ...prev, loop: !prev.loop }), { label: 'Toggle Loop' })
@@ -6419,6 +7381,18 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               }
             }}
             onUpdateLayerKeyframes={handleUpdateLayerKeyframes}
+            audioScrubEnabled={audioScrubEnabled}
+            onToggleAudioScrub={() => {
+              setAudioScrubEnabled((prev) => {
+                if (prev) stopAudioScrubGrain();
+                return !prev;
+              });
+            }}
+            onMoveSpeechClip={handleMoveSpeechClip}
+            onDeleteSpeechClip={handleDeleteSpeechClip}
+            onUpdateSpeechClipWords={handleUpdateSpeechClipWords}
+            onGenerateSpeechClipReactions={handleGenerateSpeechClipReactions}
+            onSelectTimelinePhoneme={handleSelectTimelinePhoneme}
           />
         )}
 
@@ -6454,5 +7428,6 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         )}
       </div>
     </div>
+    </StoryToolHelpProvider>
   );
 };

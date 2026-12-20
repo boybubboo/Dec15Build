@@ -2,6 +2,11 @@ import React, { useMemo, useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
 import type { FaceParams, MouthShape } from '../../three/animation/voiceDirector';
+import type {
+  LiveFaceCalibrationProfile,
+  LiveFaceCaptureFrame,
+  LiveFaceRigTuning,
+} from '../../three/facialRig/gnmFaceTracker';
 import {
   FACE_REGION_META,
   type StoryFaceRegion,
@@ -11,6 +16,7 @@ import {
   type HeadPuppetSettings,
 } from './rightPanel/StoryRightFaceStudio';
 import { StoryRightStoryboardShotSection } from './rightPanel/StoryRightStoryboardShotSection';
+import { StoryRightVoiceStudio } from './rightPanel/StoryRightVoiceStudio';
 import { SpringBoneModifyInspector } from './springBones/SpringBoneModifyInspector';
 import type {
   CustomMotionPreset,
@@ -36,9 +42,11 @@ import type {
   StorySceneItem,
   StorySceneKeyframe,
   StorySceneState,
+  StorySpeechTrackClip,
   StorySpringBoneChain,
   StoryStoryboardShot,
   StoryTransformTool,
+  StoryVoiceSourceKind,
 } from '../../types/maker';
 import { useAudioLibrary } from '../../utils/audio/useAudioLibrary';
 import { EMBOSSED_PANEL_CLASS } from '../world/DrawnWorldIcons';
@@ -111,6 +119,8 @@ interface StoryRightPanelProps {
   onAddAssetToScene: (asset: StoryAssetPreviewTarget) => void;
   onApplyBackdrop: (backdropId: string) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
+  onSelectCharacterExpression?: (charId: string, expressionId: string) => void;
+  onResetFaceToNeutral?: (charId: string) => void;
   onKeyFaceExpression?: (
     itemId: string,
     expressionId: string,
@@ -139,7 +149,47 @@ interface StoryRightPanelProps {
   onUpdateVisemeOverride: (visemeId: string, patch: Partial<MouthShape>) => void;
   onResetVisemeOverride: (visemeId: string) => void;
   onChangeVisemeStrength: (strength: number) => void;
-  onSaveVisemeOverride: (visemeId: string) => void;
+  onSaveVisemeOverride: (visemeId: string, shape: MouthShape) => void;
+  onOpenVoiceStudio?: (mode: StoryVoiceSourceKind, charId: string) => void;
+  onCloseVoiceStudio?: () => void;
+  onInsertSpeechClip?: (
+    charId: string,
+    clip: StorySpeechTrackClip,
+    mode: 'voiceOnly' | 'phonemesOnly' | 'voiceAndPhonemes',
+    options?: { autoReactFace?: boolean; audioEnv?: Float32Array | null }
+  ) => void;
+  onUpdateTimelineChipPhoneme?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string,
+    nextPhonemeId: string
+  ) => void;
+  onUpdateTimelineChipShape?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string,
+    patch: Partial<MouthShape>
+  ) => void;
+  onResetTimelineChipShape?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string
+  ) => void;
+  onSplitTimelineChip?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string
+  ) => void;
+  onDeleteTimelineChip?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string
+  ) => void;
   onBakePropPhysics: (itemId: string) => void;
   onSmoothItemPath: (itemId: string, strength: number) => void;
   onUpdateMotionStep: (
@@ -212,6 +262,13 @@ interface StoryRightPanelProps {
   shaftHandleMode?: StoryLightShaftHandleMode;
   onChangeShaftHandleMode?: (mode: StoryLightShaftHandleMode) => void;
   liveFaceCamOpen?: boolean;
+  liveFaceCaptureRef?: React.MutableRefObject<LiveFaceCaptureFrame | null>;
+  liveFaceTuning?: LiveFaceRigTuning;
+  liveFaceCalibration?: LiveFaceCalibrationProfile | null;
+  onChangeLiveFaceTuning?: (next: LiveFaceRigTuning) => void;
+  onChangeLiveFaceCalibration?: (next: LiveFaceCalibrationProfile | null) => void;
+  onOpenLiveFaceCam?: () => void;
+  onRecenterLiveFaceHead?: () => void;
   onToggleLiveFaceCam?: () => void;
   onClearLiveFaceCamLayer?: (charId: string) => void;
   onSelectLightShaft?: (shaftId: string) => void;
@@ -290,6 +347,8 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onAddAssetToScene,
   onApplyBackdrop,
   onUpdateSceneItem,
+  onSelectCharacterExpression,
+  onResetFaceToNeutral,
   onKeyFaceExpression,
   onUpdateLight,
   onUpdateCamera,
@@ -305,6 +364,14 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onResetVisemeOverride,
   onChangeVisemeStrength,
   onSaveVisemeOverride,
+  onOpenVoiceStudio,
+  onCloseVoiceStudio,
+  onInsertSpeechClip,
+  onUpdateTimelineChipPhoneme,
+  onUpdateTimelineChipShape,
+  onResetTimelineChipShape,
+  onSplitTimelineChip,
+  onDeleteTimelineChip,
   onBakePropPhysics,
   onSmoothItemPath,
   onUpdateMotionStep,
@@ -365,6 +432,13 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   shaftHandleMode = 'whole',
   onChangeShaftHandleMode,
   liveFaceCamOpen = false,
+  liveFaceCaptureRef,
+  liveFaceTuning,
+  liveFaceCalibration = null,
+  onChangeLiveFaceTuning,
+  onChangeLiveFaceCalibration,
+  onOpenLiveFaceCam,
+  onRecenterLiveFaceHead,
   onToggleLiveFaceCam,
   onClearLiveFaceCamLayer,
   onSelectLightShaft,
@@ -480,6 +554,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
     isFaceTabActive &&
     Boolean(activeCharacter) &&
     resolvedContext?.kind !== 'viseme' &&
+    resolvedContext?.kind !== 'voiceStudio' &&
     resolvedContext?.kind !== 'renderSettings';
 
   const contextHeaderLabel = useMemo((): { name: string; type: string } => {
@@ -521,7 +596,17 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         return { name: resolvedContext.preset.label, type: 'Motion Clip' };
       case 'viseme': {
         const vDef = STORY_VISEME_CHART.find((v) => v.id === resolvedContext.visemeId);
-        return { name: vDef?.label ?? 'Mouth Shape', type: 'Viseme' };
+        return { name: vDef?.label ?? 'Mouth Shape', type: 'Phoneme / Viseme' };
+      }
+      case 'voiceStudio': {
+        const target = sceneState.items.find((i) => i.id === resolvedContext.characterId) ?? activeCharacter;
+        const modeLabel =
+          resolvedContext.mode === 'record'
+            ? 'Record Voice'
+            : resolvedContext.mode === 'upload'
+            ? 'Upload Voice'
+            : 'Google Gemini TTS';
+        return { name: target?.name ?? 'Character Voice', type: modeLabel };
       }
       case 'puppetPart': {
         const pDef = STORY_PUPPET_PARTS.find((p) => p.id === resolvedContext.part);
@@ -604,6 +689,13 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             onToggleRecordHeadPuppet={onToggleRecordHeadPuppet}
             onClearHeadPuppetLayer={onClearHeadPuppetLayer}
             liveFaceCamOpen={liveFaceCamOpen}
+            liveFaceCaptureRef={liveFaceCaptureRef}
+            liveFaceTuning={liveFaceTuning}
+            liveFaceCalibration={liveFaceCalibration}
+            onChangeLiveFaceTuning={onChangeLiveFaceTuning}
+            onChangeLiveFaceCalibration={onChangeLiveFaceCalibration}
+            onOpenLiveFaceCam={onOpenLiveFaceCam}
+            onRecenterLiveFaceHead={onRecenterLiveFaceHead}
             onToggleLiveFaceCam={onToggleLiveFaceCam}
             onClearLiveFaceCamLayer={onClearLiveFaceCamLayer}
             onSelectFaceRegion={onSelectFaceRegion}
@@ -633,6 +725,8 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                   smoothStrength={smoothStrength}
                   onChangeSmoothStrength={setSmoothStrength}
                   onUpdateSceneItem={onUpdateSceneItem}
+                  onSelectCharacterExpression={onSelectCharacterExpression}
+                  onResetFaceToNeutral={onResetFaceToNeutral}
                   onSelectPuppetPart={onSelectPuppetPart}
                   onUpdateHandPose={onUpdateHandPose}
                   onBakePropPhysics={onBakePropPhysics}
@@ -707,15 +801,51 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
           )
         )}
 
+        {resolvedContext?.kind === 'voiceStudio' && (() => {
+          const voiceChar =
+            sceneState.items.find((i) => i.id === resolvedContext.characterId) ?? activeCharacter;
+          if (!voiceChar || !onInsertSpeechClip) return null;
+          return (
+            <StoryRightVoiceStudio
+              mode={resolvedContext.mode}
+              character={voiceChar}
+              playhead={playhead}
+              sceneDuration={sceneState.duration}
+              onChangeMode={(nextMode) => onOpenVoiceStudio?.(nextMode, voiceChar.id)}
+              onCloseToFaceRig={() => onCloseVoiceStudio?.()}
+              onUpdateCharacter={onUpdateSceneItem}
+              onInsertSpeechClip={onInsertSpeechClip}
+            />
+          );
+        })()}
+
         {resolvedContext?.kind === 'viseme' && (
           <StoryRightVisemeSection
             sceneState={sceneState}
             visemeId={resolvedContext.visemeId}
             activeCharacter={activeCharacter}
+            timelinePhonemeRef={
+              resolvedContext.speechClipId &&
+              resolvedContext.wordId &&
+              resolvedContext.chipId &&
+              resolvedContext.characterId
+                ? {
+                    characterId: resolvedContext.characterId,
+                    speechClipId: resolvedContext.speechClipId,
+                    wordId: resolvedContext.wordId,
+                    chipId: resolvedContext.chipId,
+                  }
+                : null
+            }
             onUpdateVisemeOverride={onUpdateVisemeOverride}
             onResetVisemeOverride={onResetVisemeOverride}
             onChangeVisemeStrength={onChangeVisemeStrength}
             onSaveVisemeOverride={onSaveVisemeOverride}
+            onUpdateTimelineChipPhoneme={onUpdateTimelineChipPhoneme}
+            onUpdateTimelineChipShape={onUpdateTimelineChipShape}
+            onResetTimelineChipShape={onResetTimelineChipShape}
+            onSplitTimelineChip={onSplitTimelineChip}
+            onDeleteTimelineChip={onDeleteTimelineChip}
           />
         )}
 

@@ -1,5 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crosshair, Eye, EyeOff, Lightbulb, LightbulbOff, Move, RotateCw, Sun } from 'lucide-react';
+import {
+  Crosshair,
+  Eye,
+  EyeOff,
+  Lightbulb,
+  LightbulbOff,
+  Move,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Square,
+  Sun,
+  X,
+} from 'lucide-react';
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -42,6 +55,7 @@ import {
   resolveStudioCustomAnimationsAndDefaults,
   type StudioActorRuntime,
 } from '../../three/animation/universalMotionAdapter';
+import { applySculptDataToObject } from '../../three/sculpt/sculptEngine';
 import {
   DEFAULT_FACE,
   getPhoneme,
@@ -105,12 +119,14 @@ import {
 import type { StoryAnimPreviewState } from './rightPanel/StoryAnimationImportInspector';
 import type { StoryMixPreviewState } from './rightPanel/StoryMotionMixerPanel';
 import {
+  buildCharacterPhonemeLibrary,
   buildDialoguePerformanceTrack,
   clampNum,
   computeStoryFrameRect,
   EMPTY_PUPPET_JOINT_POSE,
   estimateDialogueDurationSec,
   evaluateDialoguePerformanceAtSec,
+  evaluateSpeechClipsAtSec,
   hasActiveCinemaPostEffects,
   makeStoryPreviewLevelEntity,
   resolveStoryCinemaSettings,
@@ -137,7 +153,11 @@ import {
   type RecordedLiveFaceFrame,
   type RecordedLiveFaceVoice,
 } from './StoryLiveFaceCamOverlay';
-import type { LiveFaceCaptureFrame } from '../../three/facialRig/gnmFaceTracker';
+import type {
+  LiveFaceCalibrationProfile,
+  LiveFaceCaptureFrame,
+  LiveFaceRigTuning,
+} from '../../three/facialRig/gnmFaceTracker';
 import {
   applyStoryCharacterCinemaPhysicalProps,
   syncStoryCharacterIsolatedLights,
@@ -333,6 +353,11 @@ interface StoryViewport3DProps {
   liveFaceCharName?: string;
   liveFacePlayheadRef?: React.MutableRefObject<number>;
   liveFaceCaptureRef?: React.MutableRefObject<LiveFaceCaptureFrame | null>;
+  liveFaceTuning?: LiveFaceRigTuning;
+  liveFaceCalibration?: LiveFaceCalibrationProfile | null;
+  liveFaceRecenterNonce?: number;
+  onZeroLiveFaceNeutral?: (baselines: Record<string, number>) => void;
+  onToggleLiveFaceLowLight?: () => void;
   onSetLiveFaceIsPlaying?: (playing: boolean) => void;
   onCommitLiveFaceFrames?: (
     charId: string,
@@ -340,6 +365,14 @@ interface StoryViewport3DProps {
     voiceRecording?: RecordedLiveFaceVoice
   ) => void;
   onCloseLiveFaceCam?: () => void;
+  liveFaceReviewTake?: {
+    charName: string;
+    hasVoice: boolean;
+    frameCount: number;
+  } | null;
+  onPlayLiveFaceReviewTake?: () => void;
+  onRetakeLiveFaceTake?: () => void;
+  onDismissLiveFaceReviewTake?: () => void;
   storyAnimPreview?: StoryAnimPreviewState | null;
   storyMixPreview?: StoryMixPreviewState | null;
 }
@@ -1552,9 +1585,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   liveFaceCharName = 'Character',
   liveFacePlayheadRef,
   liveFaceCaptureRef,
+  liveFaceTuning,
+  liveFaceCalibration = null,
+  liveFaceRecenterNonce = 0,
+  onZeroLiveFaceNeutral,
+  onToggleLiveFaceLowLight,
   onSetLiveFaceIsPlaying,
   onCommitLiveFaceFrames,
   onCloseLiveFaceCam,
+  liveFaceReviewTake = null,
+  onPlayLiveFaceReviewTake,
+  onRetakeLiveFaceTake,
+  onDismissLiveFaceReviewTake,
   storyAnimPreview = null,
   storyMixPreview = null,
 }) => {
@@ -5317,6 +5359,20 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               let speechHeadRoll = 0;
               let speechBrowMod = 0;
 
+              const charPhonemeLib = buildCharacterPhonemeLibrary(
+                item,
+                cur.sceneState.customVisemeOverrides
+              );
+              const activeSpeechEval =
+                item.speechClips && item.speechClips.length > 0
+                  ? evaluateSpeechClipsAtSec(
+                      item.speechClips,
+                      showTimeSec,
+                      cur.sceneState.duration,
+                      charPhonemeLib
+                    )
+                  : null;
+
               if (cur.speakingTargetId === item.id && cur.speakingMouth) {
                 mouthShape = { ...NEUTRAL_MOUTH, ...cur.speakingMouth };
                 isSpeaking = true;
@@ -5326,15 +5382,31 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   speechHeadRoll = cur.speakingMeta.headRollMod;
                   speechBrowMod = cur.speakingMeta.browRaiseMod;
                 }
+              } else if (activeSpeechEval && activeSpeechEval.speaking) {
+                mouthShape = activeSpeechEval.mouth;
+                isSpeaking = true;
+                if (life.enabled && life.dialogueHeadMotion && cur.isPlaying) {
+                  speechHeadPitch = activeSpeechEval.headPitchMod;
+                  speechHeadYaw = activeSpeechEval.headYawMod;
+                  speechHeadRoll = activeSpeechEval.headRollMod;
+                  speechBrowMod = activeSpeechEval.browRaiseMod;
+                }
               } else if (evalMotion.visemeId && evalMotion.visemeId !== 'rest') {
                 const vDef = STORY_VISEME_CHART.find((v) => v.id === evalMotion.visemeId);
-                const base = vDef ? getPhoneme(vDef.phonemeId).shape : NEUTRAL_MOUTH;
-                const customOverride = cur.sceneState.customVisemeOverrides?.[evalMotion.visemeId] ?? {};
-                mouthShape = { ...NEUTRAL_MOUTH, ...base, ...customOverride };
+                const fromLib = vDef
+                  ? charPhonemeLib.find((p) => p.id === vDef.phonemeId)?.shape ??
+                    getPhoneme(vDef.phonemeId).shape
+                  : NEUTRAL_MOUTH;
+                mouthShape = { ...NEUTRAL_MOUTH, ...fromLib };
                 isSpeaking = true;
               } else if (evalMotion.mouthShape) {
                 mouthShape = { ...NEUTRAL_MOUTH, ...evalMotion.mouthShape };
-                isSpeaking = true;
+                isSpeaking =
+                  (mouthShape.jawBoneAmount ?? 0) > 0.015 ||
+                  (mouthShape.openAh ?? 0) > 0.015 ||
+                  (mouthShape.roundOo ?? 0) > 0.15 ||
+                  (mouthShape.pursed ?? 0) > 0.15 ||
+                  (mouthShape.tongueOut ?? 0) > 0.05;
               } else if (item.dialogueText && item.dialogueText.trim()) {
                 const diagStartNorm = item.dialogueStartNorm ?? 0.04;
                 const diagDurSec =
@@ -5371,11 +5443,16 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 }
               }
 
-              if (!isSpeaking && cur.sceneState.customVisemeOverrides?.rest) {
-                mouthShape = {
-                  ...NEUTRAL_MOUTH,
-                  ...cur.sceneState.customVisemeOverrides.rest,
-                };
+              if (!isSpeaking) {
+                const restFromLib = charPhonemeLib.find((p) => p.id === 'rest')?.shape;
+                if (restFromLib) {
+                  mouthShape = { ...NEUTRAL_MOUTH, ...restFromLib };
+                } else if (cur.sceneState.customVisemeOverrides?.rest) {
+                  mouthShape = {
+                    ...NEUTRAL_MOUTH,
+                    ...cur.sceneState.customVisemeOverrides.rest,
+                  };
+                }
               }
 
               // Subtle deterministic eye saccades (realistic quick fixations)
@@ -5507,7 +5584,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               if (liveCap) {
                 Object.assign(faceParams, liveCap.faceParams);
                 mouthShape = { ...NEUTRAL_MOUTH, ...liveCap.mouthShape };
-                isSpeaking = true;
+                isSpeaking =
+                  (mouthShape.jawBoneAmount ?? 0) > 0.015 ||
+                  (mouthShape.openAh ?? 0) > 0.015 ||
+                  (mouthShape.roundOo ?? 0) > 0.15 ||
+                  (mouthShape.pursed ?? 0) > 0.15 ||
+                  (mouthShape.tongueOut ?? 0) > 0.05;
               }
 
               const frame: VoiceOverrideFrame = {
@@ -8002,7 +8084,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 customAssets
               )
             : null;
-        const sig = `${item.kind}|${JSON.stringify(item.actorTarget ?? null)}|${item.customAssetId ?? ''}|${assetId ?? ''}|${item.entityKind ?? ''}|${meta?.createdAt ?? ''}|${meta?.byteSize ?? ''}|${meta?.defaultScale ?? ''}|${meta?.groundOffset ?? ''}`;
+        const effectiveSculpt = meta?.sculptData ?? item.sculptData;
+        const sig = `${item.kind}|${JSON.stringify(item.actorTarget ?? null)}|${item.customAssetId ?? ''}|${assetId ?? ''}|${item.entityKind ?? ''}|${meta?.createdAt ?? ''}|${meta?.byteSize ?? ''}|${meta?.defaultScale ?? ''}|${meta?.groundOffset ?? ''}|${effectiveSculpt?.updatedAt ?? ''}|${effectiveSculpt?.layerVisible ?? true}|${effectiveSculpt?.layerStrength ?? 1}`;
         const rigSig = meta?.rigSettings
           ? JSON.stringify(meta.rigSettings)
           : project?.heroHandGesturePresets &&
@@ -8097,6 +8180,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             }
             built.instance.setAction(item.animSlot, 0);
             upgradeStoryCharacterCinemaMaterials(built.instance.group);
+            if (effectiveSculpt) {
+              applySculptDataToObject(built.instance.group, effectiveSculpt);
+            }
             root.add(built.instance.group);
           }
         } else if (item.kind === 'object') {
@@ -8120,7 +8206,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               )
             );
           }
-          if (objMesh) root.add(objMesh);
+          if (objMesh) {
+            if (effectiveSculpt) {
+              applySculptDataToObject(objMesh, effectiveSculpt);
+            }
+            root.add(objMesh);
+          }
         }
 
         if (cancelled) return;
@@ -8883,9 +8974,78 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             liveFaceCaptureRef={liveFaceCaptureRef}
             onSetIsPlaying={onSetLiveFaceIsPlaying}
             onCommitRecordedFrames={onCommitLiveFaceFrames}
+            tuning={liveFaceTuning}
+            calibration={liveFaceCalibration}
+            recenterRequestNonce={liveFaceRecenterNonce}
+            onZeroNeutralFace={onZeroLiveFaceNeutral}
+            onToggleLowLightBoost={onToggleLiveFaceLowLight}
             onClose={onCloseLiveFaceCam}
           />
         )}
+      {!isPreviewMode && !liveFaceCamOpen && liveFaceReviewTake && (
+        <div
+          aria-label="Review Live Face Take"
+          className={`pointer-events-auto absolute ${
+            hudSelectedShaft || hudSelectedLight ? 'bottom-16' : 'bottom-3'
+          } left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0A1710]/92 backdrop-blur-md border border-[#387551] shadow-[0_10px_28px_rgba(0,0,0,0.48)] text-[#F3F5FA]`}
+        >
+          <span className="w-2 h-2 rounded-full bg-[#22C55E] shadow-[0_0_8px_#22C55E] shrink-0" />
+          <span className="text-[11px] font-bold text-[#E7F4EB] whitespace-nowrap">
+            {liveFaceReviewTake.charName} ·{' '}
+            <span className="text-[#86EFAC]">
+              {liveFaceReviewTake.hasVoice ? 'Face + Voice saved' : 'Face take saved'}
+            </span>
+          </span>
+
+          {onPlayLiveFaceReviewTake && (
+            <button
+              type="button"
+              onClick={onPlayLiveFaceReviewTake}
+              className={`h-7 px-2.5 rounded-lg text-[11px] font-black inline-flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
+                isPlaying
+                  ? 'bg-[#EF4444] hover:bg-[#DC2626] text-white border-[#FCA5A5]'
+                  : 'bg-[#22C55E] hover:bg-[#16A34A] text-[#052010] border-[#86EFAC]'
+              }`}
+            >
+              {isPlaying ? (
+                <>
+                  <Square size={10} fill="currentColor" />
+                  <span>Stop</span>
+                </>
+              ) : (
+                <>
+                  <Play size={10} fill="currentColor" />
+                  <span>Play Take</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {onRetakeLiveFaceTake && (
+            <button
+              type="button"
+              onClick={onRetakeLiveFaceTake}
+              title="Reopen Live Face Cam at the start of this take"
+              className="h-7 px-2.5 rounded-lg bg-[#14291D] hover:bg-[#1C3828] border border-[#365B43] hover:border-[#F3C454] text-[#F3C454] text-[11px] font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+            >
+              <RotateCcw size={11} />
+              <span>Retake</span>
+            </button>
+          )}
+
+          {onDismissLiveFaceReviewTake && (
+            <button
+              type="button"
+              onClick={onDismissLiveFaceReviewTake}
+              title="Dismiss"
+              aria-label="Dismiss review take bar"
+              className="p-1 rounded-md text-[#8FB39C] hover:text-white hover:bg-[#1A3525] transition-colors shrink-0"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

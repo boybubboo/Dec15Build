@@ -8,6 +8,7 @@ import {
   OrbitControls,
 } from 'three/addons/controls/OrbitControls.js';
 import { attachCursorMagnify } from '../../three/cursorMagnify';
+import { applySculptDataToObject } from '../../three/sculpt/sculptEngine';
 import {
   Bone,
   Camera,
@@ -1134,6 +1135,12 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       }
       disposeObject3D(st.charHolder);
       st.charHolder.clear();
+      const savedAsset = editingAssetId
+        ? store.customAssets.find((a) => a.id === editingAssetId)
+        : undefined;
+      if (savedAsset?.sculptData) {
+        applySculptDataToObject(built.root, savedAsset.sculptData);
+      }
       st.charHolder.add(built.root);
 
       if (!initialCamAppliedRef.current) {
@@ -1161,9 +1168,6 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
 
       const info = inspectModelSkeleton(built.root);
       const baseDefaults = createDefaultRigSettings(info, false);
-      const savedAsset = editingAssetId
-        ? store.customAssets.find((a) => a.id === editingAssetId)
-        : undefined;
       const savedRig = savedAsset?.rigSettings;
       const rigSettings = computeCharacterMakerRigSettings(
         doc,

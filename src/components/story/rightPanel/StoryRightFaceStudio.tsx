@@ -19,6 +19,11 @@ import {
   type FaceParams,
 } from '../../../three/animation/voiceDirector';
 import { PROCEDURAL_TEETH_STYLE_OPTIONS } from '../../../three/facialRig/proceduralFaceRig';
+import type {
+  LiveFaceCalibrationProfile,
+  LiveFaceCaptureFrame,
+  LiveFaceRigTuning,
+} from '../../../three/facialRig/gnmFaceTracker';
 import type { ProceduralTeethStyle } from '../../../types/motion';
 import type {
   StoryFaceHeadPose,
@@ -43,6 +48,7 @@ import {
   StoryFacePinControllers,
 } from './StoryFacePinControllers';
 import { SliderNumericPair } from './StoryRightShared';
+import { StoryLiveFaceRigPanel } from './StoryLiveFaceRigPanel';
 
 interface FaceSliderSpec {
   key: keyof FaceParams;
@@ -169,6 +175,13 @@ interface StoryRightFaceStudioProps {
   onToggleRecordHeadPuppet?: () => void;
   onClearHeadPuppetLayer?: (charId: string) => void;
   liveFaceCamOpen?: boolean;
+  liveFaceCaptureRef?: React.MutableRefObject<LiveFaceCaptureFrame | null>;
+  liveFaceTuning?: LiveFaceRigTuning;
+  liveFaceCalibration?: LiveFaceCalibrationProfile | null;
+  onChangeLiveFaceTuning?: (next: LiveFaceRigTuning) => void;
+  onChangeLiveFaceCalibration?: (next: LiveFaceCalibrationProfile | null) => void;
+  onOpenLiveFaceCam?: () => void;
+  onRecenterLiveFaceHead?: () => void;
   onToggleLiveFaceCam?: () => void;
   onClearLiveFaceCamLayer?: (charId: string) => void;
   onSelectFaceRegion?: (region: StoryFaceRegion | null) => void;
@@ -197,6 +210,13 @@ export const StoryRightFaceStudio: React.FC<StoryRightFaceStudioProps> = ({
   onToggleRecordHeadPuppet,
   onClearHeadPuppetLayer,
   liveFaceCamOpen = false,
+  liveFaceCaptureRef,
+  liveFaceTuning,
+  liveFaceCalibration = null,
+  onChangeLiveFaceTuning,
+  onChangeLiveFaceCalibration,
+  onOpenLiveFaceCam,
+  onRecenterLiveFaceHead,
   onToggleLiveFaceCam,
   onClearLiveFaceCamLayer,
   onSelectFaceRegion,
@@ -497,6 +517,29 @@ export const StoryRightFaceStudio: React.FC<StoryRightFaceStudioProps> = ({
             )}
         </div>
       )}
+
+      {/* Live Face Rig Signal Readouts, Per-Part Exaggeration/Sensitivity/Resting Bias & Guided Calibration */}
+      {liveFaceCaptureRef &&
+        liveFaceTuning &&
+        onChangeLiveFaceTuning &&
+        onChangeLiveFaceCalibration && (
+          <StoryLiveFaceRigPanel
+            liveFaceCamOpen={liveFaceCamOpen}
+            liveFaceCaptureRef={liveFaceCaptureRef}
+            tuning={liveFaceTuning}
+            calibration={liveFaceCalibration}
+            onChangeTuning={onChangeLiveFaceTuning}
+            onChangeCalibration={onChangeLiveFaceCalibration}
+            onOpenLiveFaceCam={() => {
+              if (onOpenLiveFaceCam) {
+                onOpenLiveFaceCam();
+              } else if (!liveFaceCamOpen) {
+                onToggleLiveFaceCam?.();
+              }
+            }}
+            onRecenterHeadPose={onRecenterLiveFaceHead}
+          />
+        )}
 
       {/* MODE A: Pure Face Part Selected from Mannequin (NO Expression Preset pollution!) */}
       {selectedFaceRegion && (activeRegionSpecs.length > 0 || isHeadRegion || isUpperTeeth || isLowerTeeth) ? (

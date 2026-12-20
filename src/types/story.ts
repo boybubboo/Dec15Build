@@ -5,7 +5,43 @@ import type {
   MotionActorTarget,
 } from './maker';
 import type { ProceduralTeethStyle } from './motion';
-import type { FaceParams, MouthShape } from '../three/animation/voiceDirector';
+import type { DialogueWord, FaceParams, MouthShape } from '../three/animation/voiceDirector';
+import type { SculptAssetData } from './sculpt';
+
+export type StoryVoiceSourceKind = 'record' | 'upload' | 'tts';
+
+export interface StoryVoiceTake {
+  id: string;
+  name: string;
+  source: StoryVoiceSourceKind;
+  audioClipId?: string;
+  durationSec: number;
+  transcript: string;
+  createdAt: string;
+  ttsVoice?: string;
+  ttsStyle?: string;
+}
+
+export interface StorySpeechTrackClip {
+  id: string;
+  characterId: string;
+  name: string;
+  source: StoryVoiceSourceKind;
+  /** Audio clip stored in Audio Vault (present when audio is inserted) */
+  audioClipId?: string;
+  /** Normalized start position on the Story timeline (0..0.98) */
+  startTimeNorm: number;
+  /** Playback duration in seconds */
+  durationSec: number;
+  /** Full dialogue text */
+  dialogueText: string;
+  /** Word + phoneme/viseme breakdown aligned under the audio */
+  words: DialogueWord[];
+  /** Volume 0..1 */
+  volume?: number;
+  /** Mute audio while keeping visemes active */
+  muted?: boolean;
+}
 
 export type StoryPbrChannelId =
   | 'map'
@@ -602,6 +638,12 @@ export interface StorySceneItem {
   speechAudioClipId?: string;
   dialogueStartNorm?: number;
   dialogueDurationNorm?: number;
+  /** Saved recorded, uploaded, and TTS voice takes & transcriptions for this character */
+  voiceTakes?: StoryVoiceTake[];
+  /** Multi-clip speech & phoneme/viseme tracks placed on the Audio & Speech timeline row */
+  speechClips?: StorySpeechTrackClip[];
+  /** Per-character custom phoneme/viseme default shapes saved for this character's pronunciation */
+  characterVisemeDefaults?: Record<string, Partial<MouthShape>>;
   /** Natural eye saccades, auto-blinking, subtle breathing, look-at target, and speech emphasis */
   livingLife?: StoryLivingLifeSettings;
   /** Puppet manipulation state */
@@ -626,6 +668,8 @@ export interface StorySceneItem {
   clipDuration: number; // normalized 0.05..1
   loop: boolean;
   volume: number; // 0..1 for audio items
+  /** Optional non-destructive sculpt layer synced from Sculpt Studio */
+  sculptData?: SculptAssetData;
   keyframes: StorySceneKeyframe[];
 }
 

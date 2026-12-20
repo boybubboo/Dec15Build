@@ -5,6 +5,7 @@ import type {
   StorySceneItem,
   StorySceneKeyframe,
   StorySceneState,
+  StorySpeechTrackClip,
 } from '../../types/maker';
 import { clampNum, resolveMotionChainSpans } from './storyHelpers';
 import { commitLayerPatchToItem, getActiveTargetLayer } from './storyLayerCurveHelpers';
@@ -13,6 +14,7 @@ export type TimelineSelectableTarget =
   | { kind: 'motionClip'; itemId: string; stepId: string }
   | { kind: 'keyframe'; itemId: string; keyframeId: string }
   | { kind: 'audioClip'; itemId: string }
+  | { kind: 'speechClip'; charId: string; clipId: string }
   | { kind: 'cameraLookCue'; cueId: string }
   | { kind: 'beat'; beatId: string };
 
@@ -25,6 +27,12 @@ export interface ClipboardMotionClip {
 
 export interface ClipboardAudioClip {
   item: StorySceneItem;
+  relStart: number;
+}
+
+export interface ClipboardSpeechClip {
+  sourceCharId: string;
+  clip: StorySpeechTrackClip;
   relStart: number;
 }
 
@@ -48,6 +56,7 @@ export interface StoryTimelineClipboard {
   anchorNorm: number;
   motionClips: ClipboardMotionClip[];
   audioClips: ClipboardAudioClip[];
+  speechClips: ClipboardSpeechClip[];
   keyframes: ClipboardKeyframe[];
   cues: ClipboardCameraLookCue[];
   beats: ClipboardBeat[];
@@ -61,6 +70,8 @@ export function timelineTargetKey(target: TimelineSelectableTarget): string {
       return `keyframe:${target.itemId}:${target.keyframeId}`;
     case 'audioClip':
       return `audioClip:${target.itemId}`;
+    case 'speechClip':
+      return `speechClip:${target.charId}:${target.clipId}`;
     case 'cameraLookCue':
       return `cameraLookCue:${target.cueId}`;
     case 'beat':
@@ -95,6 +106,10 @@ export function filterExistingTimelineTargets(
     if (t.kind === 'audioClip') {
       return scene.items.some((i) => i.id === t.itemId && i.kind === 'audio');
     }
+    if (t.kind === 'speechClip') {
+      const charItem = scene.items.find((i) => i.id === t.charId && i.kind === 'character');
+      return Boolean(charItem?.speechClips?.some((sc) => sc.id === t.clipId));
+    }
     if (t.kind === 'keyframe') {
       const item = scene.items.find((i) => i.id === t.itemId);
       if (!item) return false;
@@ -119,6 +134,7 @@ export function clipboardItemCount(clipboard: StoryTimelineClipboard | null): nu
   return (
     clipboard.motionClips.length +
     clipboard.audioClips.length +
+    clipboard.speechClips.length +
     clipboard.keyframes.length +
     clipboard.cues.length +
     clipboard.beats.length
@@ -138,6 +154,7 @@ export function snapshotTimelineClipboard(
 
   const rawMotion: { sourceItemId: string; step: StoryMotionChainStep; startTime: number; durationNorm: number }[] = [];
   const rawAudio: { item: StorySceneItem; startTime: number }[] = [];
+  const rawSpeech: { sourceCharId: string; clip: StorySpeechTrackClip; startTime: number }[] = [];
   const rawKf: { sourceItemId: string; kf: StorySceneKeyframe; time: number }[] = [];
   const rawCues: { cue: StoryCameraLookCue; time: number }[] = [];
   const rawBeats: { beat: StoryBeatMarker; time: number }[] = [];
@@ -167,6 +184,24 @@ export function snapshotTimelineClipboard(
           keyframes: item.keyframes.map((k) => ({ ...k })),
         },
         startTime: item.clipStart,
+      });
+    } else if (t.kind === 'speechClip') {
+      const charItem = scene.items.find((i) => i.id === t.charId && i.kind === 'character');
+      const sc = charItem?.speechClips?.find((c) => c.id === t.clipId);
+      if (!charItem || !sc) continue;
+      rawSpeech.push({
+        sourceCharId: charItem.id,
+        clip: {
+          ...sc,
+          words: sc.words.map((w) => ({
+            ...w,
+            chips: w.chips.map((ch) => ({
+              ...ch,
+              custom: ch.custom ? { ...ch.custom } : undefined,
+            })),
+          })),
+        },
+        startTime: clampNum(sc.startTimeNorm, 0, 0.98),
       });
     } else if (t.kind === 'keyframe') {
       const item = scene.items.find((i) => i.id === t.itemId);
@@ -211,6 +246,7 @@ export function snapshotTimelineClipboard(
   const allTimes = [
     ...rawMotion.map((m) => m.startTime),
     ...rawAudio.map((a) => a.startTime),
+    ...rawSpeech.map((s) => s.startTime),
     ...rawKf.map((k) => k.time),
     ...rawCues.map((c) => c.time),
     ...rawBeats.map((b) => b.time),
@@ -229,6 +265,11 @@ export function snapshotTimelineClipboard(
     audioClips: rawAudio.map((a) => ({
       item: a.item,
       relStart: a.startTime - anchorNorm,
+    })),
+    speechClips: rawSpeech.map((s) => ({
+      sourceCharId: s.sourceCharId,
+      clip: s.clip,
+      relStart: s.startTime - anchorNorm,
     })),
     keyframes: rawKf.map((k) => ({
       sourceItemId: k.sourceItemId,
@@ -258,6 +299,7 @@ export function applyBatchDeleteTimelineTargets(
 
   const motionByItem = new Map<string, Set<string>>();
   const kfByItem = new Map<string, Set<string>>();
+  const speechByChar = new Map<string, Set<string>>();
   const audioIds = new Set<string>();
   const cueIds = new Set<string>();
   const beatIds = new Set<string>();
@@ -277,6 +319,13 @@ export function applyBatchDeleteTimelineTargets(
         kfByItem.set(t.itemId, set);
       }
       set.add(t.keyframeId);
+    } else if (t.kind === 'speechClip') {
+      let set = speechByChar.get(t.charId);
+      if (!set) {
+        set = new Set();
+        speechByChar.set(t.charId, set);
+      }
+      set.add(t.clipId);
     } else if (t.kind === 'audioClip') {
       audioIds.add(t.itemId);
     } else if (t.kind === 'cameraLookCue') {
@@ -290,6 +339,13 @@ export function applyBatchDeleteTimelineTargets(
     .filter((item) => !(item.kind === 'audio' && audioIds.has(item.id)))
     .map((item) => {
       let updated = item;
+      const dropSpeech = speechByChar.get(item.id);
+      if (dropSpeech && dropSpeech.size > 0) {
+        updated = {
+          ...updated,
+          speechClips: (updated.speechClips ?? []).filter((sc) => !dropSpeech.has(sc.id)),
+        };
+      }
       const dropSteps = motionByItem.get(item.id);
       if (dropSteps && dropSteps.size > 0) {
         const nextChain = (updated.motionChain ?? []).filter((st) => !dropSteps.has(st.id));
@@ -427,6 +483,52 @@ export function applyPasteTimelineClipboard(
     return updated;
   });
 
+  if (clipboard.speechClips.length > 0) {
+    const fallbackSpeechChar =
+      scene.items.find((i) => i.id === preferredMotionItemId && i.kind === 'character')?.id ??
+      scene.items.find((i) => i.kind === 'character')?.id ??
+      null;
+    const speechAdditions = new Map<string, StorySpeechTrackClip[]>();
+    for (const s of clipboard.speechClips) {
+      const targetCharId = scene.items.some((i) => i.id === s.sourceCharId && i.kind === 'character')
+        ? s.sourceCharId
+        : fallbackSpeechChar;
+      if (!targetCharId) continue;
+      const newClipId = `sp_${makeId()}`;
+      const startTimeNorm = clampNum(baseTime + s.relStart, 0, 0.98);
+      const copy: StorySpeechTrackClip = {
+        ...s.clip,
+        id: newClipId,
+        characterId: targetCharId,
+        name: s.clip.name.endsWith(' Copy') ? s.clip.name : `${s.clip.name} Copy`,
+        startTimeNorm,
+        words: s.clip.words.map((w, wIdx) => ({
+          ...w,
+          id: `${newClipId}_w${wIdx}`,
+          chips: w.chips.map((ch, cIdx) => ({
+            ...ch,
+            id: `${newClipId}_w${wIdx}_c${cIdx}`,
+            custom: ch.custom ? { ...ch.custom } : undefined,
+          })),
+        })),
+      };
+      const arr = speechAdditions.get(targetCharId) ?? [];
+      arr.push(copy);
+      speechAdditions.set(targetCharId, arr);
+      pastedTargets.push({ kind: 'speechClip', charId: targetCharId, clipId: newClipId });
+    }
+    if (speechAdditions.size > 0) {
+      nextItems = nextItems.map((item) => {
+        const addSpeech = speechAdditions.get(item.id);
+        if (!addSpeech || addSpeech.length === 0) return item;
+        return {
+          ...item,
+          speechClips: [...(item.speechClips ?? []), ...addSpeech],
+        };
+      });
+    }
+  }
+
   if (clipboard.audioClips.length > 0) {
     const pastedAudio: StorySceneItem[] = clipboard.audioClips.map((a) => {
       const newId = `story_${makeId()}`;
@@ -515,6 +617,7 @@ export function applyBatchMoveTimelineTargets(
 
   const motionMoves = new Map<string, Map<string, number>>();
   const kfMoves = new Map<string, Map<string, number>>();
+  const speechMoves = new Map<string, Map<string, number>>();
   const audioMoves = new Map<string, number>();
   const cueMoves = new Map<string, number>();
   const beatMoves = new Map<string, number>();
@@ -535,6 +638,13 @@ export function applyBatchMoveTimelineTargets(
         kfMoves.set(o.target.itemId, map);
       }
       map.set(o.target.keyframeId, clampNum(o.origTime + safeDx, 0, 1));
+    } else if (o.target.kind === 'speechClip') {
+      let map = speechMoves.get(o.target.charId);
+      if (!map) {
+        map = new Map();
+        speechMoves.set(o.target.charId, map);
+      }
+      map.set(o.target.clipId, clampNum(nextStart, 0, 0.98));
     } else if (o.target.kind === 'audioClip') {
       audioMoves.set(o.target.itemId, nextStart);
     } else if (o.target.kind === 'cameraLookCue') {
@@ -548,6 +658,15 @@ export function applyBatchMoveTimelineTargets(
     let updated = item;
     if (item.kind === 'audio' && audioMoves.has(item.id)) {
       updated = { ...updated, clipStart: audioMoves.get(item.id)! };
+    }
+    const sMap = speechMoves.get(item.id);
+    if (sMap && sMap.size > 0) {
+      updated = {
+        ...updated,
+        speechClips: (updated.speechClips ?? []).map((sc) =>
+          sMap.has(sc.id) ? { ...sc, startTimeNorm: sMap.get(sc.id)! } : sc
+        ),
+      };
     }
     const mMap = motionMoves.get(item.id);
     if (mMap && mMap.size > 0) {

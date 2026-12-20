@@ -9,6 +9,7 @@ import {
   Lightbulb,
   Mountain,
   Paintbrush,
+  PenTool,
   RefreshCw,
   Save,
   Shapes,
@@ -38,6 +39,7 @@ import { CanopyEngineModal } from '../world/CanopyEngineModal';
 import { CharacterMakerModal } from '../world/CharacterMakerModal';
 import { ObjectMakerModal } from '../world/ObjectMakerModal';
 import { PlantMakerModal } from '../world/PlantMakerModal';
+import { SculptStudioModal } from '../world/SculptStudioModal';
 import { TextureStudioModal } from '../world/TextureStudioModal';
 import { VertexPaintModal } from '../world/VertexPaintModal';
 import { AssetVaultModal } from './AssetVaultModal';
@@ -618,6 +620,13 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                 action: () => store.openCharacterMaker(),
               },
               {
+                label: 'Sculpt Studio',
+                desc: 'Non-destructive sculpt & detail bakes',
+                Icon: PenTool,
+                color: '#38BDF8',
+                action: () => store.openSculptStudio(),
+              },
+              {
                 label: 'Creature Maker',
                 desc: 'Animals, beasts & abilities',
                 Icon: Sparkles,
@@ -681,6 +690,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                     store.setPlantMakerOpen(false);
                     store.setCharacterMakerOpen(false);
                     store.setMonsterMakerOpen(false);
+                    store.setSculptStudioOpen(false);
                     item.action();
                   }}
                   className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left hover:bg-[#E4EFE2] dark:hover:bg-[#243C2E] transition-colors"
@@ -795,6 +805,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                     store.setPlantMakerOpen(false);
                     store.setCharacterMakerOpen(false);
                     store.setMonsterMakerOpen(false);
+                    store.setSculptStudioOpen(false);
                     item.action();
                   }}
                   className="w-full px-3.5 py-1.5 flex items-center gap-2.5 text-left text-xs font-bold hover:bg-[#E4EFE2] dark:hover:bg-[#243C2E] transition-colors"
@@ -1107,6 +1118,14 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
           />
         )}
 
+        {store.sculptStudioOpen && (
+          <SculptStudioModal
+            store={store}
+            initialAssetId={store.sculptStudioTargetAssetId}
+            onClose={() => store.setSculptStudioOpen(false)}
+          />
+        )}
+
         {loadSaveHubCategory && (
           <LoadSaveHubModal
             store={store}
@@ -1130,6 +1149,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
             store.plantMakerOpen ||
             store.characterMakerOpen ||
             store.monsterMakerOpen ||
+            store.sculptStudioOpen ||
             store.showingTextureStudio ||
             store.vertexPaintTarget !== null ||
             store.showingSkybox ||

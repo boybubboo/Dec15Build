@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, FlipHorizontal2, Plus, RotateCcw, Save, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronRight, FlipHorizontal2, Plus, RotateCcw, Save, Scissors, Sparkles, Trash2 } from 'lucide-react';
 import type { MakerStore } from '../../../store/useMakerStore';
 import {
   getPhoneme,
@@ -22,6 +22,7 @@ import {
 } from '../../world/DrawnWorldIcons';
 import { StoryAssetSquareViewer } from '../StoryAssetSquareViewer';
 import {
+  buildCharacterPhonemeLibrary,
   STORY_VISEME_CHART,
   type StoryAssetPreviewTarget,
   type StoryMotionPresetDef,
@@ -260,10 +261,48 @@ interface StoryRightVisemeSectionProps {
   sceneState: StorySceneState;
   visemeId: string;
   activeCharacter: StorySceneItem | null;
+  timelinePhonemeRef?: {
+    characterId: string;
+    speechClipId: string;
+    wordId: string;
+    chipId: string;
+  } | null;
   onUpdateVisemeOverride: (visemeId: string, patch: Partial<MouthShape>) => void;
   onResetVisemeOverride: (visemeId: string) => void;
   onChangeVisemeStrength: (strength: number) => void;
-  onSaveVisemeOverride: (visemeId: string) => void;
+  onSaveVisemeOverride: (visemeId: string, shape: MouthShape) => void;
+  onUpdateTimelineChipPhoneme?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string,
+    nextPhonemeId: string
+  ) => void;
+  onUpdateTimelineChipShape?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string,
+    patch: Partial<MouthShape>
+  ) => void;
+  onResetTimelineChipShape?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string
+  ) => void;
+  onSplitTimelineChip?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string
+  ) => void;
+  onDeleteTimelineChip?: (
+    characterId: string,
+    speechClipId: string,
+    wordId: string,
+    chipId: string
+  ) => void;
 }
 
 interface VisemeSliderSpec {
@@ -350,10 +389,16 @@ export const StoryRightVisemeSection: React.FC<StoryRightVisemeSectionProps> = (
   sceneState,
   visemeId,
   activeCharacter,
+  timelinePhonemeRef = null,
   onUpdateVisemeOverride,
   onResetVisemeOverride,
   onChangeVisemeStrength,
   onSaveVisemeOverride,
+  onUpdateTimelineChipPhoneme,
+  onUpdateTimelineChipShape,
+  onResetTimelineChipShape,
+  onSplitTimelineChip,
+  onDeleteTimelineChip,
 }) => {
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
@@ -364,14 +409,48 @@ export const StoryRightVisemeSection: React.FC<StoryRightVisemeSectionProps> = (
     tongue: false,
   });
 
+  const targetChar = useMemo(() => {
+    if (timelinePhonemeRef) {
+      return sceneState.items.find((i) => i.id === timelinePhonemeRef.characterId) ?? activeCharacter;
+    }
+    return activeCharacter;
+  }, [activeCharacter, sceneState.items, timelinePhonemeRef]);
+
+  const timelineContext = useMemo(() => {
+    if (!timelinePhonemeRef || !targetChar) return null;
+    const clip = (targetChar.speechClips ?? []).find(
+      (c) => c.id === timelinePhonemeRef.speechClipId
+    );
+    const word = clip?.words.find((w) => w.id === timelinePhonemeRef.wordId);
+    const chip = word?.chips.find((c) => c.id === timelinePhonemeRef.chipId);
+    if (!clip || !word || !chip) return null;
+    return { clip, word, chip };
+  }, [targetChar, timelinePhonemeRef]);
+
+  const effectiveVisemeId = timelineContext?.chip.phoneme ?? visemeId;
   const visemeDef =
-    STORY_VISEME_CHART.find((v) => v.id === visemeId) ?? STORY_VISEME_CHART[0];
+    STORY_VISEME_CHART.find((v) => v.id === effectiveVisemeId) ?? STORY_VISEME_CHART[0];
 
   const activeVisemeShape = useMemo<MouthShape>(() => {
-    const base = getPhoneme(visemeDef.phonemeId).shape;
-    const override = sceneState.customVisemeOverrides?.[visemeDef.id] ?? {};
-    return { ...NEUTRAL_MOUTH, ...base, ...override };
-  }, [visemeDef, sceneState.customVisemeOverrides]);
+    const charLib = buildCharacterPhonemeLibrary(targetChar, sceneState.customVisemeOverrides);
+    const fromLib = charLib.find((p) => p.id === visemeDef.phonemeId)?.shape ?? getPhoneme(visemeDef.phonemeId).shape;
+    const chipCustom = timelineContext?.chip.custom ?? {};
+    return { ...NEUTRAL_MOUTH, ...fromLib, ...chipCustom };
+  }, [visemeDef, targetChar, sceneState.customVisemeOverrides, timelineContext]);
+
+  const handleSliderPatch = (patch: Partial<MouthShape>) => {
+    if (timelinePhonemeRef && timelineContext && onUpdateTimelineChipShape) {
+      onUpdateTimelineChipShape(
+        timelinePhonemeRef.characterId,
+        timelinePhonemeRef.speechClipId,
+        timelinePhonemeRef.wordId,
+        timelinePhonemeRef.chipId,
+        patch
+      );
+    } else {
+      onUpdateVisemeOverride(visemeDef.id, patch);
+    }
+  };
 
   const isVisemeControlUsed = (key: keyof MouthShape): boolean => {
     const v = activeVisemeShape[key];
@@ -400,19 +479,28 @@ export const StoryRightVisemeSection: React.FC<StoryRightVisemeSectionProps> = (
             <span className="truncate">{visemeDef.label}</span>
           </div>
           <div className="text-[10px] text-slate-600 dark:text-[#9CB0A3] truncate">
-            {visemeDef.examples} · {activeCharacter?.name ?? 'Active Character'}
+            {visemeDef.examples} · {targetChar?.name ?? 'Active Character'}
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => {
-              onResetVisemeOverride(visemeDef.id);
+              if (timelinePhonemeRef && timelineContext && onResetTimelineChipShape) {
+                onResetTimelineChipShape(
+                  timelinePhonemeRef.characterId,
+                  timelinePhonemeRef.speechClipId,
+                  timelinePhonemeRef.wordId,
+                  timelinePhonemeRef.chipId
+                );
+              } else {
+                onResetVisemeOverride(visemeDef.id);
+              }
               setSavedNotice('Reset');
               setTimeout(() => setSavedNotice(null), 1300);
             }}
             className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
-            title="Reset viseme to factory default"
+            title="Reset phoneme mouth shape"
           >
             <RotateCcw size={10} />
             <span>Reset</span>
@@ -420,18 +508,106 @@ export const StoryRightVisemeSection: React.FC<StoryRightVisemeSectionProps> = (
           <button
             type="button"
             onClick={() => {
-              onSaveVisemeOverride(visemeDef.id);
+              onSaveVisemeOverride(visemeDef.id, activeVisemeShape);
               setSavedNotice('Saved!');
-              setTimeout(() => setSavedNotice(null), 1400);
+              setTimeout(() => setSavedNotice(null), 1600);
             }}
             className={`px-2 py-0.5 rounded-lg text-[10px] font-black inline-flex items-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
-            title="Save tweaks as the new default for this viseme"
+            title={`Set tweaked mouth shape as ${targetChar?.name ?? 'this character'}'s default pronunciation for ${visemeDef.label}`}
           >
             <Save size={10} />
-            <span>{savedNotice ?? 'Save Default'}</span>
+            <span>
+              {savedNotice ?? `Default for ${targetChar?.name?.split(' ')[0] ?? 'Char'}`}
+            </span>
           </button>
         </div>
       </div>
+
+      {/* Timeline Phoneme Instance Bar (when editing a phoneme selected from Timeline) */}
+      {timelineContext && timelinePhonemeRef && (
+        <div className="p-2 rounded-lg bg-[#2BB673]/15 border border-[#2BB673]/60 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[10px]">
+            <span className="font-black text-emerald-900 dark:text-[#86EFAC] truncate">
+              Timeline Word: “{timelineContext.word.text}”
+            </span>
+            <span className="text-[9px] font-mono text-slate-600 dark:text-[#9CB0A3] shrink-0">
+              {timelineContext.clip.name}
+            </span>
+          </div>
+          {onUpdateTimelineChipPhoneme && (
+            <div className="flex items-center gap-2">
+              <span className="text-[9.5px] font-bold text-slate-700 dark:text-[#DCE8DC] shrink-0">
+                Swap Phoneme
+              </span>
+              <select
+                aria-label="Swap timeline phoneme"
+                value={timelineContext.chip.phoneme}
+                onChange={(e) =>
+                  onUpdateTimelineChipPhoneme(
+                    timelinePhonemeRef.characterId,
+                    timelinePhonemeRef.speechClipId,
+                    timelinePhonemeRef.wordId,
+                    timelinePhonemeRef.chipId,
+                    e.target.value
+                  )
+                }
+                className="flex-1 min-w-0 px-2 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[10px] font-bold text-slate-900 dark:text-white"
+              >
+                {STORY_VISEME_CHART.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label} ({v.examples})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {(onSplitTimelineChip || onDeleteTimelineChip) && (
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {onSplitTimelineChip && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSplitTimelineChip(
+                      timelinePhonemeRef.characterId,
+                      timelinePhonemeRef.speechClipId,
+                      timelinePhonemeRef.wordId,
+                      timelinePhonemeRef.chipId
+                    )
+                  }
+                  title="Split this phoneme chip in half on the timeline"
+                  className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                >
+                  <Scissors size={10} className="text-[#F3C454]" />
+                  <span>Split Chip</span>
+                </button>
+              )}
+              {onDeleteTimelineChip && (
+                <button
+                  type="button"
+                  disabled={timelineContext.word.chips.length <= 1}
+                  onClick={() =>
+                    onDeleteTimelineChip(
+                      timelinePhonemeRef.characterId,
+                      timelinePhonemeRef.speechClipId,
+                      timelinePhonemeRef.wordId,
+                      timelinePhonemeRef.chipId
+                    )
+                  }
+                  title={
+                    timelineContext.word.chips.length <= 1
+                      ? 'Each word must keep at least one phoneme chip'
+                      : 'Remove this phoneme chip and merge its time into its neighbor'
+                  }
+                  className={`py-1 px-2 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 disabled:opacity-40 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK} text-rose-400`}
+                >
+                  <Trash2 size={10} />
+                  <span>Remove</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* CONTROLS USED */}
       <div className="p-2 rounded-lg bg-[#E6F0E4]/90 dark:bg-[#0B1710] border border-[#F3C454]/70 space-y-2">
@@ -461,7 +637,7 @@ export const StoryRightVisemeSection: React.FC<StoryRightVisemeSectionProps> = (
                     max={s.max}
                     step={s.step}
                     onChange={(val) =>
-                      onUpdateVisemeOverride(visemeDef.id, { [s.key]: val } as Partial<MouthShape>)
+                      handleSliderPatch({ [s.key]: val } as Partial<MouthShape>)
                     }
                   />
                 </div>
@@ -531,7 +707,7 @@ export const StoryRightVisemeSection: React.FC<StoryRightVisemeSectionProps> = (
                           max={s.max}
                           step={s.step}
                           onChange={(val) =>
-                            onUpdateVisemeOverride(visemeDef.id, {
+                            handleSliderPatch({
                               [s.key]: val,
                             } as Partial<MouthShape>)
                           }
@@ -567,9 +743,7 @@ export const StoryRightVisemeSection: React.FC<StoryRightVisemeSectionProps> = (
         scope="lips"
         pinOffsets={activeVisemeShape.pinOffsets}
         buttonLabel="Lip Pin Controllers"
-        onChangePinOffsets={(pinOffsets) =>
-          onUpdateVisemeOverride(visemeDef.id, { pinOffsets })
-        }
+        onChangePinOffsets={(pinOffsets) => handleSliderPatch({ pinOffsets })}
       />
     </div>
   );

@@ -31,6 +31,9 @@ import type {
   StoryTransformTool,
   StoryViewAngle,
 } from '../../types/story';
+import { ShowTipsToggleButton } from '../ui/ToolHoverHelpCard';
+import { useStoryToolHelp } from './StoryToolHelpContext';
+import type { StoryHelpId } from './storyToolHelp';
 
 interface StoryToolbarProps {
   transformTool: StoryTransformTool;
@@ -74,24 +77,29 @@ interface StoryToolbarProps {
 
 const SymbolButton: React.FC<{
   label: string;
+  helpId?: StoryHelpId;
   active?: boolean;
   disabled?: boolean;
   accent?: 'yellow' | 'green';
   onClick: () => void;
   children: React.ReactNode;
-}> = ({ label, active = false, disabled = false, accent = 'yellow', onClick, children }) => {
+}> = ({ label, helpId, active = false, disabled = false, accent = 'yellow', onClick, children }) => {
+  const { showTips, hoverBind } = useStoryToolHelp();
   const activeStyle =
     accent === 'green'
       ? 'bg-[#22C55E] text-[#052010] border-[#86EFAC] shadow-[0_0_10px_rgba(34,197,94,0.45),inset_0_1px_0_rgba(255,255,255,0.4)]'
       : 'bg-[#F3C454] text-[#171C18] border-[#2F503B] shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]';
 
   return (
-    <div className="relative group shrink-0">
+    <div
+      className="relative group shrink-0"
+      {...(helpId ? hoverBind(helpId) : {})}
+    >
       <button
         type="button"
         onClick={onClick}
         disabled={disabled}
-        title={label}
+        title={showTips && helpId ? undefined : label}
         aria-label={label}
         aria-pressed={active}
         className={`w-7 h-7 rounded-lg border-2 flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${
@@ -102,12 +110,14 @@ const SymbolButton: React.FC<{
       >
         {children}
       </button>
-      <span
-        role="tooltip"
-        className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 px-2 py-0.5 rounded-md bg-[#0B1710] border border-[#F3C454]/70 text-[#F4EFE4] text-[10px] font-extrabold whitespace-nowrap shadow-lg"
-      >
-        {label}
-      </span>
+      {!(showTips && helpId) && (
+        <span
+          role="tooltip"
+          className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 px-2 py-0.5 rounded-md bg-[#0B1710] border border-[#F3C454]/70 text-[#F4EFE4] text-[10px] font-extrabold whitespace-nowrap shadow-lg"
+        >
+          {label}
+        </span>
+      )}
     </div>
   );
 };
@@ -188,6 +198,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   isPreviewMode,
   onTogglePreviewMode,
 }) => {
+  const { showTips, toggleShowTips, hoverBind } = useStoryToolHelp();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherBtnRef = useRef<HTMLButtonElement | null>(null);
   const [switcherPos, setSwitcherPos] = useState<{ top: number; left: number }>({
@@ -209,6 +220,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
       <div className="min-w-0 flex-1 flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
         {/* Global Story Undo / Redo */}
         <SymbolButton
+          helpId="undo"
           label={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
           disabled={!canUndo}
           onClick={onUndo}
@@ -216,6 +228,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <Undo2 size={14} strokeWidth={2.4} />
         </SymbolButton>
         <SymbolButton
+          helpId="redo"
           label={redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}
           disabled={!canRedo}
           onClick={onRedo}
@@ -227,6 +240,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         {/* Transform Tools */}
         <SymbolButton
+          helpId="selectTool"
           label="Select (Pointer)"
           active={transformTool === 'select'}
           onClick={() => onSelectTransformTool('select')}
@@ -234,6 +248,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <MousePointer2 size={14} strokeWidth={2.4} />
         </SymbolButton>
         <SymbolButton
+          helpId="moveTool"
           label="Move"
           active={transformTool === 'move'}
           onClick={() => onSelectTransformTool('move')}
@@ -241,6 +256,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <Move size={14} strokeWidth={2.4} />
         </SymbolButton>
         <SymbolButton
+          helpId="rotateTool"
           label="Rotate"
           active={transformTool === 'rotate'}
           onClick={() => onSelectTransformTool('rotate')}
@@ -248,6 +264,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <RotateCw size={14} strokeWidth={2.4} />
         </SymbolButton>
         <SymbolButton
+          helpId="scaleTool"
           label="Scale"
           active={transformTool === 'scale'}
           onClick={() => onSelectTransformTool('scale')}
@@ -260,16 +277,17 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
         {/* Orthogonal View Angles: F, B, T, L, R, H (Head Close-Up) + View Lock */}
         {(
           [
-            { key: 'F', label: 'Front View (F)' },
-            { key: 'B', label: 'Back View (B)' },
-            { key: 'T', label: 'Top View (T)' },
-            { key: 'L', label: 'Left Side View (L)' },
-            { key: 'R', label: 'Right Side View (R)' },
-            { key: 'H', label: 'Head Close-Up View (H)' },
+            { key: 'F', helpId: 'viewFront', label: 'Front View (F)' },
+            { key: 'B', helpId: 'viewBack', label: 'Back View (B)' },
+            { key: 'T', helpId: 'viewTop', label: 'Top View (T)' },
+            { key: 'L', helpId: 'viewLeft', label: 'Left Side View (L)' },
+            { key: 'R', helpId: 'viewRight', label: 'Right Side View (R)' },
+            { key: 'H', helpId: 'viewHead', label: 'Head Close-Up View (H)' },
           ] as const
         ).map((v) => (
           <SymbolButton
             key={v.key}
+            helpId={v.helpId}
             label={v.label}
             active={activeViewAngle === v.key}
             onClick={() => onSnapViewAngle(v.key)}
@@ -279,6 +297,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
         ))}
 
         <SymbolButton
+          helpId="viewLock"
           label={
             viewLocked
               ? 'View Locked (Click to Unlock Orbit, Zoom & Pan)'
@@ -295,6 +314,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         {/* Focus Selected + Add Camera + Camera Switcher */}
         <SymbolButton
+          helpId="focusSelected"
           label={hasSelection ? 'Focus Selected' : 'Focus Center (0,0,0)'}
           disabled={viewLocked}
           onClick={onFocusSelected}
@@ -302,7 +322,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <Search size={14} strokeWidth={2.4} />
         </SymbolButton>
 
-        <SymbolButton label="Add Camera to Scene" onClick={onAddCamera}>
+        <SymbolButton helpId="addCamera" label="Add Camera to Scene" onClick={onAddCamera}>
           <span className="relative inline-flex items-center justify-center">
             <Camera size={14} strokeWidth={2.3} />
             <Plus
@@ -313,7 +333,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           </span>
         </SymbolButton>
 
-        <div className="relative group shrink-0">
+        <div className="relative group shrink-0" {...hoverBind('cameraSwitcher')}>
           <button
             ref={switcherBtnRef}
             type="button"
@@ -328,7 +348,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
               }
               setSwitcherOpen(next);
             }}
-            title={`Camera Switcher (${activeCameraLabel})`}
+            title={showTips ? undefined : `Camera Switcher (${activeCameraLabel})`}
             aria-label={`Camera Switcher (${activeCameraLabel})`}
             aria-expanded={switcherOpen}
             className={`h-7 px-1.5 rounded-lg border-2 flex items-center gap-0.5 transition-colors ${
@@ -340,18 +360,21 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
             <Video size={14} strokeWidth={2.3} />
             <ChevronDown size={11} strokeWidth={2.6} />
           </button>
-          <span
-            role="tooltip"
-            className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 px-2 py-0.5 rounded-md bg-[#0B1710] border border-[#F3C454]/70 text-[#F4EFE4] text-[10px] font-extrabold whitespace-nowrap shadow-lg"
-          >
-            Camera Switcher: {activeCameraLabel}
-          </span>
+          {!showTips && (
+            <span
+              role="tooltip"
+              className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 px-2 py-0.5 rounded-md bg-[#0B1710] border border-[#F3C454]/70 text-[#F4EFE4] text-[10px] font-extrabold whitespace-nowrap shadow-lg"
+            >
+              Camera Switcher: {activeCameraLabel}
+            </span>
+          )}
         </div>
 
         <ThickDivider />
 
         {/* World Globe -> Open Movie Set (Shape Your Land) with Cast & Exact Camera + Hide World toggle */}
         <SymbolButton
+          helpId="worldBridge"
           label={
             worldImported
               ? 'Open Movie Set in Shape Your Land (Story Cast & Camera)'
@@ -366,6 +389,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         {worldImported && (
           <SymbolButton
+            helpId="hideWorld"
             label="Hide World Stage in Story"
             active={false}
             onClick={onToggleWorldImport}
@@ -375,6 +399,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
         )}
 
         <SymbolButton
+          helpId="toggleGrid"
           label={showGrid ? 'Hide Yellow Grid' : 'Show Yellow Grid'}
           active={showGrid}
           onClick={onToggleGrid}
@@ -384,6 +409,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         {onToggleCameraIcons && (
           <SymbolButton
+            helpId="toggleCameraIcons"
             label={
               showCameraIcons === false
                 ? 'Show Camera Icons in Viewport'
@@ -402,6 +428,7 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         {onToggleLightIcons && (
           <SymbolButton
+            helpId="toggleLightIcons"
             label={
               showLightIcons === false
                 ? 'Show Light Source Icons (Selected Only)'
@@ -420,13 +447,14 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
 
         <ThickDivider />
 
-        <SymbolButton label="Zoom In" disabled={viewLocked} onClick={onZoomIn}>
+        <SymbolButton helpId="zoomIn" label="Zoom In" disabled={viewLocked} onClick={onZoomIn}>
           <ZoomIn size={14} strokeWidth={2.3} />
         </SymbolButton>
-        <SymbolButton label="Zoom Out" disabled={viewLocked} onClick={onZoomOut}>
+        <SymbolButton helpId="zoomOut" label="Zoom Out" disabled={viewLocked} onClick={onZoomOut}>
           <ZoomOut size={14} strokeWidth={2.3} />
         </SymbolButton>
         <SymbolButton
+          helpId="panMode"
           label={viewLocked ? 'View Locked (Pan Disabled)' : 'Pan View (or hold Ctrl + drag)'}
           active={panMode && !viewLocked}
           disabled={viewLocked}
@@ -441,7 +469,12 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
             <button
               type="button"
               onClick={onOpenAiDirector}
-              title="Open Story Director AI — Direct characters, dialogue, layered clips & cameras from a script"
+              {...hoverBind('aiDirector')}
+              title={
+                showTips
+                  ? undefined
+                  : 'Open Story Director AI — Direct characters, dialogue, layered clips & cameras from a script'
+              }
               className="shrink-0 h-7 px-2 rounded-lg border-2 border-[#2E503B] bg-[#122218] hover:bg-[#1E3628] hover:border-[#F3C454] text-[#F3C454] flex items-center gap-1 text-[11px] font-black transition-colors"
             >
               <Sparkles size={13} strokeWidth={2.4} />
@@ -451,14 +484,25 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
         )}
       </div>
 
-      {/* Right-aligned Render Settings & Play Show Preview Buttons */}
+      {/* Right-aligned Tips Toggle, Render Settings & Play Show Preview Buttons */}
       <div className="shrink-0 flex items-center gap-1.5">
+        <ShowTipsToggleButton
+          active={showTips}
+          onToggle={toggleShowTips}
+          variant="story"
+          {...hoverBind('showTips')}
+        />
         {onToggleRenderPanel && (
           <button
             type="button"
             onClick={onToggleRenderPanel}
+            {...hoverBind('renderPanel')}
             aria-pressed={isRenderPanelOpen}
-            title="Cinema Render Settings — GI, Ambient Occlusion, Contact Shadows, LUT & Color Grade"
+            title={
+              showTips
+                ? undefined
+                : 'Cinema Render Settings — GI, Ambient Occlusion, Contact Shadows, LUT & Color Grade'
+            }
             className={`shrink-0 h-7 px-2.5 rounded-lg border-2 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide transition-colors ${
               isRenderPanelOpen
                 ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
@@ -474,7 +518,8 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
         <button
           type="button"
           onClick={onTogglePreviewMode}
-          title="Play Show — Fullscreen stage playback (Esc to return)"
+          {...hoverBind('playShow')}
+          title={showTips ? undefined : 'Play Show — Fullscreen stage playback (Esc to return)'}
           className={`shrink-0 h-7 px-3 rounded-lg border-2 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide transition-colors ${
             isPreviewMode
               ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'

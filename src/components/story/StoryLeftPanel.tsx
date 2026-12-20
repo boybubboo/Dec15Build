@@ -18,6 +18,7 @@ import type {
   StorySceneState,
   StoryStoryboardDraft,
   StoryTransformTool,
+  StoryVoiceSourceKind,
 } from '../../types/maker';
 import { StoryLayersPanel } from './StoryLayersPanel';
 import { BASE_LAYER_ID } from './storyLayerCurveHelpers';
@@ -44,6 +45,8 @@ import type { StoryFaceRegion } from './leftPanel/StoryFaceMannequinPicker';
 import type { CharacterPinMetrics, TargetPropBounds } from './storyPinPathPlanner';
 import { StoryLeftLookTab } from './leftPanel/StoryLeftLookTab';
 import { StoryLeftStoryboardTab } from './leftPanel/StoryLeftStoryboardTab';
+import { useStoryToolHelp } from './StoryToolHelpContext';
+import type { StoryHelpId } from './storyToolHelp';
 
 interface StoryLeftPanelProps {
   store: MakerStore;
@@ -89,6 +92,7 @@ interface StoryLeftPanelProps {
   onTurnExpressionOff?: () => void;
   selectedFaceRegion?: StoryFaceRegion | null;
   onSelectFaceRegion?: (region: StoryFaceRegion) => void;
+  onOpenVoiceStudio?: (mode: StoryVoiceSourceKind, charId: string) => void;
   onChangeDialogueText: (text: string) => void;
   onChangeSpeechAudioClip: (clipId: string) => void;
   onPreviewSpeech: () => void;
@@ -171,13 +175,13 @@ interface StoryLeftPanelProps {
   ) => void;
 }
 
-const LEFT_TABS: { id: StoryLeftTab; label: string }[] = [
-  { id: 'scene', label: 'SCENE' },
-  { id: 'assets', label: 'ASSETS' },
-  { id: 'animate', label: 'ANIMATE' },
-  { id: 'layers', label: 'LAYERS' },
-  { id: 'look', label: 'LOOK' },
-  { id: 'storyboard', label: 'BOARD' },
+const LEFT_TABS: { id: StoryLeftTab; label: string; helpId: StoryHelpId }[] = [
+  { id: 'scene', label: 'SCENE', helpId: 'tabScene' },
+  { id: 'assets', label: 'ASSETS', helpId: 'tabAssets' },
+  { id: 'animate', label: 'ANIMATE', helpId: 'tabAnimate' },
+  { id: 'layers', label: 'LAYERS', helpId: 'tabLayers' },
+  { id: 'look', label: 'LOOK', helpId: 'tabLook' },
+  { id: 'storyboard', label: 'BOARD', helpId: 'tabBoard' },
 ];
 
 export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
@@ -216,6 +220,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onTurnExpressionOff,
   selectedFaceRegion,
   onSelectFaceRegion,
+  onOpenVoiceStudio,
   onChangeDialogueText,
   onChangeSpeechAudioClip,
   onPreviewSpeech,
@@ -283,6 +288,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   isPickingMixSlotB = false,
   onPickAnimForMixSlotB,
 }) => {
+  const { hoverBind } = useStoryToolHelp();
   const { clips: audioClips } = useAudioLibrary();
   const [assetTab, setAssetTab] = useState<AssetCategoryTab>('all');
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -353,6 +359,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onChangeTab(tab.id)}
+              {...hoverBind(tab.helpId)}
               className={`py-2 px-0.5 rounded-xl text-[10px] font-black tracking-wide uppercase text-center whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
                 active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
               }`}
@@ -443,6 +450,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onTurnExpressionOff={onTurnExpressionOff}
             selectedFaceRegion={selectedFaceRegion}
             onSelectFaceRegion={onSelectFaceRegion}
+            onOpenVoiceStudio={onOpenVoiceStudio}
+            onSelectCharacterForVoice={(charId) => onSelectAndFocus(charId, 'sceneItem', false)}
             onChangeDialogueText={onChangeDialogueText}
             onChangeSpeechAudioClip={onChangeSpeechAudioClip}
             onPreviewSpeech={onPreviewSpeech}

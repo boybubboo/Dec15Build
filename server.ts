@@ -267,7 +267,7 @@ interface AiGenerateBody {
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json({ limit: '8mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   const passwordHashFilePath = path.resolve(__dirname, 'src/data/appPasswordHash.json');
 
@@ -961,6 +961,96 @@ async function startServer(): Promise<void> {
           ? 500
           : statusRaw;
       const msg = err instanceof Error ? err.message : 'Gemini TTS request failed.';
+      res.status(safeStatus).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      audioBase64?: unknown;
+      mimeType?: unknown;
+      language?: unknown;
+      apiKey?: unknown;
+    };
+    const rawBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const audioBase64 = rawBase64.includes(',') ? rawBase64.split(',').pop()!.trim() : rawBase64;
+    if (!audioBase64) {
+      res.status(400).json({ error: 'Audio data is required for transcription.' });
+      return;
+    }
+
+    const audioAi = getAudioAi(body.apiKey);
+    if (!audioAi) {
+      res.status(422).json({
+        error:
+          'GEMINI_API_KEY is not configured on the server. Add your key in AI Preferences or Settings > Secrets.',
+      });
+      return;
+    }
+
+    const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+    const allowedTranscribeMimes = new Set([
+      'audio/wav',
+      'audio/wave',
+      'audio/x-wav',
+      'audio/mp3',
+      'audio/mpeg',
+      'audio/webm',
+      'audio/ogg',
+      'audio/mp4',
+      'audio/m4a',
+      'audio/x-m4a',
+      'audio/flac',
+      'audio/aac',
+    ]);
+    const baseMime = rawMime.split(';')[0].trim();
+    const mimeType = allowedTranscribeMimes.has(baseMime)
+      ? baseMime === 'audio/wave' || baseMime === 'audio/x-wav'
+        ? 'audio/wav'
+        : baseMime === 'audio/mpeg'
+        ? 'audio/mp3'
+        : baseMime === 'audio/x-m4a' || baseMime === 'audio/m4a'
+        ? 'audio/mp4'
+        : baseMime
+      : 'audio/webm';
+
+    const languageHint =
+      typeof body.language === 'string' && body.language.trim()
+        ? ` The primary spoken language is ${body.language.trim().slice(0, 24)}.`
+        : '';
+
+    try {
+      const interaction = await audioAi.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: audioBase64,
+            mime_type: mimeType,
+          },
+          {
+            type: 'text',
+            text: `Transcribe the spoken dialogue accurately as clean plain text with normal punctuation. Return only the transcribed speech without timestamps, brackets, or commentary.${languageHint}`,
+          },
+        ],
+        store: false,
+      });
+
+      const text = (interaction.output_text ?? '').trim();
+      res.json({
+        text,
+        model: 'gemini-3.5-transcribe',
+      });
+    } catch (err) {
+      const statusRaw =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 500;
+      const safeStatus =
+        statusRaw === 502 || statusRaw === 503 || statusRaw === 504 || statusRaw < 400 || statusRaw > 599
+          ? 500
+          : statusRaw;
+      const msg = err instanceof Error ? err.message : 'Audio transcription failed.';
       res.status(safeStatus).json({ error: msg });
     }
   });

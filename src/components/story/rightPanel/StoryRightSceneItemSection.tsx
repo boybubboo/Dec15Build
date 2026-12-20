@@ -14,6 +14,7 @@ import {
   Palette,
   Plus,
   Repeat,
+  RotateCcw,
   Route,
   Sparkles,
   Trash2,
@@ -73,6 +74,8 @@ interface StoryRightSceneItemSectionProps {
   smoothStrength: number;
   onChangeSmoothStrength: (next: number) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
+  onSelectCharacterExpression?: (charId: string, expressionId: string) => void;
+  onResetFaceToNeutral?: (charId: string) => void;
   onSelectPuppetPart: (part: StoryPuppetPartId) => void;
   onUpdateHandPose?: (
     charId: string,
@@ -100,6 +103,8 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
   smoothStrength,
   onChangeSmoothStrength,
   onUpdateSceneItem,
+  onSelectCharacterExpression,
+  onResetFaceToNeutral,
   onSelectPuppetPart,
   onUpdateHandPose,
   onBakePropPhysics,
@@ -594,9 +599,20 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
                 <span className="text-slate-600 dark:text-[#9CB0A3]">Expression</span>
                 <select
                   value={sceneItem.expressionId ?? 'neutral'}
-                  onChange={(e) =>
-                    onUpdateSceneItem(sceneItem.id, { expressionId: e.target.value })
-                  }
+                  onChange={(e) => {
+                    const nextExp = e.target.value;
+                    if (nextExp === 'neutral' && onResetFaceToNeutral) {
+                      onResetFaceToNeutral(sceneItem.id);
+                    } else if (onSelectCharacterExpression) {
+                      onSelectCharacterExpression(sceneItem.id, nextExp);
+                    } else {
+                      onUpdateSceneItem(sceneItem.id, {
+                        expressionId: nextExp,
+                        visemeId: 'rest',
+                        faceParams: undefined,
+                      });
+                    }
+                  }}
                   className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
                 >
                   {STORY_EXPRESSION_PRESETS.map((exp) => (
@@ -618,25 +634,45 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
               onChange={(animSpeed) => onUpdateSceneItem(sceneItem.id, { animSpeed })}
             />
 
-            <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="flex items-center justify-between gap-1.5 pt-0.5">
               <button
                 type="button"
                 onClick={() =>
                   onUpdateSceneItem(sceneItem.id, { animMirror: !sceneItem.animMirror })
                 }
-                className={`flex-1 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
+                className={`flex-1 py-1.5 rounded-lg text-[10.5px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${
                   sceneItem.animMirror ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
                 }`}
               >
-                <FlipHorizontal2 size={12} />
-                <span>Mirror L/R</span>
+                <FlipHorizontal2 size={11} />
+                <span>Mirror</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onResetFaceToNeutral) {
+                    onResetFaceToNeutral(sceneItem.id);
+                  } else {
+                    onUpdateSceneItem(sceneItem.id, {
+                      expressionId: 'neutral',
+                      visemeId: 'rest',
+                      faceParams: undefined,
+                      faceHeadPose: undefined,
+                    });
+                  }
+                }}
+                title="Close mouth and reset expression, visemes, and face overrides to Neutral"
+                className={`flex-1 py-1.5 rounded-lg text-[10.5px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK} hover:border-[#F3C454]`}
+              >
+                <RotateCcw size={11} />
+                <span>Neutral Face</span>
               </button>
               <button
                 type="button"
                 onClick={() => onSelectPuppetPart('head')}
-                className={`flex-1 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+                className={`flex-1 py-1.5 rounded-lg text-[10.5px] font-extrabold inline-flex items-center justify-center gap-1 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
               >
-                <Move size={12} />
+                <Move size={11} />
                 <span>Pose Rig</span>
               </button>
             </div>
