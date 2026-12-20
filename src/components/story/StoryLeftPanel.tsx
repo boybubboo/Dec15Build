@@ -55,17 +55,23 @@ interface StoryLeftPanelProps {
   activeCharacter: StorySceneItem | null;
   transformTool: StoryTransformTool;
   onSelectTransformTool: (tool: StoryTransformTool) => void;
-  onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera', shouldFocus?: boolean) => void;
-  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onSelectAndFocus: (
+    id: string,
+    kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera',
+    shouldFocus?: boolean
+  ) => void;
+  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => void;
   onToggleShowCameraIcons?: () => void;
-  onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
-  onDeleteSceneEntity: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onToggleShowLightIcons?: () => void;
+  onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => void;
+  onDeleteSceneEntity: (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => void;
   onAttachPropToParent: (
     propId: string,
     parentItemId: string | null,
     attachJoint?: StoryAttachJoint
   ) => void;
   onAddLight: () => void;
+  onAddLightShaft?: () => void;
   onAddCamera: () => void;
   onSwitchToCamera: (camId: string) => void;
   onSelectAsset: (asset: StoryAssetPreviewTarget) => void;
@@ -187,10 +193,12 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onSelectAndFocus,
   onToggleVisibility,
   onToggleShowCameraIcons,
+  onToggleShowLightIcons,
   onToggleLock,
   onDeleteSceneEntity,
   onAttachPropToParent,
   onAddLight,
+  onAddLightShaft,
   onAddCamera,
   onSwitchToCamera,
   onSelectAsset,
@@ -367,10 +375,12 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onSelectAndFocus={onSelectAndFocus}
             onToggleVisibility={onToggleVisibility}
             onToggleShowCameraIcons={onToggleShowCameraIcons}
+            onToggleShowLightIcons={onToggleShowLightIcons}
             onToggleLock={onToggleLock}
             onDeleteSceneEntity={onDeleteSceneEntity}
             onAttachPropToParent={onAttachPropToParent}
             onAddLight={onAddLight}
+            onAddLightShaft={onAddLightShaft}
             onAddCamera={onAddCamera}
             onSwitchToCamera={onSwitchToCamera}
             onAddBeatAtPlayhead={onAddBeatAtPlayhead}

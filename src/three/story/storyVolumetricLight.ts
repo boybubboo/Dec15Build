@@ -414,6 +414,54 @@ const makeShaftFloatUniform = (v: number) => uniform(v);
 const makeShaftColorUniform = (c: THREE.Color) => uniform(c);
 const makeShaftVec3Uniform = (v: THREE.Vector3) => uniform(v);
 
+export type ShaftHandlePart = 'whole' | 'target' | 'source';
+
+export interface ShaftEditorOverlayOptions {
+  showHandles: boolean;
+  selectedShaftId: string | null;
+  activeHandleMode: ShaftHandlePart;
+}
+
+/**
+ * Resolves the world-space bottom (landing/target) and top (origin/source) endpoints of a StoryLightShaft.
+ * Used by both the volumetric beam renderer and the interactive 3D gizmo/handle system.
+ */
+export function resolveStoryLightShaftEndpoints(
+  def: StoryLightShaft,
+  itemGroups: ReadonlyMap<string, { group: THREE.Group }>,
+  sunDirToLight: THREE.Vector3,
+  outStart: THREE.Vector3,
+  outEnd: THREE.Vector3
+): void {
+  if (def.sourceMode === 'customLine') {
+    outStart.set(def.targetPos[0], def.targetPos[1], def.targetPos[2]);
+    outEnd.set(def.sourcePos[0], def.sourcePos[1], def.sourcePos[2]);
+    _cDir.subVectors(outEnd, outStart);
+    if (_cDir.lengthSq() < 0.05) {
+      _cDir.set(0, Math.max(1, def.length || 6), 0);
+      outEnd.copy(outStart).add(_cDir);
+    }
+    return;
+  }
+
+  const anchorEntry = def.anchorItemId ? itemGroups.get(def.anchorItemId) : undefined;
+  if (anchorEntry) {
+    const off = def.anchorOffset;
+    outStart.set(
+      anchorEntry.group.position.x + (off ? off[0] : 0),
+      anchorEntry.group.position.y + (off ? off[1] : 0),
+      anchorEntry.group.position.z + (off ? off[2] : 0)
+    );
+  } else {
+    outStart.set(def.targetPos[0], def.targetPos[1], def.targetPos[2]);
+  }
+  _cDir.copy(sunDirToLight);
+  if (_cDir.lengthSq() < 0.01) _cDir.set(0.4, 0.85, 0.35);
+  _cDir.normalize();
+  const len = Math.max(1.5, def.length || 12);
+  outEnd.copy(outStart).addScaledVector(_cDir, len);
+}
+
 interface CustomShaftInstance {
   group: THREE.Group;
   beamAnchor: THREE.Group;
@@ -437,6 +485,22 @@ interface CustomShaftInstance {
   uLightDir: ShaftVec3Uniform;
   uMoteColor: ShaftColorUniform;
   uMoteOpacity: ShaftFloatUniform;
+  // Editor-only viewport selection & manipulation handles (lives under handlesGroup)
+  handleRoot: THREE.Group;
+  targetHandle: THREE.Group;
+  sourceHandle: THREE.Group;
+  midHandle: THREE.Mesh;
+  axisLine: THREE.Line;
+  axisLineGeo: THREE.BufferGeometry;
+  targetMat: THREE.MeshBasicMaterial;
+  sourceMat: THREE.MeshBasicMaterial;
+  midMat: THREE.MeshBasicMaterial;
+  lineMat: THREE.LineBasicMaterial;
+  lastStart: THREE.Vector3;
+  lastEnd: THREE.Vector3;
+  lastMid: THREE.Vector3;
+  lastDir: THREE.Vector3;
+  hasValidEndpoints: boolean;
 }
 
 function updateCylinderRadiiInPlace(
@@ -481,16 +545,28 @@ const _cMoteWorld = new THREE.Vector3();
 const _cMoteScale = new THREE.Vector3();
 const _cMoteMatrix = new THREE.Matrix4();
 const _cMoteTint = new THREE.Color('#FFFBF0');
+const _cShaftTint = new THREE.Color();
+const _cSelectedGold = new THREE.Color('#F3C454');
+const _cTargetEmerald = new THREE.Color('#6EE7B7');
 const _cFallbackX = new THREE.Vector3(1, 0, 0);
 const _cFallbackZ = new THREE.Vector3(0, 0, 1);
 
 /**
  * Renders any number of custom user-shaped volumetric light shafts (sun-linked OR drawn 3D line),
- * plus an interactive preview line/rings while drawing Target -> Source in the viewport.
+ * plus editor-only clickable viewport handles and an interactive preview line/rings while drawing.
  */
 export class StoryCustomShaftRig {
   public readonly group = new THREE.Group();
+  public readonly handlesGroup = new THREE.Group();
   private readonly shafts = new Map<string, CustomShaftInstance>();
+  private readonly pickTargetsScratch: THREE.Object3D[] = [];
+
+  // Shared handle geometries (disposed once in dispose())
+  private readonly handleTargetRingGeo: THREE.RingGeometry;
+  private readonly handleTargetCoreGeo: THREE.SphereGeometry;
+  private readonly handleSourceOrbGeo: THREE.SphereGeometry;
+  private readonly handleSourceRingGeo: THREE.RingGeometry;
+  private readonly handleMidDiamondGeo: THREE.OctahedronGeometry;
 
   // Interactive 2-click drawing preview visuals
   public readonly previewGroup = new THREE.Group();
@@ -502,8 +578,17 @@ export class StoryCustomShaftRig {
 
   constructor() {
     this.group.name = 'StoryCustomShaftRig';
+    this.handlesGroup.name = 'StoryLightShaftHandles';
     this.previewGroup.name = 'StoryShaftDrawPreview';
     this.previewGroup.visible = false;
+
+    this.handleTargetRingGeo = new THREE.RingGeometry(0.19, 0.27, 28);
+    this.handleTargetRingGeo.rotateX(-Math.PI / 2);
+    this.handleTargetCoreGeo = new THREE.SphereGeometry(0.11, 14, 10);
+    this.handleSourceOrbGeo = new THREE.SphereGeometry(0.16, 16, 12);
+    this.handleSourceRingGeo = new THREE.RingGeometry(0.24, 0.31, 28);
+    this.handleSourceRingGeo.rotateX(-Math.PI / 2);
+    this.handleMidDiamondGeo = new THREE.OctahedronGeometry(0.13, 0);
 
     const linePositions = new Float32Array(6);
     this.previewLineGeo = new THREE.BufferGeometry();
@@ -541,7 +626,19 @@ export class StoryCustomShaftRig {
     this.previewSourceRing.renderOrder = 1003;
     this.previewGroup.add(this.previewTargetRing, this.previewSourceRing);
 
-    this.previewDisposables.push(this.previewLineGeo, lineMat, ringGeo, targetMat, sourceMat);
+    this.previewDisposables.push(
+      this.previewLineGeo,
+      lineMat,
+      ringGeo,
+      targetMat,
+      sourceMat,
+      this.handleTargetRingGeo,
+      this.handleTargetCoreGeo,
+      this.handleSourceOrbGeo,
+      this.handleSourceRingGeo,
+      this.handleMidDiamondGeo
+    );
+    this.group.add(this.handlesGroup);
     this.group.add(this.previewGroup);
   }
 
@@ -742,6 +839,79 @@ export class StoryCustomShaftRig {
       });
     }
 
+    // Editor-only viewport selection & manipulation handles
+    const handleRoot = new THREE.Group();
+    handleRoot.name = `LightShaftHandle_${id}`;
+    handleRoot.userData.storyLightShaftId = id;
+
+    const targetMat = new THREE.MeshBasicMaterial({
+      color: '#6EE7B7',
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const sourceMat = new THREE.MeshBasicMaterial({
+      color: '#FFE6A8',
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const midMat = new THREE.MeshBasicMaterial({
+      color: '#F3C454',
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const lineMat = new THREE.LineBasicMaterial({
+      color: '#F3C454',
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+    });
+
+    const targetHandle = new THREE.Group();
+    targetHandle.userData.storyLightShaftId = id;
+    targetHandle.userData.shaftHandlePart = 'target' as ShaftHandlePart;
+    const targetRing = new THREE.Mesh(this.handleTargetRingGeo, targetMat);
+    targetRing.userData.storyLightShaftId = id;
+    targetRing.userData.shaftHandlePart = 'target' as ShaftHandlePart;
+    targetRing.renderOrder = 995;
+    const targetCore = new THREE.Mesh(this.handleTargetCoreGeo, targetMat);
+    targetCore.position.y = 0.05;
+    targetCore.userData.storyLightShaftId = id;
+    targetCore.userData.shaftHandlePart = 'target' as ShaftHandlePart;
+    targetCore.renderOrder = 996;
+    targetHandle.add(targetRing, targetCore);
+
+    const sourceHandle = new THREE.Group();
+    sourceHandle.userData.storyLightShaftId = id;
+    sourceHandle.userData.shaftHandlePart = 'source' as ShaftHandlePart;
+    const sourceOrb = new THREE.Mesh(this.handleSourceOrbGeo, sourceMat);
+    sourceOrb.userData.storyLightShaftId = id;
+    sourceOrb.userData.shaftHandlePart = 'source' as ShaftHandlePart;
+    sourceOrb.renderOrder = 996;
+    const sourceRing = new THREE.Mesh(this.handleSourceRingGeo, sourceMat);
+    sourceRing.userData.storyLightShaftId = id;
+    sourceRing.userData.shaftHandlePart = 'source' as ShaftHandlePart;
+    sourceRing.renderOrder = 995;
+    sourceHandle.add(sourceOrb, sourceRing);
+
+    const midHandle = new THREE.Mesh(this.handleMidDiamondGeo, midMat);
+    midHandle.userData.storyLightShaftId = id;
+    midHandle.userData.shaftHandlePart = 'whole' as ShaftHandlePart;
+    midHandle.renderOrder = 996;
+
+    const axisLineGeo = new THREE.BufferGeometry();
+    axisLineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    const axisLine = new THREE.Line(axisLineGeo, lineMat);
+    axisLine.frustumCulled = false;
+    axisLine.renderOrder = 994;
+
+    handleRoot.add(axisLine, targetHandle, sourceHandle, midHandle);
+    this.handlesGroup.add(handleRoot);
+
     const inst: CustomShaftInstance = {
       group,
       beamAnchor,
@@ -765,9 +935,49 @@ export class StoryCustomShaftRig {
       uLightDir,
       uMoteColor,
       uMoteOpacity,
+      handleRoot,
+      targetHandle,
+      sourceHandle,
+      midHandle,
+      axisLine,
+      axisLineGeo,
+      targetMat,
+      sourceMat,
+      midMat,
+      lineMat,
+      lastStart: new THREE.Vector3(),
+      lastEnd: new THREE.Vector3(),
+      lastMid: new THREE.Vector3(),
+      lastDir: new THREE.Vector3(0, 1, 0),
+      hasValidEndpoints: false,
     };
     this.group.add(group);
     return inst;
+  }
+
+  public getPickTargets(): THREE.Object3D[] {
+    this.pickTargetsScratch.length = 0;
+    if (!this.handlesGroup.visible) return this.pickTargetsScratch;
+    for (const inst of this.shafts.values()) {
+      if (!inst.handleRoot.visible) continue;
+      if (inst.targetHandle.visible) this.pickTargetsScratch.push(inst.targetHandle);
+      if (inst.sourceHandle.visible) this.pickTargetsScratch.push(inst.sourceHandle);
+      if (inst.midHandle.visible) this.pickTargetsScratch.push(inst.midHandle);
+    }
+    return this.pickTargetsScratch;
+  }
+
+  public getShaftEndpoints(
+    id: string
+  ): { start: THREE.Vector3; end: THREE.Vector3; mid: THREE.Vector3; dir: THREE.Vector3 } | null {
+    const inst = this.shafts.get(id);
+    if (!inst || !inst.hasValidEndpoints) return null;
+    return {
+      start: inst.lastStart,
+      end: inst.lastEnd,
+      mid: inst.lastMid,
+      dir: inst.lastDir,
+    };
   }
 
   public updateDrawPreview(preview: ShaftDrawPreviewState | null): void {
@@ -805,7 +1015,8 @@ export class StoryCustomShaftRig {
     itemGroups: ReadonlyMap<string, { group: THREE.Group }>,
     camera: THREE.Camera,
     sunDirToLight: THREE.Vector3,
-    elapsedSec: number
+    elapsedSec: number,
+    overlay?: ShaftEditorOverlayOptions
   ): void {
     const defs = shaftDefs ?? [];
     const activeIds = new Set<string>();
@@ -819,51 +1030,91 @@ export class StoryCustomShaftRig {
       }
     }
 
+    const showHandles = Boolean(overlay?.showHandles);
+    const selectedShaftId = overlay?.selectedShaftId ?? null;
+    const activeHandleMode = overlay?.activeHandleMode ?? 'whole';
+    this.handlesGroup.visible = showHandles;
+
     const camQuat = camera.quaternion;
 
     for (const def of defs) {
       let inst = this.shafts.get(def.id);
-      if (!def.enabled || def.intensity <= 0.005) {
-        if (inst) inst.group.visible = false;
-        continue;
-      }
-      if (!inst) {
+      const isSelected = selectedShaftId === def.id;
+      const isVolVisible = Boolean(def.enabled && def.intensity > 0.005);
+
+      if (!inst && (isVolVisible || isSelected || showHandles)) {
         inst = this.buildShaftInstance(def.id);
         this.shafts.set(def.id, inst);
       }
-      inst.group.visible = true;
+      if (!inst) continue;
 
-      // Resolve target (bottom) and source (top) world endpoints
-      if (def.sourceMode === 'customLine') {
-        _cStart.set(def.targetPos[0], def.targetPos[1], def.targetPos[2]);
-        _cEnd.set(def.sourcePos[0], def.sourcePos[1], def.sourcePos[2]);
-        _cDir.subVectors(_cEnd, _cStart);
-        if (_cDir.lengthSq() < 0.05) {
-          _cDir.set(0, Math.max(1, def.length || 6), 0);
-          _cEnd.copy(_cStart).add(_cDir);
-        }
-      } else {
-        const anchorEntry = def.anchorItemId ? itemGroups.get(def.anchorItemId) : undefined;
-        if (anchorEntry) {
-          _cStart.set(
-            anchorEntry.group.position.x,
-            anchorEntry.group.position.y,
-            anchorEntry.group.position.z
-          );
-        } else {
-          _cStart.set(def.targetPos[0], def.targetPos[1], def.targetPos[2]);
-        }
-        _cDir.copy(sunDirToLight);
-        if (_cDir.lengthSq() < 0.01) _cDir.set(0.4, 0.85, 0.35);
-        _cDir.normalize();
-        const len = Math.max(1.5, def.length || 12);
-        _cEnd.copy(_cStart).addScaledVector(_cDir, len);
-      }
-
+      // Always resolve live endpoints so selection handles and gizmos stay synchronized
+      resolveStoryLightShaftEndpoints(def, itemGroups, sunDirToLight, _cStart, _cEnd);
+      _cDir.subVectors(_cEnd, _cStart);
       const shaftLen = Math.max(0.8, _cDir.length());
       _cDir.normalize();
       _cMid.copy(_cStart).addScaledVector(_cDir, shaftLen * 0.5);
       _cQuat.setFromUnitVectors(_upAxis, _cDir);
+
+      inst.lastStart.copy(_cStart);
+      inst.lastEnd.copy(_cEnd);
+      inst.lastMid.copy(_cMid);
+      inst.lastDir.copy(_cDir);
+      inst.hasValidEndpoints = true;
+
+      // Contextual editor handles: reveal source/target icons only for the active selected shaft
+      const handleVisible = showHandles && isSelected;
+      inst.handleRoot.visible = handleVisible;
+      if (handleVisible) {
+        inst.targetHandle.position.set(_cStart.x, _cStart.y + 0.03, _cStart.z);
+        inst.sourceHandle.position.copy(_cEnd);
+        inst.sourceHandle.quaternion.copy(_cQuat);
+        inst.midHandle.position.copy(_cStart).addScaledVector(_cDir, Math.min(shaftLen * 0.5, 2.2));
+        inst.midHandle.visible = isSelected;
+
+        const linePos = inst.axisLineGeo.getAttribute('position') as THREE.BufferAttribute;
+        linePos.setXYZ(0, _cStart.x, _cStart.y + 0.03, _cStart.z);
+        linePos.setXYZ(1, _cEnd.x, _cEnd.y, _cEnd.z);
+        linePos.needsUpdate = true;
+        inst.axisLine.visible = isSelected;
+
+        _cShaftTint.set(def.color || '#FFE6A8');
+        if (isSelected) {
+          inst.targetMat.color.copy(
+            activeHandleMode === 'target' ? _cSelectedGold : _cTargetEmerald
+          );
+          inst.targetMat.opacity = activeHandleMode === 'target' ? 0.96 : 0.78;
+          inst.targetHandle.scale.setScalar(activeHandleMode === 'target' ? 1.24 : 1.0);
+
+          inst.sourceMat.color.copy(
+            activeHandleMode === 'source' ? _cSelectedGold : _cShaftTint
+          );
+          inst.sourceMat.opacity = activeHandleMode === 'source' ? 0.96 : 0.8;
+          inst.sourceHandle.scale.setScalar(activeHandleMode === 'source' ? 1.24 : 1.0);
+
+          inst.midMat.color.copy(activeHandleMode === 'whole' ? _cSelectedGold : _cShaftTint);
+          inst.midMat.opacity = activeHandleMode === 'whole' ? 0.95 : 0.65;
+          inst.midHandle.scale.setScalar(activeHandleMode === 'whole' ? 1.25 : 0.95);
+
+          inst.lineMat.color.copy(_cSelectedGold);
+          inst.lineMat.opacity = def.enabled ? 0.52 : 0.28;
+        } else {
+          // Subtle unobtrusive fixture dots when unselected — easy to click without clutter
+          inst.targetMat.color.copy(_cShaftTint);
+          inst.targetMat.opacity = 0.42;
+          inst.targetHandle.scale.setScalar(0.85);
+
+          inst.sourceMat.color.copy(_cShaftTint);
+          inst.sourceMat.opacity = 0.52;
+          inst.sourceHandle.scale.setScalar(0.85);
+        }
+      }
+
+      if (!isVolVisible) {
+        inst.group.visible = false;
+        continue;
+      }
+      inst.group.visible = true;
 
       inst.beamAnchor.position.copy(_cMid);
       inst.beamAnchor.quaternion.copy(_cQuat);
@@ -973,6 +1224,7 @@ export class StoryCustomShaftRig {
 
   private disposeInstance(inst: CustomShaftInstance): void {
     this.group.remove(inst.group);
+    this.handlesGroup.remove(inst.handleRoot);
     for (const subShaft of inst.subShafts) {
       for (const shell of subShaft.shells) {
         shell.geo.dispose();
@@ -981,6 +1233,11 @@ export class StoryCustomShaftRig {
     }
     inst.moteGeo.dispose();
     inst.moteMat.dispose();
+    inst.axisLineGeo.dispose();
+    inst.targetMat.dispose();
+    inst.sourceMat.dispose();
+    inst.midMat.dispose();
+    inst.lineMat.dispose();
   }
 
   public dispose(): void {

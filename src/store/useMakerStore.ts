@@ -461,6 +461,10 @@ export function useMakerStore() {
   const registerSyncFlushHandler = useCallback((handler: (() => boolean | void) | null) => {
     syncFlushHandlerRef.current = handler;
   }, []);
+  const storyWorldBridgeHandlerRef = useRef<(() => boolean) | null>(null);
+  const registerStoryWorldBridgeHandler = useCallback((handler: (() => boolean) | null) => {
+    storyWorldBridgeHandlerRef.current = handler;
+  }, []);
 
   const setSelectedTab = useCallback((nextTab: StageTab) => {
     const prevTab = selectedTabRef.current;
@@ -470,6 +474,16 @@ export function useMakerStore() {
       setMotionActorTarget(target);
       if (target.kind === 'customAsset') {
         setMotionAssetId(target.assetId);
+      }
+    }
+    if (
+      prevTab === 'story' &&
+      nextTab === 'world' &&
+      !activeBridge?.active &&
+      storyWorldBridgeHandlerRef.current
+    ) {
+      if (storyWorldBridgeHandlerRef.current()) {
+        return;
       }
     }
     if (nextTab === 'world' && !activeBridge?.active && lastStoryCameraPoseRef.current) {
@@ -505,6 +519,7 @@ export function useMakerStore() {
         showCast: true,
         cameraSyncNonce: Date.now(),
       });
+      setSelectedEntityID((prev) => (prev === HERO_START_ENTITY_ID ? null : prev));
       setSelectedLevelID(payload.levelId);
       setWorldViewMode('3d');
       setWorldEditorScope(payload.levelId);
@@ -6128,6 +6143,7 @@ export function useMakerStore() {
     setLastStoryCameraPose,
     consumePendingWorldCameraPose,
     openWorldFromStory,
+    registerStoryWorldBridgeHandler,
     snapWorldToStoryCamera,
     toggleStoryWorldBridgeCast,
     returnToStoryFromWorld,

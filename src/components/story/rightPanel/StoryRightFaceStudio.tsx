@@ -11,6 +11,7 @@ import {
   Smile,
   Square,
   Trash2,
+  Video,
 } from 'lucide-react';
 import {
   DEFAULT_FACE,
@@ -167,6 +168,9 @@ interface StoryRightFaceStudioProps {
   onChangeHeadPuppet?: (patch: Partial<HeadPuppetSettings>) => void;
   onToggleRecordHeadPuppet?: () => void;
   onClearHeadPuppetLayer?: (charId: string) => void;
+  liveFaceCamOpen?: boolean;
+  onToggleLiveFaceCam?: () => void;
+  onClearLiveFaceCamLayer?: (charId: string) => void;
   onSelectFaceRegion?: (region: StoryFaceRegion | null) => void;
   onExitExpressionPresetMode?: () => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
@@ -192,6 +196,9 @@ export const StoryRightFaceStudio: React.FC<StoryRightFaceStudioProps> = ({
   onChangeHeadPuppet,
   onToggleRecordHeadPuppet,
   onClearHeadPuppetLayer,
+  liveFaceCamOpen = false,
+  onToggleLiveFaceCam,
+  onClearLiveFaceCamLayer,
   onSelectFaceRegion,
   onExitExpressionPresetMode,
   onUpdateSceneItem,
@@ -462,6 +469,34 @@ export const StoryRightFaceStudio: React.FC<StoryRightFaceStudioProps> = ({
           )}
         </div>
       </div>
+
+      {/* Contextual Local Live Face Cam & GNM ONNX/WebGPU Performance Capture */}
+      {onToggleLiveFaceCam && (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleLiveFaceCam}
+            title="Drive this character's face, eyes, lips, tongue & head live from your webcam locally (supports custom GNM .onnx WebGPU models)"
+            className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${
+              liveFaceCamOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
+            }`}
+          >
+            <Video size={12} />
+            <span>{liveFaceCamOpen ? 'Live Face Cam Active' : 'Live Face Cam'}</span>
+          </button>
+          {onClearLiveFaceCamLayer &&
+            (sceneItem.animationLayers ?? []).some((l) => l.id === 'layer_live_face_cam') && (
+              <button
+                type="button"
+                onClick={() => onClearLiveFaceCamLayer(sceneItem.id)}
+                title="Clear recorded Live Face Cam performance layer"
+                className={`p-1.5 rounded-xl ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK} text-rose-400 hover:text-rose-300`}
+              >
+                <Trash2 size={12} />
+              </button>
+            )}
+        </div>
+      )}
 
       {/* MODE A: Pure Face Part Selected from Mannequin (NO Expression Preset pollution!) */}
       {selectedFaceRegion && (activeRegionSpecs.length > 0 || isHeadRegion || isUpperTeeth || isLowerTeeth) ? (

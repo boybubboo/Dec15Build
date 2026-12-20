@@ -8,6 +8,8 @@ import {
   Globe,
   Grid3X3,
   Hand,
+  Lightbulb,
+  LightbulbOff,
   Lock,
   Maximize2,
   MousePointer2,
@@ -50,6 +52,8 @@ interface StoryToolbarProps {
   onToggleGrid: () => void;
   showCameraIcons?: boolean;
   onToggleCameraIcons?: () => void;
+  showLightIcons?: boolean;
+  onToggleLightIcons?: () => void;
   panMode: boolean;
   onTogglePanMode: () => void;
   onZoomIn: () => void;
@@ -165,6 +169,8 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   onToggleGrid,
   showCameraIcons = true,
   onToggleCameraIcons,
+  showLightIcons = true,
+  onToggleLightIcons,
   panMode,
   onTogglePanMode,
   onZoomIn,
@@ -390,6 +396,24 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
               <CameraOff size={14} strokeWidth={2.3} className="text-[#F3C454]" />
             ) : (
               <Camera size={14} strokeWidth={2.3} />
+            )}
+          </SymbolButton>
+        )}
+
+        {onToggleLightIcons && (
+          <SymbolButton
+            label={
+              showLightIcons === false
+                ? 'Show Light Source Icons (Selected Only)'
+                : 'Hide All Light Source Icons (Keeps Lights On)'
+            }
+            active={showLightIcons !== false}
+            onClick={onToggleLightIcons}
+          >
+            {showLightIcons === false ? (
+              <LightbulbOff size={14} strokeWidth={2.3} className="text-[#F3C454]" />
+            ) : (
+              <Lightbulb size={14} strokeWidth={2.3} />
             )}
           </SymbolButton>
         )}

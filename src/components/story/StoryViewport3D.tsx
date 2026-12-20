@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Crosshair, Eye, EyeOff, Lightbulb, LightbulbOff, Move, RotateCw, Sun } from 'lucide-react';
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -84,6 +85,7 @@ import {
   type StoryCameraItem,
   type StoryFaceHeadPose,
   type StoryLightItem,
+  type StoryLightShaft,
   type StoryMaterialFinish,
   type StoryPbrChannelGrade,
   type StoryPbrChannelId,
@@ -131,6 +133,12 @@ import {
 import { computeAutoTravelOffsetAtTime } from './storyWalkGait';
 import type { HeadPuppetSettings } from './rightPanel/StoryRightFaceStudio';
 import {
+  StoryLiveFaceCamOverlay,
+  type RecordedLiveFaceFrame,
+  type RecordedLiveFaceVoice,
+} from './StoryLiveFaceCamOverlay';
+import type { LiveFaceCaptureFrame } from '../../three/facialRig/gnmFaceTracker';
+import {
   applyStoryCharacterCinemaPhysicalProps,
   syncStoryCharacterIsolatedLights,
   syncStoryCinemaMaterialUniforms,
@@ -138,8 +146,10 @@ import {
   type StoryIsolatedLightInput,
 } from '../../three/story/storyCinemaMaterials';
 import {
+  resolveStoryLightShaftEndpoints,
   StoryCustomShaftRig,
   StoryVolumetricLightRig,
+  type ShaftHandlePart,
 } from '../../three/story/storyVolumetricLight';
 import type { StoryShaftDrawState } from './rightPanel/StoryLightShaftSection';
 import {
@@ -250,6 +260,7 @@ interface StoryViewport3DProps {
   onSelectIds: (ids: string[]) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
   onUpdateLight: (id: string, patch: Partial<StoryLightItem>) => void;
+  onUpdateLightShaft?: (id: string, patch: Partial<StoryLightShaft>) => void;
   onUpdateCamera: (id: string, patch: Partial<StoryCameraItem>) => void;
   onUserOrbitStart?: () => void;
   onStatsChange?: (stats: StoryViewportStats) => void;
@@ -308,10 +319,27 @@ interface StoryViewport3DProps {
   shaftDrawState?: StoryShaftDrawState | null;
   onPickShaftDrawPoint?: (point: [number, number, number]) => void;
   onCancelShaftDraw?: () => void;
+  shaftHandleMode?: ShaftHandlePart;
+  onChangeShaftHandleMode?: (mode: ShaftHandlePart) => void;
+  onChangeTransformTool?: (tool: StoryTransformTool) => void;
+  onToggleSoloLight?: (lightId: string) => void;
+  onToggleLightIcons?: () => void;
   onCommitHeadPuppetFrames?: (
     charId: string,
     frames: { time: number; faceHeadPose: StoryFaceHeadPose }[]
   ) => void;
+  liveFaceCamOpen?: boolean;
+  liveFaceCharId?: string | null;
+  liveFaceCharName?: string;
+  liveFacePlayheadRef?: React.MutableRefObject<number>;
+  liveFaceCaptureRef?: React.MutableRefObject<LiveFaceCaptureFrame | null>;
+  onSetLiveFaceIsPlaying?: (playing: boolean) => void;
+  onCommitLiveFaceFrames?: (
+    charId: string,
+    frames: RecordedLiveFaceFrame[],
+    voiceRecording?: RecordedLiveFaceVoice
+  ) => void;
+  onCloseLiveFaceCam?: () => void;
   storyAnimPreview?: StoryAnimPreviewState | null;
   storyMixPreview?: StoryMixPreviewState | null;
 }
@@ -328,6 +356,14 @@ const _traverseStack: THREE.Object3D[] = [];
 const _box = new THREE.Box3();
 const _boxCenter = new THREE.Vector3();
 const _boxSize = new THREE.Vector3();
+const _shaftStart = new THREE.Vector3();
+const _shaftEnd = new THREE.Vector3();
+const _shaftDir = new THREE.Vector3();
+const _shaftDelta = new THREE.Vector3();
+const _shaftRotated = new THREE.Vector3();
+const _shaftQuat = new THREE.Quaternion();
+const _shaftQuatInv = new THREE.Quaternion();
+const _shaftUpAxis = new THREE.Vector3(0, 1, 0);
 const _camTargetVec = new THREE.Vector3();
 const _liveCamPosVec = new THREE.Vector3();
 const _camHeadWorldPos = new THREE.Vector3();
@@ -1465,6 +1501,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onSelectIds,
   onUpdateSceneItem,
   onUpdateLight,
+  onUpdateLightShaft,
   onUpdateCamera,
   onUserOrbitStart,
   onStatsChange,
@@ -1504,7 +1541,20 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   shaftDrawState = null,
   onPickShaftDrawPoint,
   onCancelShaftDraw,
+  shaftHandleMode = 'whole',
+  onChangeShaftHandleMode,
+  onChangeTransformTool,
+  onToggleSoloLight,
+  onToggleLightIcons,
   onCommitHeadPuppetFrames,
+  liveFaceCamOpen = false,
+  liveFaceCharId = null,
+  liveFaceCharName = 'Character',
+  liveFacePlayheadRef,
+  liveFaceCaptureRef,
+  onSetLiveFaceIsPlaying,
+  onCommitLiveFaceFrames,
+  onCloseLiveFaceCam,
   storyAnimPreview = null,
   storyMixPreview = null,
 }) => {
@@ -1548,6 +1598,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onSelectIds,
     onUpdateSceneItem,
     onUpdateLight,
+    onUpdateLightShaft,
     onUpdateCamera,
     onUserOrbitStart,
     onStatsChange,
@@ -1581,7 +1632,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     shaftDrawState,
     onPickShaftDrawPoint,
     onCancelShaftDraw,
+    shaftHandleMode,
+    onChangeShaftHandleMode,
     onCommitHeadPuppetFrames,
+    liveFaceCharId,
+    liveFaceCaptureRef,
     storyAnimPreview,
     storyMixPreview,
   });
@@ -1609,6 +1664,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onSelectIds,
     onUpdateSceneItem,
     onUpdateLight,
+    onUpdateLightShaft,
     onUpdateCamera,
     onUserOrbitStart,
     onStatsChange,
@@ -1642,7 +1698,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     shaftDrawState,
     onPickShaftDrawPoint,
     onCancelShaftDraw,
+    shaftHandleMode,
+    onChangeShaftHandleMode,
     onCommitHeadPuppetFrames,
+    liveFaceCharId,
+    liveFaceCaptureRef,
     storyAnimPreview,
     storyMixPreview,
   };
@@ -1750,6 +1810,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     selectionBox: THREE.BoxHelper;
     jointIndicator: THREE.Group;
     boneProxy: THREE.Object3D;
+    shaftProxy: THREE.Object3D;
     pinRig: PinPathVisualRig;
     camGoalPos: THREE.Vector3 | null;
     camGoalTarget: THREE.Vector3 | null;
@@ -1798,6 +1859,21 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           );
         } else {
           targetPos.copy(targetObj.position);
+        }
+      } else {
+        const shaftDef = (stateRef.current.sceneState.lightShafts ?? []).find((s) => s.id === id);
+        if (shaftDef) {
+          const ep = refs.customShaftRig?.getShaftEndpoints(id);
+          if (ep) {
+            targetPos.copy(ep.start).lerp(ep.end, 0.25);
+            const len = ep.start.distanceTo(ep.end);
+            focusDist = THREE.MathUtils.clamp(len * 0.72, 3.6, 12);
+          } else {
+            _shaftStart.set(shaftDef.targetPos[0], shaftDef.targetPos[1], shaftDef.targetPos[2]);
+            _shaftEnd.set(shaftDef.sourcePos[0], shaftDef.sourcePos[1], shaftDef.sourcePos[2]);
+            targetPos.copy(_shaftStart).lerp(_shaftEnd, 0.25);
+            focusDist = THREE.MathUtils.clamp(_shaftStart.distanceTo(_shaftEnd) * 0.72, 3.6, 12);
+          }
         }
       }
     }
@@ -2276,6 +2352,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         const prevCamContainerVis = refs.camerasContainer.visible;
         const prevSpringVis = refs.springOverlay?.rootGroup.visible ?? false;
         const prevShaftPreviewVis = refs.customShaftRig?.previewGroup.visible ?? false;
+        const prevShaftHandlesVis = refs.customShaftRig?.handlesGroup.visible ?? false;
         const gizmoHelper = refs.transformControls?.getHelper?.();
         const prevGizmoVis = gizmoHelper?.visible ?? false;
         const prevFixtureVis = new Map<string, boolean>();
@@ -2291,7 +2368,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           refs.pinRig.root.visible = false;
           refs.camerasContainer.visible = false;
           if (refs.springOverlay) refs.springOverlay.rootGroup.visible = false;
-          if (refs.customShaftRig) refs.customShaftRig.previewGroup.visible = false;
+          if (refs.customShaftRig) {
+            refs.customShaftRig.previewGroup.visible = false;
+            refs.customShaftRig.handlesGroup.visible = false;
+          }
           if (gizmoHelper) gizmoHelper.visible = false;
           refs.lightGroups.forEach((lEntry) => {
             lEntry.fixtureVisuals.visible = false;
@@ -2306,7 +2386,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           refs.pinRig.root.visible = prevPinVis;
           refs.camerasContainer.visible = prevCamContainerVis;
           if (refs.springOverlay) refs.springOverlay.rootGroup.visible = prevSpringVis;
-          if (refs.customShaftRig) refs.customShaftRig.previewGroup.visible = prevShaftPreviewVis;
+          if (refs.customShaftRig) {
+            refs.customShaftRig.previewGroup.visible = prevShaftPreviewVis;
+            refs.customShaftRig.handlesGroup.visible = prevShaftHandlesVis;
+          }
           if (gizmoHelper) gizmoHelper.visible = prevGizmoVis;
           refs.lightGroups.forEach((lEntry, id) => {
             const v = prevFixtureVis.get(id);
@@ -2635,6 +2718,22 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     boneProxy.userData.isBoneProxy = true;
     scene.add(boneProxy);
 
+    const shaftProxy = new THREE.Object3D();
+    shaftProxy.name = 'StoryLightShaftProxy';
+    shaftProxy.userData.isShaftProxy = true;
+    scene.add(shaftProxy);
+    let shaftDragStart: {
+      shaftId: string;
+      handleMode: ShaftHandlePart;
+      mode: 'translate' | 'rotate';
+      startProxyPos: THREE.Vector3;
+      startProxyQuat: THREE.Quaternion;
+      startTarget: [number, number, number];
+      startSource: [number, number, number];
+      startAnchorOffset: [number, number, number];
+      startVec: THREE.Vector3;
+    } | null = null;
+
     const pinRig = createPinPathVisualRig();
     scene.add(pinRig.root);
 
@@ -2692,6 +2791,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       transformControls,
       jointIndicator,
       boneProxy,
+      shaftProxy,
       pinRig,
       gizmoDragging: false,
       lastGizmoDragEndMs: 0,
@@ -3219,6 +3319,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       if (!dragging) {
         refs.lastGizmoDragEndMs = performance.now();
         boneDragStart = null;
+        shaftDragStart = null;
       } else if (refs.transformControls.object?.userData.isBoneProxy) {
         const cur = stateRef.current;
         const primaryId = cur.selectedIds[0];
@@ -3230,6 +3331,50 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         const partDef = partId ? STORY_PUPPET_PARTS.find((p) => p.id === partId) : undefined;
         if (sceneItem && charEntry && partDef) {
           boneDragStart = captureBoneDragContext(sceneItem, charEntry, partDef);
+        }
+      } else if (refs.transformControls.object?.userData.isShaftProxy) {
+        const cur = stateRef.current;
+        const primaryId = cur.selectedIds[0];
+        const shaftDef = primaryId
+          ? (cur.sceneState.lightShafts ?? []).find((s) => s.id === primaryId)
+          : undefined;
+        if (shaftDef) {
+          const ep = refs.customShaftRig?.getShaftEndpoints(shaftDef.id);
+          if (ep) {
+            _shaftStart.copy(ep.start);
+            _shaftEnd.copy(ep.end);
+          } else {
+            resolveStoryLightShaftEndpoints(
+              shaftDef,
+              refs.itemGroups,
+              _storySunDir,
+              _shaftStart,
+              _shaftEnd
+            );
+          }
+          const startTarget: [number, number, number] = [
+            round2(_shaftStart.x),
+            round2(_shaftStart.y),
+            round2(_shaftStart.z),
+          ];
+          const startSource: [number, number, number] = [
+            round2(_shaftEnd.x),
+            round2(_shaftEnd.y),
+            round2(_shaftEnd.z),
+          ];
+          const ao = shaftDef.anchorOffset;
+          const startAnchorOffset: [number, number, number] = ao ? [ao[0], ao[1], ao[2]] : [0, 0, 0];
+          shaftDragStart = {
+            shaftId: shaftDef.id,
+            handleMode: cur.shaftHandleMode ?? 'whole',
+            mode: refs.transformControls.mode === 'rotate' ? 'rotate' : 'translate',
+            startProxyPos: refs.shaftProxy.position.clone(),
+            startProxyQuat: refs.shaftProxy.quaternion.clone(),
+            startTarget,
+            startSource,
+            startAnchorOffset,
+            startVec: new THREE.Vector3().subVectors(_shaftEnd, _shaftStart),
+          };
         }
       }
       if (refs.controls) refs.controls.enabled = !dragging;
@@ -3363,6 +3508,87 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         } else if (refs.transformControls.mode === 'translate') {
           const ctx = boneDragStart ?? captureBoneDragContext(sceneItem, charEntry, partDef);
           applyBoneTranslateTarget(ctx, obj.position, sceneItem, partDef, cur);
+        }
+        return;
+      }
+
+      if (obj.userData.isShaftProxy && cur.onUpdateLightShaft && shaftDragStart) {
+        const shaftDef = (cur.sceneState.lightShafts ?? []).find(
+          (s) => s.id === shaftDragStart!.shaftId
+        );
+        if (!shaftDef || shaftDef.locked) return;
+        if (shaftDragStart.mode === 'rotate') {
+          _shaftQuatInv.copy(shaftDragStart.startProxyQuat).invert();
+          _shaftQuat.copy(obj.quaternion).multiply(_shaftQuatInv);
+          _shaftRotated.copy(shaftDragStart.startVec).applyQuaternion(_shaftQuat);
+          cur.onUpdateLightShaft(shaftDef.id, {
+            sourceMode: 'customLine',
+            targetPos: shaftDragStart.startTarget,
+            sourcePos: [
+              round2(shaftDragStart.startTarget[0] + _shaftRotated.x),
+              round2(shaftDragStart.startTarget[1] + _shaftRotated.y),
+              round2(shaftDragStart.startTarget[2] + _shaftRotated.z),
+            ],
+          });
+        } else {
+          _shaftDelta.subVectors(obj.position, shaftDragStart.startProxyPos);
+          const anchoredSun = Boolean(
+            shaftDef.sourceMode === 'sun' &&
+              shaftDef.anchorItemId &&
+              refs.itemGroups.has(shaftDef.anchorItemId)
+          );
+          if (shaftDragStart.handleMode === 'whole') {
+            if (anchoredSun) {
+              cur.onUpdateLightShaft(shaftDef.id, {
+                anchorOffset: [
+                  round2(shaftDragStart.startAnchorOffset[0] + _shaftDelta.x),
+                  round2(shaftDragStart.startAnchorOffset[1] + _shaftDelta.y),
+                  round2(shaftDragStart.startAnchorOffset[2] + _shaftDelta.z),
+                ],
+              });
+            } else {
+              cur.onUpdateLightShaft(shaftDef.id, {
+                targetPos: [
+                  round2(shaftDragStart.startTarget[0] + _shaftDelta.x),
+                  round2(shaftDragStart.startTarget[1] + _shaftDelta.y),
+                  round2(shaftDragStart.startTarget[2] + _shaftDelta.z),
+                ],
+                sourcePos: [
+                  round2(shaftDragStart.startSource[0] + _shaftDelta.x),
+                  round2(shaftDragStart.startSource[1] + _shaftDelta.y),
+                  round2(shaftDragStart.startSource[2] + _shaftDelta.z),
+                ],
+              });
+            }
+          } else if (shaftDragStart.handleMode === 'target') {
+            if (anchoredSun) {
+              cur.onUpdateLightShaft(shaftDef.id, {
+                anchorOffset: [
+                  round2(shaftDragStart.startAnchorOffset[0] + _shaftDelta.x),
+                  round2(shaftDragStart.startAnchorOffset[1] + _shaftDelta.y),
+                  round2(shaftDragStart.startAnchorOffset[2] + _shaftDelta.z),
+                ],
+              });
+            } else {
+              cur.onUpdateLightShaft(shaftDef.id, {
+                targetPos: [
+                  round2(obj.position.x),
+                  round2(obj.position.y),
+                  round2(obj.position.z),
+                ],
+              });
+            }
+          } else if (shaftDragStart.handleMode === 'source') {
+            cur.onUpdateLightShaft(shaftDef.id, {
+              sourceMode: 'customLine',
+              targetPos: shaftDragStart.startTarget,
+              sourcePos: [
+                round2(obj.position.x),
+                round2(obj.position.y),
+                round2(obj.position.z),
+              ],
+            });
+          }
         }
         return;
       }
@@ -4187,11 +4413,19 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       _raycaster.setFromCamera(_ndc, camera);
 
       const pickTargets: THREE.Object3D[] = [];
+      if (!cur.isPreviewMode && refs.customShaftRig) {
+        const shaftTargets = refs.customShaftRig.getPickTargets();
+        for (let i = 0; i < shaftTargets.length; i++) {
+          pickTargets.push(shaftTargets[i]);
+        }
+      }
       refs.itemGroups.forEach((entry) => {
         if (entry.group.visible) pickTargets.push(entry.group);
       });
       refs.lightGroups.forEach((entry) => {
-        if (entry.group.visible) pickTargets.push(entry.group);
+        if (entry.group.visible && entry.fixtureVisuals.visible) {
+          pickTargets.push(entry.group);
+        }
       });
       refs.cameraGroups.forEach((grp) => {
         if (grp.visible) pickTargets.push(grp);
@@ -4199,9 +4433,21 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
       const hits = _raycaster.intersectObjects(pickTargets, true);
       let pickedId: string | null = null;
+      let pickedShaftPart: ShaftHandlePart | null = null;
       if (hits.length > 0) {
         let obj: THREE.Object3D | null = hits[0].object;
         while (obj) {
+          if (typeof obj.userData.storyLightShaftId === 'string') {
+            pickedId = obj.userData.storyLightShaftId;
+            if (
+              obj.userData.shaftHandlePart === 'whole' ||
+              obj.userData.shaftHandlePart === 'target' ||
+              obj.userData.shaftHandlePart === 'source'
+            ) {
+              pickedShaftPart = obj.userData.shaftHandlePart;
+            }
+            break;
+          }
           if (typeof obj.userData.storyItemId === 'string') {
             pickedId = obj.userData.storyItemId;
             break;
@@ -4222,6 +4468,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
           cur.onSelectIds([]);
         }
+        return;
+      }
+
+      if (pickedShaftPart) {
+        cur.onSelectIds([pickedId]);
+        cur.onChangeShaftHandleMode?.(pickedShaftPart);
         return;
       }
 
@@ -4458,6 +4710,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           obj === refs.originMarker ||
           obj === refs.jointIndicator ||
           obj === refs.boneProxy ||
+          obj === refs.shaftProxy ||
+          obj === refs.customShaftRig?.handlesGroup ||
+          obj === refs.customShaftRig?.previewGroup ||
           obj === refs.pinRig.root
         ) {
           continue;
@@ -4498,6 +4753,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           obj === refs.originMarker ||
           obj === refs.jointIndicator ||
           obj === refs.boneProxy ||
+          obj === refs.shaftProxy ||
+          obj === refs.customShaftRig?.handlesGroup ||
+          obj === refs.customShaftRig?.previewGroup ||
           obj === refs.pinRig.root
         ) {
           continue;
@@ -4640,7 +4898,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           const isIsolated = Boolean(effectiveVisible && lDef.isolateToTarget && isLinked);
           const mutedBySolo = Boolean(soloLightId && soloLightId !== lDef.id);
           lEntry.group.visible = effectiveVisible;
-          lEntry.fixtureVisuals.visible = !cur.isPreviewMode;
+          lEntry.fixtureVisuals.visible =
+            !cur.isPreviewMode &&
+            cur.sceneState.showLightIcons !== false &&
+            cur.selectedIds.includes(lDef.id);
           if (!isLinked && (!refs.gizmoDragging || cur.selectedIds[0] !== lDef.id)) {
             lEntry.group.position.set(lDef.position[0], lDef.position[1], lDef.position[2]);
           }
@@ -5071,6 +5332,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 const customOverride = cur.sceneState.customVisemeOverrides?.[evalMotion.visemeId] ?? {};
                 mouthShape = { ...NEUTRAL_MOUTH, ...base, ...customOverride };
                 isSpeaking = true;
+              } else if (evalMotion.mouthShape) {
+                mouthShape = { ...NEUTRAL_MOUTH, ...evalMotion.mouthShape };
+                isSpeaking = true;
               } else if (item.dialogueText && item.dialogueText.trim()) {
                 const diagStartNorm = item.dialogueStartNorm ?? 0.04;
                 const diagDurSec =
@@ -5233,6 +5497,19 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 1
               );
 
+              const liveCap =
+                cur.liveFaceCaptureRef?.current &&
+                cur.liveFaceCaptureRef.current.active &&
+                cur.liveFaceCaptureRef.current.hasFace &&
+                item.id === cur.liveFaceCharId
+                  ? cur.liveFaceCaptureRef.current
+                  : null;
+              if (liveCap) {
+                Object.assign(faceParams, liveCap.faceParams);
+                mouthShape = { ...NEUTRAL_MOUTH, ...liveCap.mouthShape };
+                isSpeaking = true;
+              }
+
               const frame: VoiceOverrideFrame = {
                 speaking: isSpeaking,
                 mouth: mouthShape,
@@ -5240,9 +5517,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 headPitch: (moodDef?.head.lookPitch ?? 0) + speechHeadPitch,
                 headYaw: (moodDef?.head.lookYaw ?? 0) + speechHeadYaw,
                 headRoll: (moodDef?.head.lean ?? 0) + speechHeadRoll,
-                lookYaw: extraLookYaw,
-                lookPitch: extraLookPitch,
-                autoBlink: life.enabled && life.autoBlink,
+                lookYaw: liveCap ? 0 : extraLookYaw,
+                lookPitch: liveCap ? 0 : extraLookPitch,
+                autoBlink: liveCap ? false : life.enabled && life.autoBlink,
                 mouthIntensity: cur.sceneState.visemeStrength ?? 1.0,
               };
               rig.setVoiceOverride(frame);
@@ -5714,6 +5991,19 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   }
                 }
               }
+            }
+
+            const liveCapHead =
+              cur.liveFaceCaptureRef?.current &&
+              cur.liveFaceCaptureRef.current.active &&
+              cur.liveFaceCaptureRef.current.hasFace &&
+              item.id === cur.liveFaceCharId
+                ? cur.liveFaceCaptureRef.current.headPose
+                : null;
+            if (liveCapHead) {
+              tiltFB += liveCapHead.tiltFBDeg ?? 0;
+              turnLR += liveCapHead.turnLRDeg ?? 0;
+              tiltLR += liveCapHead.tiltLRDeg ?? 0;
             }
 
             // Apply damped human over-the-shoulder upper-torso twist (spine 35% + chest 65%)
@@ -6254,14 +6544,23 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           (primaryId ? refs.cameraGroups.get(primaryId) : undefined) ??
           null;
 
+        const selectedShaft = primaryId
+          ? (cur.sceneState.lightShafts ?? []).find((s) => s.id === primaryId) ?? null
+          : null;
+
         const isLocked = Boolean(
           primaryId &&
             (cur.sceneState.items.find((i) => i.id === primaryId)?.locked ||
               cur.sceneState.lights.find((l) => l.id === primaryId)?.locked ||
-              cur.sceneState.cameras.find((c) => c.id === primaryId)?.locked)
+              cur.sceneState.cameras.find((c) => c.id === primaryId)?.locked ||
+              selectedShaft?.locked)
         );
 
-        if (!cur.isPreviewMode && primaryObj && primaryObj.visible) {
+        const primaryLightEntry = primaryId ? refs.lightGroups.get(primaryId) : undefined;
+        const hidePrimarySelectionBox = Boolean(
+          primaryLightEntry && !primaryLightEntry.fixtureVisuals.visible
+        );
+        if (!cur.isPreviewMode && primaryObj && primaryObj.visible && !hidePrimarySelectionBox) {
           refs.selectionBox.setFromObject(primaryObj);
           refs.selectionBox.visible = true;
         } else {
@@ -6361,6 +6660,52 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           }
           if (refs.transformControls.object !== pinObj) {
             refs.transformControls.attach(pinObj);
+          }
+        } else if (
+          selectedShaft &&
+          !cur.isPreviewMode &&
+          !isLocked &&
+          !cur.shaftDrawState &&
+          cur.transformTool !== 'select'
+        ) {
+          refs.jointIndicator.visible = false;
+          const ep = refs.customShaftRig?.getShaftEndpoints(selectedShaft.id);
+          if (ep) {
+            _shaftStart.copy(ep.start);
+            _shaftEnd.copy(ep.end);
+          } else {
+            resolveStoryLightShaftEndpoints(
+              selectedShaft,
+              refs.itemGroups,
+              _storySunDir,
+              _shaftStart,
+              _shaftEnd
+            );
+          }
+          _shaftDir.subVectors(_shaftEnd, _shaftStart);
+          const shaftLen = Math.max(0.25, _shaftDir.length());
+          _shaftDir.divideScalar(shaftLen);
+
+          const desiredMode = cur.transformTool === 'rotate' ? 'rotate' : 'translate';
+          const handleMode = cur.shaftHandleMode ?? 'whole';
+          if (!(refs.gizmoDragging && refs.transformControls.object === refs.shaftProxy)) {
+            if (desiredMode === 'rotate' || handleMode === 'target') {
+              refs.shaftProxy.position.copy(_shaftStart);
+            } else if (handleMode === 'source') {
+              refs.shaftProxy.position.copy(_shaftEnd);
+            } else {
+              refs.shaftProxy.position
+                .copy(_shaftStart)
+                .addScaledVector(_shaftDir, Math.min(shaftLen * 0.5, 2.2));
+            }
+            refs.shaftProxy.quaternion.setFromUnitVectors(_shaftUpAxis, _shaftDir);
+            refs.shaftProxy.scale.setScalar(1);
+          }
+          if (refs.transformControls.mode !== desiredMode) {
+            refs.transformControls.setMode(desiredMode);
+          }
+          if (refs.transformControls.object !== refs.shaftProxy) {
+            refs.transformControls.attach(refs.shaftProxy);
           }
         } else {
           refs.jointIndicator.visible = false;
@@ -7025,12 +7370,26 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         }
         // Custom shaped volumetric light shafts (sun-linked OR drawn Target -> Source line)
         if (refs.customShaftRig && !refs.isSoftwareGl) {
+          const selShaftId =
+            cur.selectedIds[0] &&
+            (cur.sceneState.lightShafts ?? []).some((s) => s.id === cur.selectedIds[0])
+              ? cur.selectedIds[0]
+              : null;
           refs.customShaftRig.update(
             cur.sceneState.lightShafts,
             refs.itemGroups,
             camera,
             _storySunDir,
-            effElapsedSec
+            effElapsedSec,
+            {
+              showHandles:
+                !cur.isPreviewMode &&
+                !isOffline &&
+                !cur.shaftDrawState &&
+                cur.sceneState.showLightIcons !== false,
+              selectedShaftId: selShaftId,
+              activeHandleMode: cur.shaftHandleMode ?? 'whole',
+            }
           );
           if (cur.isPreviewMode || !cur.shaftDrawState) {
             refs.customShaftRig.updateDrawPreview(null);
@@ -7105,6 +7464,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           const prevP = refs.pinRig.root.visible;
           const prevC = refs.camerasContainer.visible;
           const prevSp = refs.springOverlay?.rootGroup.visible ?? false;
+          const prevSh = refs.customShaftRig?.handlesGroup.visible ?? false;
+          const prevShP = refs.customShaftRig?.previewGroup.visible ?? false;
           const gh = refs.transformControls?.getHelper?.();
           const prevGh = gh?.visible ?? false;
           const prevFx: Array<[THREE.Group, boolean]> = [];
@@ -7119,6 +7480,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           refs.pinRig.root.visible = false;
           refs.camerasContainer.visible = false;
           if (refs.springOverlay) refs.springOverlay.rootGroup.visible = false;
+          if (refs.customShaftRig) {
+            refs.customShaftRig.handlesGroup.visible = false;
+            refs.customShaftRig.previewGroup.visible = false;
+          }
           if (gh) gh.visible = false;
           restoreOfflineOverlays = () => {
             refs.gridHelper.visible = prevG;
@@ -7128,6 +7493,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             refs.pinRig.root.visible = prevP;
             refs.camerasContainer.visible = prevC;
             if (refs.springOverlay) refs.springOverlay.rootGroup.visible = prevSp;
+            if (refs.customShaftRig) {
+              refs.customShaftRig.handlesGroup.visible = prevSh;
+              refs.customShaftRig.previewGroup.visible = prevShP;
+            }
             if (gh) gh.visible = prevGh;
             for (const [fx, vis] of prevFx) fx.visible = vis;
           };
@@ -8059,6 +8428,14 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     ? 1
     : clampNum(sceneState.look.framingMatteOpacity ?? 0.72, 0.25, 1);
   const cinemaSettings = resolveStoryCinemaSettings(sceneState.look);
+  const primarySelectedId = selectedIds[0] ?? null;
+  const hudSelectedShaft = primarySelectedId
+    ? (sceneState.lightShafts ?? []).find((s) => s.id === primarySelectedId) ?? null
+    : null;
+  const hudSelectedLight =
+    !hudSelectedShaft && primarySelectedId
+      ? (sceneState.lights ?? []).find((l) => l.id === primarySelectedId) ?? null
+      : null;
 
   return (
     <div
@@ -8232,6 +8609,283 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           </button>
         </div>
       )}
+      {shaftDrawState && !isPreviewMode && (
+        <div className="pointer-events-auto absolute top-7 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#0D1A12]/92 backdrop-blur-md border border-[#F3C454] shadow-lg text-[#F3F5FA] whitespace-nowrap">
+          <Crosshair size={13} className="text-[#F3C454] shrink-0" />
+          <span className="text-[11px] font-bold text-[#F3F5FA]">
+            {shaftDrawState.step === 'target'
+              ? 'Step 1 · Click where the beam lands'
+              : 'Step 2 · Click where the light comes from'}
+          </span>
+          <button
+            type="button"
+            onClick={() => onCancelShaftDraw?.()}
+            className="px-2 py-0.5 rounded-md bg-[#1B2F22] border border-[#365B43] text-[10px] font-bold text-[#DCE8DC] hover:border-[#F3C454] hover:text-[#F3C454] transition-colors"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      {!isPreviewMode && !springBoneDrawMode && !shaftDrawState && hudSelectedShaft && onUpdateLightShaft && (
+        <div
+          aria-label="Light Shaft Quick Controls"
+          className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-24px)] flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#0D1A12]/88 backdrop-blur-md border border-[#365B43] shadow-lg text-[#F3F5FA]"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 pr-1 border-r border-[#365B43]/80">
+            <span
+              aria-hidden="true"
+              className="w-2.5 h-2.5 rounded-sm shrink-0 border border-white/25"
+              style={{ backgroundColor: hudSelectedShaft.color }}
+            />
+            <span className="text-[11px] font-bold truncate max-w-[110px] text-[#F3F5FA]">
+              {hudSelectedShaft.name}
+            </span>
+          </div>
+
+          {!hudSelectedShaft.locked && (
+            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#08120C] border border-[#2A4735] shrink-0">
+              {(
+                [
+                  { id: 'whole', label: 'Whole' },
+                  { id: 'target', label: 'Target' },
+                  { id: 'source', label: 'Source' },
+                ] as const
+              ).map((opt) => {
+                const active = shaftHandleMode === opt.id && transformTool !== 'rotate';
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      onChangeShaftHandleMode?.(opt.id);
+                      if (transformTool === 'select' || transformTool === 'rotate') {
+                        onChangeTransformTool?.('move');
+                      }
+                    }}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      active
+                        ? 'bg-[#F3C454] text-[#121A14]'
+                        : 'text-[#C6DACB] hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!hudSelectedShaft.locked && onChangeTransformTool && (
+            <button
+              type="button"
+              onClick={() =>
+                onChangeTransformTool(transformTool === 'rotate' ? 'move' : 'rotate')
+              }
+              title={transformTool === 'rotate' ? 'Switch back to Move arrows' : 'Tilt beam angle (E)'}
+              className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
+                transformTool === 'rotate'
+                  ? 'bg-[#F3C454] text-[#121A14] border-[#F3C454]'
+                  : 'bg-[#15261B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+              }`}
+            >
+              {transformTool === 'rotate' ? <Move size={11} /> : <RotateCw size={11} />}
+              <span>{transformTool === 'rotate' ? 'Move' : 'Tilt'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateLightShaft(hudSelectedShaft.id, {
+                sourceMode: hudSelectedShaft.sourceMode === 'sun' ? 'customLine' : 'sun',
+              })
+            }
+            title={
+              hudSelectedShaft.sourceMode === 'sun'
+                ? 'Switch to Custom Beam endpoints'
+                : 'Lock direction to scene sun'
+            }
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
+              hudSelectedShaft.sourceMode === 'sun'
+                ? 'bg-[#1C3626] text-[#F3C454] border-[#3E6D50] hover:border-[#F3C454]'
+                : 'bg-[#15261B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+            }`}
+          >
+            {hudSelectedShaft.sourceMode === 'sun' ? <Sun size={11} /> : <Crosshair size={11} />}
+            <span>{hudSelectedShaft.sourceMode === 'sun' ? 'Follow Sun' : 'Custom Beam'}</span>
+          </button>
+
+          {onToggleLightIcons && (
+            <button
+              type="button"
+              onClick={onToggleLightIcons}
+              title={
+                sceneState.showLightIcons === false
+                  ? 'Show source & target icons'
+                  : 'Hide source & target icons (keeps beam lit)'
+              }
+              aria-label={
+                sceneState.showLightIcons === false
+                  ? 'Show light icons'
+                  : 'Hide light icons'
+              }
+              className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
+                sceneState.showLightIcons === false
+                  ? 'bg-[#F3C454] text-[#121A14] border-[#F3C454]'
+                  : 'bg-[#15261B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454] hover:text-[#F3C454]'
+              }`}
+            >
+              {sceneState.showLightIcons === false ? (
+                <>
+                  <LightbulbOff size={11} />
+                  <span>Icons Off</span>
+                </>
+              ) : (
+                <>
+                  <Lightbulb size={11} />
+                  <span>Hide Icon</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateLightShaft(hudSelectedShaft.id, { enabled: !hudSelectedShaft.enabled })
+            }
+            title={hudSelectedShaft.enabled ? 'Turn shaft light off' : 'Turn shaft light on'}
+            aria-label={hudSelectedShaft.enabled ? 'Turn shaft light off' : 'Turn shaft light on'}
+            className="p-1.5 rounded-lg bg-[#15261B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] hover:text-[#F3C454] transition-colors shrink-0"
+          >
+            {hudSelectedShaft.enabled ? <Eye size={12} /> : <EyeOff size={12} className="opacity-55" />}
+          </button>
+        </div>
+      )}
+      {!isPreviewMode && !springBoneDrawMode && !shaftDrawState && hudSelectedLight && (
+        <div
+          aria-label="Light Quick Controls"
+          className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-24px)] flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#0D1A12]/88 backdrop-blur-md border border-[#365B43] shadow-lg text-[#F3F5FA]"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 pr-1 border-r border-[#365B43]/80">
+            <span
+              aria-hidden="true"
+              className="w-2.5 h-2.5 rounded-sm shrink-0 border border-white/25"
+              style={{ backgroundColor: hudSelectedLight.color }}
+            />
+            <span className="text-[11px] font-bold truncate max-w-[115px] text-[#F3F5FA]">
+              {hudSelectedLight.name}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#08120C] border border-[#2A4735] shrink-0">
+            {(
+              [
+                { id: 'directional', label: 'Directional' },
+                { id: 'point', label: 'Point' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onUpdateLight(hudSelectedLight.id, { kind: opt.id })}
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  hudSelectedLight.kind === opt.id
+                    ? 'bg-[#F3C454] text-[#121A14]'
+                    : 'text-[#C6DACB] hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {onToggleSoloLight && (
+            <button
+              type="button"
+              onClick={() => onToggleSoloLight(hudSelectedLight.id)}
+              title={
+                sceneState.look.soloLightId === hudSelectedLight.id
+                  ? 'Exit solo lighting'
+                  : 'Solo this light'
+              }
+              className={`px-2 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 border transition-colors ${
+                sceneState.look.soloLightId === hudSelectedLight.id
+                  ? 'bg-[#F3C454] text-[#121A14] border-[#F3C454]'
+                  : 'bg-[#15261B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+              }`}
+            >
+              {sceneState.look.soloLightId === hudSelectedLight.id ? 'Solo On' : 'Solo'}
+            </button>
+          )}
+
+          {onToggleLightIcons && (
+            <button
+              type="button"
+              onClick={onToggleLightIcons}
+              title={
+                sceneState.showLightIcons === false
+                  ? 'Show source light icon'
+                  : 'Hide source light icon (keeps light on)'
+              }
+              aria-label={
+                sceneState.showLightIcons === false
+                  ? 'Show light icons'
+                  : 'Hide light icons'
+              }
+              className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
+                sceneState.showLightIcons === false
+                  ? 'bg-[#F3C454] text-[#121A14] border-[#F3C454]'
+                  : 'bg-[#15261B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454] hover:text-[#F3C454]'
+              }`}
+            >
+              {sceneState.showLightIcons === false ? (
+                <>
+                  <LightbulbOff size={11} />
+                  <span>Icons Off</span>
+                </>
+              ) : (
+                <>
+                  <Lightbulb size={11} />
+                  <span>Hide Icon</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateLight(hudSelectedLight.id, { visible: !hudSelectedLight.visible })
+            }
+            title={hudSelectedLight.visible ? 'Turn light off' : 'Turn light on'}
+            aria-label={hudSelectedLight.visible ? 'Turn light off' : 'Turn light on'}
+            className="p-1.5 rounded-lg bg-[#15261B] border border-[#365B43] text-[#DCE8DC] hover:border-[#F3C454] hover:text-[#F3C454] transition-colors shrink-0"
+          >
+            {hudSelectedLight.visible ? <Eye size={12} /> : <EyeOff size={12} className="opacity-55" />}
+          </button>
+        </div>
+      )}
+      {!isPreviewMode &&
+        liveFaceCamOpen &&
+        liveFaceCharId &&
+        liveFacePlayheadRef &&
+        liveFaceCaptureRef &&
+        onSetLiveFaceIsPlaying &&
+        onCommitLiveFaceFrames &&
+        onCloseLiveFaceCam && (
+          <StoryLiveFaceCamOverlay
+            characterId={liveFaceCharId}
+            characterName={liveFaceCharName}
+            playheadRef={liveFacePlayheadRef}
+            sceneDuration={sceneState.duration}
+            isPlaying={isPlaying}
+            liveFaceCaptureRef={liveFaceCaptureRef}
+            onSetIsPlaying={onSetLiveFaceIsPlaying}
+            onCommitRecordedFrames={onCommitLiveFaceFrames}
+            onClose={onCloseLiveFaceCam}
+          />
+        )}
     </div>
   );
 };

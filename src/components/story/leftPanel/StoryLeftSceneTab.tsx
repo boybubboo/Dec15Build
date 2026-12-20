@@ -12,10 +12,12 @@ import {
   Focus,
   FolderOpen,
   Lightbulb,
+  LightbulbOff,
   Link2,
   Lock,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Unlock,
   User,
@@ -51,17 +53,23 @@ export interface StoryLeftSceneTabProps {
   modifyContext: StoryModifyContext;
   onChangeTab: (tab: StoryLeftTab) => void;
   onChangeAssetTab: (tab: AssetCategoryTab) => void;
-  onSelectAndFocus: (id: string, kind: 'sceneItem' | 'light' | 'camera', shouldFocus?: boolean) => void;
-  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onSelectAndFocus: (
+    id: string,
+    kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera',
+    shouldFocus?: boolean
+  ) => void;
+  onToggleVisibility: (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => void;
   onToggleShowCameraIcons?: () => void;
-  onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
-  onDeleteSceneEntity: (id: string, kind: 'sceneItem' | 'light' | 'camera') => void;
+  onToggleShowLightIcons?: () => void;
+  onToggleLock: (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => void;
+  onDeleteSceneEntity: (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => void;
   onAttachPropToParent: (
     propId: string,
     parentItemId: string | null,
     attachJoint?: StoryAttachJoint
   ) => void;
   onAddLight: () => void;
+  onAddLightShaft?: () => void;
   onAddCamera: () => void;
   onSwitchToCamera: (camId: string) => void;
   onAddBeatAtPlayhead: () => void;
@@ -84,10 +92,12 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
   onSelectAndFocus,
   onToggleVisibility,
   onToggleShowCameraIcons,
+  onToggleShowLightIcons,
   onToggleLock,
   onDeleteSceneEntity,
   onAttachPropToParent,
   onAddLight,
+  onAddLightShaft,
   onAddCamera,
   onSwitchToCamera,
   onAddBeatAtPlayhead,
@@ -141,6 +151,14 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
     [sceneState.lights, sceneQ]
   );
 
+  const lightShafts = useMemo(
+    () =>
+      (sceneState.lightShafts ?? []).filter(
+        (s) => !sceneQ || s.name.toLowerCase().includes(sceneQ)
+      ),
+    [sceneState.lightShafts, sceneQ]
+  );
+
   const cameras = useMemo(
     () =>
       sceneState.cameras.filter(
@@ -151,7 +169,7 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
 
   const renderItemRow = (
     id: string,
-    kind: 'sceneItem' | 'light' | 'camera',
+    kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera',
     label: string,
     sub: string,
     icon: React.ReactNode,
@@ -511,11 +529,11 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
       {/* Lights */}
       {(sceneFilter === 'all' || sceneFilter === 'light') && (
         <section className="space-y-1.5">
-          <div className="flex items-center justify-between px-0.5">
+          <div className="flex items-center justify-between gap-1 px-0.5">
             <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-              Lights ({lights.length})
+              Lights ({lights.length + lightShafts.length})
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
               {sceneState.look.soloLightId && onToggleSoloLight && (
                 <button
                   type="button"
@@ -525,13 +543,56 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                   Exit Solo
                 </button>
               )}
+              {onToggleShowLightIcons && (
+                <button
+                  type="button"
+                  onClick={onToggleShowLightIcons}
+                  title={
+                    sceneState.showLightIcons === false
+                      ? 'Show light source icons when selected'
+                      : 'Hide all light source icons (keeps lights shining)'
+                  }
+                  aria-label={
+                    sceneState.showLightIcons === false
+                      ? 'Show light source icons'
+                      : 'Hide light source icons'
+                  }
+                  className={`px-1.5 py-0.5 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 border transition-colors ${
+                    sceneState.showLightIcons === false
+                      ? 'bg-[#15251B] text-[#F3C454] border-[#F3C454]'
+                      : 'bg-[#D1E2CE] dark:bg-[#15251B] text-slate-700 dark:text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+                  }`}
+                >
+                  {sceneState.showLightIcons === false ? (
+                    <>
+                      <LightbulbOff size={11} className="text-[#F3C454]" />
+                      <span>Icons Off</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lightbulb size={11} />
+                      <span>Icons</span>
+                    </>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onAddLight}
                 className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
               >
-                + Add Light
+                + Light
               </button>
+              {onAddLightShaft && (
+                <button
+                  type="button"
+                  onClick={onAddLightShaft}
+                  className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
+                  title="Add a movable volumetric light shaft to the scene"
+                >
+                  + Shaft
+                </button>
+              )}
             </div>
           </div>
           <div className="space-y-1.5">
@@ -551,6 +612,29 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                 }
               )
             )}
+            {lightShafts.map((s) => {
+              const anchorName = s.anchorItemId
+                ? sceneState.items.find((i) => i.id === s.anchorItemId)?.name
+                : null;
+              const modeLabel =
+                s.sourceMode === 'customLine'
+                  ? 'Custom Beam'
+                  : anchorName
+                  ? `Sun · ${anchorName}`
+                  : 'Sun Shaft';
+              return renderItemRow(
+                s.id,
+                'lightShaft',
+                s.name,
+                `${modeLabel} · ${s.intensity.toFixed(1)}`,
+                <Sparkles size={14} style={{ color: s.color }} />,
+                s.enabled,
+                Boolean(s.locked),
+                {
+                  canDelete: true,
+                }
+              );
+            })}
           </div>
         </section>
       )}

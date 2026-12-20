@@ -84,9 +84,12 @@ export type StoryAssetPreviewTarget =
       imported?: boolean;
     };
 
+export type StoryLightShaftHandleMode = 'whole' | 'target' | 'source';
+
 export type StoryModifyContext =
   | { kind: 'sceneItem'; itemId: string }
   | { kind: 'light'; lightId: string }
+  | { kind: 'lightShaft'; shaftId: string }
   | { kind: 'camera'; cameraId: string }
   | { kind: 'asset'; asset: StoryAssetPreviewTarget }
   | { kind: 'motionPreset'; preset: StoryMotionPresetDef }

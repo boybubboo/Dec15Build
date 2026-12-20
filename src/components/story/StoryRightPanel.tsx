@@ -46,6 +46,7 @@ import {
   STORY_PUPPET_PARTS,
   STORY_VISEME_CHART,
   type StoryAssetPreviewTarget,
+  type StoryLightShaftHandleMode,
   type StoryModifyContext,
   type StoryMotionPresetDef,
 } from './storyHelpers';
@@ -70,6 +71,7 @@ import type {
 import { StoryRightSceneItemSection } from './rightPanel/StoryRightSceneItemSection';
 import {
   StoryLightShaftSection,
+  StoryRightLightShaftInspector,
   type StoryShaftDrawState,
 } from './rightPanel/StoryLightShaftSection';
 import {
@@ -207,6 +209,12 @@ interface StoryRightPanelProps {
   onCancelVideoRender?: () => void;
   onClearRenderResult?: () => void;
   shaftDrawState?: StoryShaftDrawState | null;
+  shaftHandleMode?: StoryLightShaftHandleMode;
+  onChangeShaftHandleMode?: (mode: StoryLightShaftHandleMode) => void;
+  liveFaceCamOpen?: boolean;
+  onToggleLiveFaceCam?: () => void;
+  onClearLiveFaceCamLayer?: (charId: string) => void;
+  onSelectLightShaft?: (shaftId: string) => void;
   onAddLightShaftForCharacter?: (charId: string) => void;
   onUpdateLightShaft?: (id: string, patch: Partial<StoryLightShaft>) => void;
   onDeleteLightShaft?: (id: string) => void;
@@ -354,6 +362,12 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onCancelVideoRender,
   onClearRenderResult,
   shaftDrawState = null,
+  shaftHandleMode = 'whole',
+  onChangeShaftHandleMode,
+  liveFaceCamOpen = false,
+  onToggleLiveFaceCam,
+  onClearLiveFaceCamLayer,
+  onSelectLightShaft,
   onAddLightShaftForCharacter,
   onUpdateLightShaft,
   onDeleteLightShaft,
@@ -393,11 +407,21 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
     if (sceneState.lights.some((l) => l.id === primaryId)) {
       return { kind: 'light', lightId: primaryId };
     }
+    if ((sceneState.lightShafts ?? []).some((s) => s.id === primaryId)) {
+      return { kind: 'lightShaft', shaftId: primaryId };
+    }
     if (sceneState.cameras.some((c) => c.id === primaryId)) {
       return { kind: 'camera', cameraId: primaryId };
     }
     return null;
-  }, [modifyContext, selectedIds, sceneState.items, sceneState.lights, sceneState.cameras]);
+  }, [
+    modifyContext,
+    selectedIds,
+    sceneState.items,
+    sceneState.lights,
+    sceneState.lightShafts,
+    sceneState.cameras,
+  ]);
 
   const sceneItem =
     resolvedContext?.kind === 'sceneItem'
@@ -407,6 +431,11 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   const sceneLight =
     resolvedContext?.kind === 'light'
       ? sceneState.lights.find((l) => l.id === resolvedContext.lightId) ?? null
+      : null;
+
+  const sceneLightShaft =
+    resolvedContext?.kind === 'lightShaft'
+      ? (sceneState.lightShafts ?? []).find((s) => s.id === resolvedContext.shaftId) ?? null
       : null;
 
   const sceneCamera =
@@ -476,6 +505,8 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         };
       case 'light':
         return { name: sceneLight?.name ?? 'Light', type: 'Light' };
+      case 'lightShaft':
+        return { name: sceneLightShaft?.name ?? 'Light Shaft', type: 'Light Shaft' };
       case 'camera':
         return { name: sceneCamera?.name ?? 'Camera', type: 'Camera' };
       case 'asset':
@@ -534,7 +565,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
       default:
         return { name: 'Properties', type: 'Inspector' };
     }
-  }, [faceStudioActive, selectedFaceRegion, activeCharacter?.name, resolvedContext, sceneItem, sceneLight, sceneCamera, sceneState.items, sceneState.cameraLookCues, sceneState.beats, storyboardShots]);
+  }, [faceStudioActive, selectedFaceRegion, activeCharacter?.name, resolvedContext, sceneItem, sceneLight, sceneLightShaft, sceneCamera, sceneState.items, sceneState.cameraLookCues, sceneState.beats, storyboardShots]);
 
   return (
     <aside
@@ -572,6 +603,9 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             onChangeHeadPuppet={onChangeHeadPuppet}
             onToggleRecordHeadPuppet={onToggleRecordHeadPuppet}
             onClearHeadPuppetLayer={onClearHeadPuppetLayer}
+            liveFaceCamOpen={liveFaceCamOpen}
+            onToggleLiveFaceCam={onToggleLiveFaceCam}
+            onClearLiveFaceCamLayer={onClearLiveFaceCamLayer}
             onSelectFaceRegion={onSelectFaceRegion}
             onExitExpressionPresetMode={onExitExpressionPresetMode}
             onUpdateSceneItem={onUpdateSceneItem}
@@ -614,18 +648,14 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                 {sceneItem.kind === 'character' &&
                   onAddLightShaftForCharacter &&
                   onUpdateLightShaft &&
-                  onDeleteLightShaft &&
-                  onStartDrawLightShaft &&
-                  onCancelDrawLightShaft && (
+                  onDeleteLightShaft && (
                     <StoryLightShaftSection
                       characterItem={sceneItem}
                       shafts={sceneState.lightShafts ?? []}
-                      shaftDrawState={shaftDrawState}
                       onAddShaftForCharacter={onAddLightShaftForCharacter}
                       onUpdateShaft={onUpdateLightShaft}
                       onDeleteShaft={onDeleteLightShaft}
-                      onStartDrawShaft={onStartDrawLightShaft}
-                      onCancelDrawShaft={onCancelDrawLightShaft}
+                      onSelectShaft={onSelectLightShaft}
                     />
                   )}
               </>
@@ -720,6 +750,31 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             onUpdateLight={onUpdateLight}
           />
         )}
+
+        {!faceStudioActive &&
+          resolvedContext?.kind === 'lightShaft' &&
+          sceneLightShaft &&
+          onUpdateLightShaft &&
+          onDeleteLightShaft &&
+          onStartDrawLightShaft &&
+          onCancelDrawLightShaft && (
+            <StoryRightLightShaftInspector
+              shaft={sceneLightShaft}
+              characterItems={characters}
+              shaftDrawState={shaftDrawState}
+              shaftHandleMode={shaftHandleMode}
+              onChangeShaftHandleMode={(mode) => onChangeShaftHandleMode?.(mode)}
+              onEnsureMoveTool={() => {
+                if (transformTool === 'select') {
+                  onChangeTransformTool?.('move');
+                }
+              }}
+              onUpdateShaft={onUpdateLightShaft}
+              onDeleteShaft={onDeleteLightShaft}
+              onStartDrawShaft={onStartDrawLightShaft}
+              onCancelDrawShaft={onCancelDrawLightShaft}
+            />
+          )}
 
         {!faceStudioActive && resolvedContext?.kind === 'camera' && sceneCamera && (
           <StoryRightCameraSection

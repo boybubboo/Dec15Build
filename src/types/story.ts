@@ -510,6 +510,7 @@ export interface StorySceneKeyframe {
   expressionId?: string;
   visemeId?: string;
   faceParams?: Partial<FaceParams>;
+  mouthShape?: Partial<MouthShape>;
   faceHeadPose?: StoryFaceHeadPose;
 }
 
@@ -826,6 +827,7 @@ export interface StorySceneState {
   worldImported: boolean;
   showGrid: boolean;
   showCameraIcons?: boolean;
+  showLightIcons?: boolean;
   duration: number; // seconds
   fps?: StoryFps;
   loop: boolean;
@@ -849,8 +851,12 @@ export interface StoryLightShaft {
   id: string;
   name: string;
   enabled: boolean;
+  /** Prevent accidental 3D gizmo movement in viewport */
+  locked?: boolean;
   /** Character or item ID this shaft anchors to in 'sun' mode (and tracks when moving) */
   anchorItemId?: string | null;
+  /** Optional world-space offset from anchored character so user can move the shaft around while staying linked */
+  anchorOffset?: [number, number, number];
   /** 'sun' follows active key sun direction; 'customLine' spans targetPos -> sourcePos */
   sourceMode: 'sun' | 'customLine';
   /** Landing/bottom point of the shaft in world space (used in 'customLine' mode) */
@@ -895,7 +901,9 @@ export function createDefaultStoryLightShaft(
   return {
     name: 'Light Shaft',
     enabled: true,
+    locked: false,
     anchorItemId: null,
+    anchorOffset: [0, 0, 0],
     sourceMode: 'sun',
     targetPos: [0, 0.2, 0],
     sourcePos: [3.2, 7.5, 2.8],
@@ -1149,6 +1157,7 @@ export function createDefaultStoryScene(): StorySceneState {
     worldImported: false,
     showGrid: true,
     showCameraIcons: true,
+    showLightIcons: true,
     duration: 8,
     fps: 30,
     loop: true,

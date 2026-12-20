@@ -3917,77 +3917,6 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           ) : null)}
       </div>
 
-      {/* STORY SET LIVE LINK BAR (VISIBLE WHEN JUMPING FROM STORY MODE TO EDIT WORLD) */}
-      {store.storyWorldBridge?.active && !is2DView && !isWorldMapScope && (
-        <div
-          className="pointer-events-none absolute top-[70px] z-30 flex justify-center px-2"
-          style={{ left: worldViewportInsets.left, right: worldViewportInsets.right }}
-        >
-          <div className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#091A11]/95 border-2 border-[#22C55E]/80 shadow-[0_6px_22px_rgba(0,0,0,0.45),0_0_14px_rgba(34,197,94,0.28)] backdrop-blur-md">
-            <div className="flex items-center gap-1.5 pr-1.5 border-r border-[#22C55E]/35">
-              <span className="w-2 h-2 rounded-full bg-[#22C55E] shadow-[0_0_8px_#22C55E]" />
-              <span className="text-[11px] font-black tracking-tight text-[#D8F7E3] whitespace-nowrap">
-                {(() => {
-                  const chars = store.storyWorldBridge.items.filter(
-                    (it) => it.kind === 'character'
-                  );
-                  if (chars.length === 1 && store.storyWorldBridge.items.length === 1) {
-                    return `Story Set · ${chars[0].name}`;
-                  }
-                  if (store.storyWorldBridge.items.length > 0) {
-                    return `Story Set · ${store.storyWorldBridge.items.length} Cast/Props`;
-                  }
-                  return 'Story Set Linked';
-                })()}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={store.snapWorldToStoryCamera}
-              title="Snap camera back to your exact Story Mode framing"
-              className="h-7 px-2 rounded-lg bg-[#123020] hover:bg-[#1B4630] border border-[#2E6B48] text-[#DCF5E5] text-[11px] font-extrabold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Camera size={12} strokeWidth={2.4} className="text-[#86EFAC]" />
-              <span>Story Cam</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={store.toggleStoryWorldBridgeCast}
-              title={
-                store.storyWorldBridge.showCast
-                  ? 'Temporarily hide Story cast stand-ins while sculpting'
-                  : 'Show Story cast stand-ins'
-              }
-              className="h-7 px-2 rounded-lg bg-[#123020] hover:bg-[#1B4630] border border-[#2E6B48] text-[#DCF5E5] text-[11px] font-extrabold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              {store.storyWorldBridge.showCast ? (
-                <>
-                  <EyeOff size={12} strokeWidth={2.4} className="text-[#F3C454]" />
-                  <span>Hide Cast</span>
-                </>
-              ) : (
-                <>
-                  <Eye size={12} strokeWidth={2.4} className="text-[#86EFAC]" />
-                  <span>Show Cast</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={store.returnToStoryFromWorld}
-              title="Return to Story Mode with your updated world, flora & weather"
-              className="h-7 px-2.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] border border-[#86EFAC] text-[#052010] text-[11px] font-black flex items-center gap-1 transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.4)] cursor-pointer whitespace-nowrap"
-            >
-              <Film size={12} strokeWidth={2.6} />
-              <span>Back to Story</span>
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* HEFTY CENTERED TOP MAP BAR (HIDDEN ON STEP 1 OCEAN FOR A CLEAN, UNCLUTTERED CANVAS!) */}
       {effectiveBuildStep !== 'paintWorld' && (
       <div
@@ -5891,6 +5820,75 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 )}
               </>
             )}
+          </div>
+        )}
+
+        {/* STREAMLINED BOTTOM STORY SET DOCK (KEEPS UPPER SKY & HORIZON WIDE OPEN WHILE SCULPTING) */}
+        {store.storyWorldBridge?.active && !is2DView && !isWorldMapScope && (
+          <div
+            aria-label="Story Set Controls"
+            className="pointer-events-auto inline-flex items-center gap-1.5 px-2 py-1 rounded-xl bg-[#091810]/86 border border-[#22C55E]/45 shadow-[0_8px_22px_rgba(0,0,0,0.42)] backdrop-blur-md max-w-full overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+          >
+            <div className="flex items-center gap-1.5 pl-1 pr-2 border-r border-[#22C55E]/30">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shadow-[0_0_6px_#22C55E] shrink-0" />
+              <span className="text-[11px] font-bold tracking-tight text-[#D8F7E3] whitespace-nowrap">
+                {(() => {
+                  const chars = store.storyWorldBridge.items.filter(
+                    (it) => it.kind === 'character'
+                  );
+                  if (chars.length === 1 && store.storyWorldBridge.items.length === 1) {
+                    return `Story Set · ${chars[0].name}`;
+                  }
+                  if (store.storyWorldBridge.items.length > 0) {
+                    return `Story Set · ${store.storyWorldBridge.items.length} Cast/Props`;
+                  }
+                  return 'Story Set Linked';
+                })()}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={store.snapWorldToStoryCamera}
+              title="Snap camera back to your exact Story Mode framing"
+              className="h-6 px-2 rounded-lg text-[#D7EFE0] hover:bg-[#163624] hover:text-white text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Camera size={12} strokeWidth={2.2} className="text-[#86EFAC]" />
+              <span>Story Cam</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={store.toggleStoryWorldBridgeCast}
+              title={
+                store.storyWorldBridge.showCast
+                  ? 'Temporarily hide Story cast stand-ins while sculpting'
+                  : 'Show Story cast stand-ins'
+              }
+              className="h-6 px-2 rounded-lg text-[#D7EFE0] hover:bg-[#163624] hover:text-white text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {store.storyWorldBridge.showCast ? (
+                <>
+                  <EyeOff size={12} strokeWidth={2.2} className="text-[#F3C454]" />
+                  <span>Hide Cast</span>
+                </>
+              ) : (
+                <>
+                  <Eye size={12} strokeWidth={2.2} className="text-[#86EFAC]" />
+                  <span>Show Cast</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={store.returnToStoryFromWorld}
+              title="Return to Story Mode with your updated world, flora & weather"
+              className="h-6 px-2.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#052010] text-[11px] font-black flex items-center gap-1 transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.35)] cursor-pointer whitespace-nowrap"
+            >
+              <Film size={11} strokeWidth={2.5} />
+              <span>Back to Story</span>
+            </button>
           </div>
         )}
       </div>

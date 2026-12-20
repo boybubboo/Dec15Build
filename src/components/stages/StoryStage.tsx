@@ -55,6 +55,7 @@ import {
 import { AudioEngine } from '../../utils/audio/audio';
 import { upgradeDefaultStorySceneWithCharacter } from '../../utils/storage/bundledDefaultCharacter';
 import { uid } from '../../utils/terrain';
+import { hasOpenWorldLandMass } from '../../utils/world/worldMap';
 import { StoryLeftPanel } from '../story/StoryLeftPanel';
 import {
   cloneSpringBoneChains,
@@ -64,6 +65,11 @@ import {
 import type { StoryAnimateSubTab } from '../story/leftPanel/StoryLeftAnimateTab';
 import type { StoryFaceRegion } from '../story/leftPanel/StoryFaceMannequinPicker';
 import type { HeadPuppetSettings } from '../story/rightPanel/StoryRightFaceStudio';
+import type {
+  RecordedLiveFaceFrame,
+  RecordedLiveFaceVoice,
+} from '../story/StoryLiveFaceCamOverlay';
+import type { LiveFaceCaptureFrame } from '../../three/facialRig/gnmFaceTracker';
 import type { StoryAnimPreviewState } from '../story/rightPanel/StoryAnimationImportInspector';
 import type {
   StoryMixPreviewState,
@@ -137,6 +143,7 @@ import {
   STORY_PUPPET_PARTS,
   type StoryAssetPreviewTarget,
   type StoryCameraFramingPreset,
+  type StoryLightShaftHandleMode,
   type StoryModifyContext,
   type StoryMotionPresetDef,
 } from '../story/storyHelpers';
@@ -244,6 +251,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     step: 'target' | 'source';
     targetPos?: [number, number, number];
   } | null>(null);
+  const [shaftHandleMode, setShaftHandleMode] = useState<StoryLightShaftHandleMode>('whole');
   const [storyAnimPreview, setStoryAnimPreview] = useState<StoryAnimPreviewState | null>(null);
   const [storyMixPreview, setStoryMixPreview] = useState<StoryMixPreviewState | null>(null);
   const [mixerTarget, setMixerTarget] = useState<{
@@ -296,9 +304,41 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         }),
         { label: 'Add Light Shaft' }
       );
+      setSelectedIds([newShaft.id]);
+      setModifyContext({ kind: 'lightShaft', shaftId: newShaft.id });
+      setShaftHandleMode('whole');
+      setTransformTool((prev) => (prev === 'select' ? 'move' : prev));
     },
     [sceneState.items, sceneState.lightShafts, updateStoryScene]
   );
+
+  const handleAddStandaloneLightShaft = useCallback(() => {
+    const firstChar = sceneState.items.find((i) => i.kind === 'character');
+    const basePos: [number, number, number] = firstChar
+      ? [firstChar.position[0], firstChar.position[1], firstChar.position[2]]
+      : [0, 0, 0];
+    const existingCount = (sceneState.lightShafts ?? []).length;
+    const newShaft = createDefaultStoryLightShaft({
+      id: `shaft_${uid()}`,
+      name: existingCount === 0 ? 'Light Shaft' : `Light Shaft ${existingCount + 1}`,
+      anchorItemId: null,
+      sourceMode: 'sun',
+      targetPos: basePos,
+      sourcePos: [basePos[0] + 3.2, basePos[1] + 7.5, basePos[2] + 2.8],
+    });
+    updateStoryScene(
+      (prev) => ({
+        ...prev,
+        lightShafts: [...(prev.lightShafts ?? []), newShaft],
+      }),
+      { label: 'Add Light Shaft' }
+    );
+    setSelectedIds([newShaft.id]);
+    setModifyContext({ kind: 'lightShaft', shaftId: newShaft.id });
+    setShaftHandleMode('whole');
+    setTransformTool((prev) => (prev === 'select' ? 'move' : prev));
+    setLeftTab('scene');
+  }, [sceneState.items, sceneState.lightShafts, updateStoryScene]);
 
   const handleUpdateLightShaft = useCallback(
     (id: string, patch: Partial<StoryLightShaft>) => {
@@ -324,6 +364,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           lightShafts: (prev.lightShafts ?? []).filter((s) => s.id !== id),
         }),
         { label: 'Delete Light Shaft' }
+      );
+      setSelectedIds((prev) => prev.filter((x) => x !== id));
+      setModifyContext((prev) =>
+        prev?.kind === 'lightShaft' && prev.shaftId === id ? null : prev
       );
     },
     [updateStoryScene]
@@ -690,6 +734,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     lockTilt: false,
     lockTurn: false,
   });
+  const [liveFaceCamOpen, setLiveFaceCamOpen] = useState(false);
+  const liveFaceCaptureRef = useRef<LiveFaceCaptureFrame | null>(null);
 
   useEffect(() => {
     if (leftTab === 'animate' && animateSubTab === 'face') {
@@ -1554,19 +1600,24 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         setModifyContext({ kind: 'sceneItem', itemId: firstId });
       } else if (sceneState.lights.some((l) => l.id === firstId)) {
         setModifyContext({ kind: 'light', lightId: firstId });
+      } else if ((sceneState.lightShafts ?? []).some((s) => s.id === firstId)) {
+        setModifyContext({ kind: 'lightShaft', shaftId: firstId });
       } else if (sceneState.cameras.some((c) => c.id === firstId)) {
         setModifyContext({ kind: 'camera', cameraId: firstId });
       }
     },
-    [sceneState.items, sceneState.lights, sceneState.cameras]
+    [sceneState.items, sceneState.lights, sceneState.lightShafts, sceneState.cameras]
   );
 
   const handleSelectAndFocus = useCallback(
-    (id: string, kind: 'sceneItem' | 'light' | 'camera', shouldFocus = false) => {
+    (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera', shouldFocus = false) => {
       setSelectedIds([id]);
       if (kind === 'sceneItem') setModifyContext({ kind: 'sceneItem', itemId: id });
       else if (kind === 'light') setModifyContext({ kind: 'light', lightId: id });
-      else setModifyContext({ kind: 'camera', cameraId: id });
+      else if (kind === 'lightShaft') {
+        setModifyContext({ kind: 'lightShaft', shaftId: id });
+        setShaftHandleMode('whole');
+      } else setModifyContext({ kind: 'camera', cameraId: id });
       if (shouldFocus) {
         viewportActionsRef.current?.focusTarget(id);
       }
@@ -1783,7 +1834,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   );
 
   const handleToggleVisibility = useCallback(
-    (id: string, kind: 'sceneItem' | 'light' | 'camera') => {
+    (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => {
       if (kind === 'sceneItem') {
         updateStoryScene((prev) => ({
           ...prev,
@@ -1796,6 +1847,13 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           ...prev,
           lights: prev.lights.map((l) =>
             l.id === id ? { ...l, visible: !l.visible } : l
+          ),
+        }));
+      } else if (kind === 'lightShaft') {
+        updateStoryScene((prev) => ({
+          ...prev,
+          lightShafts: (prev.lightShafts ?? []).map((s) =>
+            s.id === id ? { ...s, enabled: !s.enabled } : s
           ),
         }));
       } else if (kind === 'camera') {
@@ -1817,8 +1875,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     }));
   }, [updateStoryScene]);
 
+  const handleToggleLightIcons = useCallback(() => {
+    updateStoryScene((prev) => ({
+      ...prev,
+      showLightIcons: prev.showLightIcons === false ? true : false,
+    }));
+  }, [updateStoryScene]);
+
   const handleToggleLock = useCallback(
-    (id: string, kind: 'sceneItem' | 'light' | 'camera') => {
+    (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => {
       updateStoryScene((prev) => ({
         ...prev,
         items:
@@ -1829,6 +1894,12 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           kind === 'light'
             ? prev.lights.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l))
             : prev.lights,
+        lightShafts:
+          kind === 'lightShaft'
+            ? (prev.lightShafts ?? []).map((s) =>
+                s.id === id ? { ...s, locked: !s.locked } : s
+              )
+            : prev.lightShafts,
         cameras:
           kind === 'camera'
             ? prev.cameras.map((c) => (c.id === id ? { ...c, locked: !c.locked } : c))
@@ -1839,7 +1910,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   );
 
   const handleDeleteSceneEntity = useCallback(
-    (id: string, kind: 'sceneItem' | 'light' | 'camera') => {
+    (id: string, kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera') => {
+      if (kind === 'lightShaft') {
+        setShaftDrawState((prev) => (prev?.shaftId === id ? null : prev));
+      }
       updateStoryScene(
         (prev) => ({
           ...prev,
@@ -1847,6 +1921,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             kind === 'camera' && prev.activeCameraId === id ? 'studio' : prev.activeCameraId,
           cameras: kind === 'camera' ? prev.cameras.filter((c) => c.id !== id) : prev.cameras,
           lights: kind === 'light' ? prev.lights.filter((l) => l.id !== id) : prev.lights,
+          lightShafts:
+            kind === 'lightShaft'
+              ? (prev.lightShafts ?? []).filter((s) => s.id !== id)
+              : kind === 'sceneItem'
+              ? (prev.lightShafts ?? []).map((s) =>
+                  s.anchorItemId === id ? { ...s, anchorItemId: null } : s
+                )
+              : prev.lightShafts,
           look:
             kind === 'light' && prev.look.soloLightId === id
               ? { ...prev.look, soloLightId: null }
@@ -1869,6 +1951,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         if (!prev) return null;
         if (prev.kind === 'sceneItem' && prev.itemId === id) return null;
         if (prev.kind === 'light' && prev.lightId === id) return null;
+        if (prev.kind === 'lightShaft' && prev.shaftId === id) return null;
         if (prev.kind === 'camera' && prev.cameraId === id) return null;
         return prev;
       });
@@ -5021,6 +5104,198 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     );
   }, [updateStoryScene]);
 
+  const handleEnterWorldFromStory = useCallback(
+    (opts?: { ensureMovieSet?: boolean }): boolean => {
+      const shouldEnsureMovieSet = opts?.ensureMovieSet !== false;
+      let targetLevel = currentLevel ?? currentProject?.levels[0] ?? null;
+      let regionCode: number | null =
+        targetLevel && currentProject?.worldMap
+          ? currentProject.worldMap.regions.find((r) => r.levelId === targetLevel?.id)?.code ??
+            null
+          : null;
+
+      if (shouldEnsureMovieSet) {
+        const ensured = store.ensureMovieSetWorldForStory();
+        targetLevel = ensured.level;
+        regionCode = ensured.regionCode;
+      } else {
+        const env = targetLevel?.environmentType ?? 'openWorld';
+        const hasLand = Boolean(
+          targetLevel &&
+            (env !== 'openWorld' || hasOpenWorldLandMass(targetLevel, currentProject?.worldMap))
+        );
+        if (!hasLand) {
+          if (!sceneState.worldImported) {
+            return false;
+          }
+          const ensured = store.ensureMovieSetWorldForStory();
+          targetLevel = ensured.level;
+          regionCode = ensured.regionCode;
+        }
+      }
+      if (!targetLevel) return false;
+
+      const livePose = viewportActionsRef.current?.getCameraPose();
+      const activeCam =
+        sceneState.activeCameraId !== 'studio'
+          ? sceneState.cameras.find((c) => c.id === sceneState.activeCameraId)
+          : undefined;
+      const rawCamPos: [number, number, number] = livePose?.position ??
+        activeCam?.position ?? [4.8, 3.2, 6.2];
+      const rawCamTarget: [number, number, number] = livePose?.target ??
+        activeCam?.target ?? [0, 1.0, 0];
+      const camFov = livePose?.fov ?? activeCam?.fov ?? 45;
+
+      const refTerrainY = sampleStoryWorldGroundY(
+        targetLevel,
+        rawCamTarget[0],
+        rawCamTarget[2]
+      );
+      const wasWorldImported = sceneState.worldImported;
+      const switchedLevel = Boolean(currentLevel && targetLevel.id !== currentLevel.id);
+      const prevGroundY = wasWorldImported
+        ? sampleStoryWorldGroundY(currentLevel, rawCamTarget[0], rawCamTarget[2])
+        : 0;
+      const verticalShiftY =
+        !wasWorldImported || switchedLevel ? refTerrainY - prevGroundY : 0;
+      const camPos: [number, number, number] = [
+        rawCamPos[0],
+        Math.round((rawCamPos[1] + verticalShiftY) * 1000) / 1000,
+        rawCamPos[2],
+      ];
+      const camTarget: [number, number, number] = [
+        rawCamTarget[0],
+        Math.round((rawCamTarget[1] + verticalShiftY) * 1000) / 1000,
+        rawCamTarget[2],
+      ];
+
+      const normalizeItemsToTargetLevel = (items: typeof sceneState.items) => {
+        if (!wasWorldImported) {
+          return regroundStoryItemsForWorldToggle(items, false, true, targetLevel);
+        }
+        if (switchedLevel) {
+          const flatItems = regroundStoryItemsForWorldToggle(
+            items,
+            true,
+            false,
+            currentLevel
+          );
+          return regroundStoryItemsForWorldToggle(flatItems, false, true, targetLevel);
+        }
+        return items;
+      };
+
+      const normalizeCamerasToTargetLevel = (cams: typeof sceneState.cameras) => {
+        if (!wasWorldImported) {
+          return shiftStoryCamerasForWorldToggle(cams, false, true, targetLevel);
+        }
+        if (switchedLevel) {
+          const flatCams = shiftStoryCamerasForWorldToggle(
+            cams,
+            true,
+            false,
+            currentLevel
+          );
+          return shiftStoryCamerasForWorldToggle(flatCams, false, true, targetLevel);
+        }
+        return cams;
+      };
+
+      const effectiveItems = normalizeItemsToTargetLevel(sceneState.items);
+
+      if ((shouldEnsureMovieSet && !wasWorldImported) || (wasWorldImported && switchedLevel)) {
+        updateStoryScene(
+          (prev) => ({
+            ...prev,
+            worldImported: true,
+            items: normalizeItemsToTargetLevel(prev.items),
+            cameras: normalizeCamerasToTargetLevel(prev.cameras),
+          }),
+          true
+        );
+      }
+
+      const bridgeItems: StoryWorldBridgeItem[] = [];
+      for (const item of effectiveItems) {
+        if (item.kind === 'audio' || !item.visible || item.parentItemId) continue;
+        const tr = evaluateLayeredItemTransform(item, playhead, sceneState.duration);
+        const keepFeetPlanted =
+          item.kind === 'character' ? item.keepFeetPlanted !== false : true;
+        const plantedY = resolvePlantedWorldY({
+          worldImported: true,
+          level: targetLevel,
+          baseX: tr.position[0],
+          baseY: tr.position[1],
+          baseZ: tr.position[2],
+          worldX: tr.position[0],
+          worldZ: tr.position[2],
+          keepFeetPlanted,
+        });
+        const gndY = sampleStoryWorldGroundY(
+          targetLevel,
+          tr.position[0],
+          tr.position[2],
+          plantedY
+        );
+        const elevationAboveTerrain = Math.max(0, plantedY - gndY);
+        const evalMotion =
+          item.kind === 'character'
+            ? evaluateLayeredCharacterMotionAndFace(
+                item,
+                playhead,
+                sceneState.duration
+              )
+            : null;
+        bridgeItems.push({
+          id: item.id,
+          name: item.name,
+          subtitle: item.subtitle,
+          kind: item.kind,
+          position: [tr.position[0], plantedY, tr.position[2]],
+          rotationDeg: [...tr.rotationDeg] as [number, number, number],
+          scale: [...tr.scale] as [number, number, number],
+          keepFeetPlanted,
+          elevationAboveTerrain,
+          animSlot:
+            item.kind === 'character'
+              ? evalMotion?.slot ?? item.animSlot
+              : undefined,
+          puppetPose:
+            item.kind === 'character'
+              ? evalMotion?.puppetPose ?? item.puppetPose
+              : undefined,
+          actorTarget: item.actorTarget,
+          customAssetId: item.customAssetId,
+          entityKind: item.entityKind,
+          styleTint: item.styleTint,
+        });
+      }
+
+      store.openWorldFromStory({
+        levelId: targetLevel.id,
+        regionCode,
+        camera: {
+          position: camPos,
+          target: camTarget,
+          fov: camFov,
+          refTerrainY,
+        },
+        items: bridgeItems,
+      });
+      return true;
+    },
+    [currentLevel, currentProject, playhead, sceneState, store, updateStoryScene]
+  );
+
+  useEffect(() => {
+    store.registerStoryWorldBridgeHandler(() =>
+      handleEnterWorldFromStory({ ensureMovieSet: false })
+    );
+    return () => {
+      store.registerStoryWorldBridgeHandler(null);
+    };
+  }, [store, handleEnterWorldFromStory]);
+
   return (
     <div
       className={
@@ -5076,156 +5351,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             )
           }
           onEditWorldFromStory={() => {
-            const { level: targetLevel, regionCode } = store.ensureMovieSetWorldForStory();
-            if (!targetLevel) return;
-
-            const livePose = viewportActionsRef.current?.getCameraPose();
-            const activeCam =
-              sceneState.activeCameraId !== 'studio'
-                ? sceneState.cameras.find((c) => c.id === sceneState.activeCameraId)
-                : undefined;
-            const rawCamPos: [number, number, number] = livePose?.position ??
-              activeCam?.position ?? [4.8, 3.2, 6.2];
-            const rawCamTarget: [number, number, number] = livePose?.target ??
-              activeCam?.target ?? [0, 1.0, 0];
-            const camFov = livePose?.fov ?? activeCam?.fov ?? 45;
-
-            const refTerrainY = sampleStoryWorldGroundY(
-              targetLevel,
-              rawCamTarget[0],
-              rawCamTarget[2]
-            );
-            const wasWorldImported = sceneState.worldImported;
-            const switchedLevel = Boolean(currentLevel && targetLevel.id !== currentLevel.id);
-            const prevGroundY = wasWorldImported
-              ? sampleStoryWorldGroundY(currentLevel, rawCamTarget[0], rawCamTarget[2])
-              : 0;
-            const verticalShiftY =
-              !wasWorldImported || switchedLevel ? refTerrainY - prevGroundY : 0;
-            const camPos: [number, number, number] = [
-              rawCamPos[0],
-              Math.round((rawCamPos[1] + verticalShiftY) * 1000) / 1000,
-              rawCamPos[2],
-            ];
-            const camTarget: [number, number, number] = [
-              rawCamTarget[0],
-              Math.round((rawCamTarget[1] + verticalShiftY) * 1000) / 1000,
-              rawCamTarget[2],
-            ];
-
-            const normalizeItemsToTargetLevel = (items: typeof sceneState.items) => {
-              if (!wasWorldImported) {
-                return regroundStoryItemsForWorldToggle(items, false, true, targetLevel);
-              }
-              if (switchedLevel) {
-                const flatItems = regroundStoryItemsForWorldToggle(
-                  items,
-                  true,
-                  false,
-                  currentLevel
-                );
-                return regroundStoryItemsForWorldToggle(flatItems, false, true, targetLevel);
-              }
-              return items;
-            };
-
-            const normalizeCamerasToTargetLevel = (cams: typeof sceneState.cameras) => {
-              if (!wasWorldImported) {
-                return shiftStoryCamerasForWorldToggle(cams, false, true, targetLevel);
-              }
-              if (switchedLevel) {
-                const flatCams = shiftStoryCamerasForWorldToggle(
-                  cams,
-                  true,
-                  false,
-                  currentLevel
-                );
-                return shiftStoryCamerasForWorldToggle(flatCams, false, true, targetLevel);
-              }
-              return cams;
-            };
-
-            const effectiveItems = normalizeItemsToTargetLevel(sceneState.items);
-
-            if (!wasWorldImported || switchedLevel) {
-              updateStoryScene(
-                (prev) => ({
-                  ...prev,
-                  worldImported: true,
-                  items: normalizeItemsToTargetLevel(prev.items),
-                  cameras: normalizeCamerasToTargetLevel(prev.cameras),
-                }),
-                true
-              );
-            }
-
-            const bridgeItems: StoryWorldBridgeItem[] = [];
-            for (const item of effectiveItems) {
-              if (item.kind === 'audio' || !item.visible || item.parentItemId) continue;
-              const tr = evaluateLayeredItemTransform(item, playhead, sceneState.duration);
-              const keepFeetPlanted =
-                item.kind === 'character' ? item.keepFeetPlanted !== false : true;
-              const plantedY = resolvePlantedWorldY({
-                worldImported: true,
-                level: targetLevel,
-                baseX: tr.position[0],
-                baseY: tr.position[1],
-                baseZ: tr.position[2],
-                worldX: tr.position[0],
-                worldZ: tr.position[2],
-                keepFeetPlanted,
-              });
-              const gndY = sampleStoryWorldGroundY(
-                targetLevel,
-                tr.position[0],
-                tr.position[2],
-                plantedY
-              );
-              const elevationAboveTerrain = Math.max(0, plantedY - gndY);
-              const evalMotion =
-                item.kind === 'character'
-                  ? evaluateLayeredCharacterMotionAndFace(
-                      item,
-                      playhead,
-                      sceneState.duration
-                    )
-                  : null;
-              bridgeItems.push({
-                id: item.id,
-                name: item.name,
-                subtitle: item.subtitle,
-                kind: item.kind,
-                position: [tr.position[0], plantedY, tr.position[2]],
-                rotationDeg: [...tr.rotationDeg] as [number, number, number],
-                scale: [...tr.scale] as [number, number, number],
-                keepFeetPlanted,
-                elevationAboveTerrain,
-                animSlot:
-                  item.kind === 'character'
-                    ? evalMotion?.slot ?? item.animSlot
-                    : undefined,
-                puppetPose:
-                  item.kind === 'character'
-                    ? evalMotion?.puppetPose ?? item.puppetPose
-                    : undefined,
-                actorTarget: item.actorTarget,
-                customAssetId: item.customAssetId,
-                entityKind: item.entityKind,
-                styleTint: item.styleTint,
-              });
-            }
-
-            store.openWorldFromStory({
-              levelId: targetLevel.id,
-              regionCode,
-              camera: {
-                position: camPos,
-                target: camTarget,
-                fov: camFov,
-                refTerrainY,
-              },
-              items: bridgeItems,
-            });
+            handleEnterWorldFromStory({ ensureMovieSet: true });
           }}
           showGrid={sceneState.showGrid}
           onToggleGrid={() =>
@@ -5233,6 +5359,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
           showCameraIcons={sceneState.showCameraIcons !== false}
           onToggleCameraIcons={handleToggleCameraIcons}
+          showLightIcons={sceneState.showLightIcons !== false}
+          onToggleLightIcons={handleToggleLightIcons}
           panMode={panMode}
           onTogglePanMode={() => setPanMode((p) => !p)}
           onZoomIn={() => viewportActionsRef.current?.zoomBy(0.8)}
@@ -5285,10 +5413,12 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onSelectAndFocus={handleSelectAndFocus}
               onToggleVisibility={handleToggleVisibility}
               onToggleShowCameraIcons={handleToggleCameraIcons}
+              onToggleShowLightIcons={handleToggleLightIcons}
               onToggleLock={handleToggleLock}
               onDeleteSceneEntity={handleDeleteSceneEntity}
               onAttachPropToParent={handleAttachPropToParent}
               onAddLight={handleAddLight}
+              onAddLightShaft={handleAddStandaloneLightShaft}
               onAddCamera={handleAddCamera}
               onSwitchToCamera={(camId) =>
                 updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
@@ -5593,6 +5723,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onSelectIds={handleViewportSelectIds}
             onUpdateSceneItem={handleUpdateSceneItem}
             onUpdateLight={handleUpdateLight}
+            onUpdateLightShaft={handleUpdateLightShaft}
             onUpdateCamera={handleUpdateCamera}
             onUserOrbitStart={() => setActiveViewAngle(null)}
             onStatsChange={setViewportStats}
@@ -5635,6 +5766,18 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onUpdateSpringBoneJoint={handleUpdateSpringBoneJoint}
             onCancelSpringBoneDrawMode={() => setSpringBoneDrawMode(false)}
             shaftDrawState={shaftDrawState}
+            shaftHandleMode={shaftHandleMode}
+            onChangeShaftHandleMode={setShaftHandleMode}
+            onChangeTransformTool={setTransformTool}
+            onToggleSoloLight={(lightId) => {
+              const turningOn = sceneState.look.soloLightId !== lightId;
+              const target = sceneState.lights.find((l) => l.id === lightId);
+              if (turningOn && target && !target.visible) {
+                handleUpdateLight(lightId, { visible: true });
+              }
+              handleUpdateLook({ soloLightId: turningOn ? lightId : null });
+            }}
+            onToggleLightIcons={handleToggleLightIcons}
             storyAnimPreview={storyAnimPreview}
             storyMixPreview={storyMixPreview}
             onPickShaftDrawPoint={handlePickShaftDrawPoint}
@@ -5709,6 +5852,138 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 { label: 'Record Head Puppet Layer' }
               );
             }}
+            liveFaceCamOpen={liveFaceCamOpen}
+            liveFaceCharId={activeCharacter?.id ?? null}
+            liveFaceCharName={activeCharacter?.name ?? 'Character'}
+            liveFacePlayheadRef={playheadRef}
+            liveFaceCaptureRef={liveFaceCaptureRef}
+            onSetLiveFaceIsPlaying={setIsPlaying}
+            onCloseLiveFaceCam={() => setLiveFaceCamOpen(false)}
+            onCommitLiveFaceFrames={(
+              charId: string,
+              frames: RecordedLiveFaceFrame[],
+              voiceRecording?: RecordedLiveFaceVoice
+            ) => {
+              if (frames.length === 0 && !voiceRecording) return;
+              const LIVE_FACE_LAYER_ID = 'layer_live_face_cam';
+              const LIVE_FACE_VOICE_ITEM_ID = `live_face_voice_${charId}`;
+              updateStoryScene(
+                (prev) => {
+                  const updatedItems =
+                    frames.length > 0
+                      ? prev.items.map((it) => {
+                          if (it.id !== charId) return it;
+                          const layers = getNormalizedItemLayers(it);
+                          const hasLayer = layers.some((l) => l.id === LIVE_FACE_LAYER_ID);
+                          const nextKfs = frames.map((f) => ({
+                            id: `kf_${uid()}`,
+                            time: clampNum(f.time, 0, 1),
+                            kind: 'face' as const,
+                            position: [0, 0, 0] as [number, number, number],
+                            rotationDeg: [0, 0, 0] as [number, number, number],
+                            scale: [1, 1, 1] as [number, number, number],
+                            faceParams: f.faceParams,
+                            mouthShape: f.mouthShape,
+                            faceHeadPose: f.faceHeadPose,
+                          }));
+                          const updatedLayers = hasLayer
+                            ? layers
+                            : [
+                                ...layers,
+                                {
+                                  id: LIVE_FACE_LAYER_ID,
+                                  name: 'Live Face Cam',
+                                  isBase: false,
+                                  visible: true,
+                                  solo: false,
+                                  weight: 1,
+                                  blendMode: 'override' as const,
+                                  mask: 'headFace' as const,
+                                  fadeIn: 0.08,
+                                  fadeOut: 0.08,
+                                  keyframes: [],
+                                },
+                              ];
+                          const baseSerialized = {
+                            ...updatedLayers[0],
+                            keyframes: [],
+                            puppetPose: undefined,
+                            handPoses: undefined,
+                            expressionId: undefined,
+                            visemeId: undefined,
+                            faceParams: undefined,
+                            faceHeadPose: undefined,
+                          };
+                          const upperSerialized = updatedLayers.slice(1).map((l) =>
+                            l.id === LIVE_FACE_LAYER_ID
+                              ? { ...l, visible: true, mask: 'headFace' as const, keyframes: nextKfs }
+                              : l
+                          );
+                          return {
+                            ...it,
+                            animationLayers: [baseSerialized, ...upperSerialized],
+                          };
+                        })
+                      : prev.items;
+
+                  if (!voiceRecording) {
+                    return { ...prev, items: updatedItems };
+                  }
+
+                  const voiceItem: StorySceneItem = {
+                    id: LIVE_FACE_VOICE_ITEM_ID,
+                    kind: 'audio',
+                    name: voiceRecording.name,
+                    subtitle: 'Live Face Cam Voice',
+                    audioClipId: voiceRecording.audioClipId,
+                    position: [0, 0, 0],
+                    rotationDeg: [0, 0, 0],
+                    scale: [1, 1, 1],
+                    visible: true,
+                    locked: false,
+                    animSlot: 'idle',
+                    animSpeed: 1,
+                    clipStart: clampNum(voiceRecording.startTimeNorm, 0, 0.96),
+                    clipDuration: clampNum(
+                      voiceRecording.durationSec / Math.max(1, prev.duration),
+                      0.04,
+                      1
+                    ),
+                    clipTrimStart: 0,
+                    loop: false,
+                    volume: 1,
+                    keyframes: [],
+                  };
+
+                  const hasExistingVoice = updatedItems.some(
+                    (it) => it.id === LIVE_FACE_VOICE_ITEM_ID
+                  );
+                  return {
+                    ...prev,
+                    items: hasExistingVoice
+                      ? updatedItems.map((it) =>
+                          it.id === LIVE_FACE_VOICE_ITEM_ID ? voiceItem : it
+                        )
+                      : [...updatedItems, voiceItem],
+                  };
+                },
+                {
+                  label: voiceRecording
+                    ? 'Record Live Face Cam + Voice'
+                    : 'Record Live Face Cam Layer',
+                }
+              );
+
+              // Cue playhead back to the start of the recorded take so pressing Play previews it immediately
+              const cueTime = voiceRecording
+                ? clampNum(voiceRecording.startTimeNorm, 0, 0.98)
+                : frames.length > 0
+                ? clampNum(frames[0].time, 0, 0.98)
+                : playheadRef.current;
+              playheadRef.current = cueTime;
+              triggeredAudioThisLoopRef.current.clear();
+              setPlayhead(cueTime);
+            }}
           />
 
           {!isPreviewMode && (
@@ -5755,6 +6030,30 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     }),
                   }),
                   { label: 'Delete Head Puppet Recording' }
+                );
+              }}
+              liveFaceCamOpen={liveFaceCamOpen}
+              onToggleLiveFaceCam={() => setLiveFaceCamOpen((open) => !open)}
+              onClearLiveFaceCamLayer={(charId) => {
+                updateStoryScene(
+                  (prev) => ({
+                    ...prev,
+                    items: prev.items.map((it) => {
+                      if (it.id !== charId) return it;
+                      const nextLayers = (it.animationLayers ?? []).filter(
+                        (l) => l.id !== 'layer_live_face_cam'
+                      );
+                      return {
+                        ...it,
+                        activeLayerId:
+                          it.activeLayerId === 'layer_live_face_cam'
+                            ? undefined
+                            : it.activeLayerId,
+                        animationLayers: nextLayers,
+                      };
+                    }),
+                  }),
+                  { label: 'Delete Live Face Cam Recording' }
                 );
               }}
               onSelectFaceRegion={setSelectedFaceRegion}
@@ -5961,6 +6260,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onCancelVideoRender={handleCancelVideoRender}
               onClearRenderResult={handleClearRenderResult}
               shaftDrawState={shaftDrawState}
+              shaftHandleMode={shaftHandleMode}
+              onChangeShaftHandleMode={setShaftHandleMode}
+              onSelectLightShaft={(shaftId) => handleSelectAndFocus(shaftId, 'lightShaft', true)}
               onAddLightShaftForCharacter={handleAddLightShaftForCharacter}
               onUpdateLightShaft={handleUpdateLightShaft}
               onDeleteLightShaft={handleDeleteLightShaft}

@@ -165,8 +165,11 @@ import {
 } from '../../three/animation/universalMotionAdapter';
 import { makeStoryPreviewLevelEntity, STORY_PUPPET_PARTS } from '../story/storyHelpers';
 import {
+  resolvePlantedWorldY,
   resolveReturnedStoryCameraPose,
   resolveStoryStandInY,
+  sampleStoryWorldGroundY,
+  type StoryWorldBridgeItem,
   type StoryWorldBridgeState,
 } from '../story/storyTerrainGround';
 
@@ -5162,6 +5165,11 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const portalBp = level.portalPoint ?? (env === 'sideScroller' ? { x: 0.92, y: 0.5 } : { x: 0.88, y: 0.24 });
 
     const isWorldMapOnly = worldEditorScope === 'worldMap' && env === 'openWorld';
+    const isStoryMovieSetLevel = Boolean(
+      project.storyScene?.worldImported && level.name === 'Movie Set'
+    );
+    const hideDefaultHeroForStory = Boolean(storyWorldBridge?.active || isStoryMovieSetLevel);
+    const showHeroStart = Boolean(level.hasStart && !hideDefaultHeroForStory);
     const entityStructKey = JSON.stringify([
       isWorldMapOnly ? 'worldMapOnly' : 'land',
       level.id,
@@ -5169,7 +5177,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       level.gameplayMode ?? 'adventure',
       level.drivingConfig ?? null,
       portalBp,
-      level.hasStart,
+      showHeroStart,
       level.hasPortal,
       level.visualStyle ?? 'painterlyPBR',
       level.sceneryTextures,
@@ -5209,12 +5217,12 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     }
 
     // Fast Y-only re-grounding & zero-stutter NodeMaterialInstance uniform updates
-    const expectedEntityGroupCount = level.entities.length + (level.hasStart ? 1 : 0);
+    const expectedEntityGroupCount = level.entities.length + (showHeroStart ? 1 : 0);
     if (
       lastEntityStructKeyRef.current === entityStructKey &&
       refs.entityGroups.size === expectedEntityGroupCount
     ) {
-      if (level.hasStart && refs.heroGroup) {
+      if (showHeroStart && refs.heroGroup) {
         const [hx, hz] = levelBoardToWorld(level, startBp);
         refs.heroGroup.position.set(hx, sampleLevelHeight(level, hx, hz), hz);
         refs.heroGroup.rotation.y =
@@ -5281,8 +5289,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
     const style = level.visualStyle ?? 'painterlyPBR';
 
-    // Hero start marker
-    if (level.hasStart) {
+    // Hero start marker (suppressed when editing terrain for Story Mode so only Story cast appear)
+    if (showHeroStart) {
       const [hx, hz] = levelBoardToWorld(level, startBp);
       const hy = sampleLevelHeight(level, hx, hz);
       const heroAnchor = new THREE.Group();
@@ -5829,7 +5837,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     level.visualStyle,
     level.sceneryTextures,
     level.id,
+    level.name,
     worldEditorScope,
+    storyWorldBridge?.active,
+    project.storyScene?.worldImported,
     project.heroBody,
     project.heroColors,
     project.heroCustomAssetId,
@@ -6135,16 +6146,72 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onConsumePendingStoryCam?.();
   }, [pendingStoryCam, worldEditorScope, level, onConsumePendingStoryCam]);
 
+  const isStoryMovieSetLevel = Boolean(
+    project.storyScene?.worldImported && level.name === 'Movie Set'
+  );
+
+  const effectiveStoryStandInItems = useMemo<StoryWorldBridgeItem[]>(() => {
+    if (storyWorldBridge?.active) {
+      return storyWorldBridge.items;
+    }
+    if (!isStoryMovieSetLevel || !project.storyScene?.items?.length) {
+      return [];
+    }
+    const curLevel = propsRef.current.level;
+    const items: StoryWorldBridgeItem[] = [];
+    for (const item of project.storyScene.items) {
+      if (item.kind === 'audio' || !item.visible || item.parentItemId) continue;
+      const keepFeetPlanted = item.kind === 'character' ? item.keepFeetPlanted !== false : true;
+      const plantedY = resolvePlantedWorldY({
+        worldImported: true,
+        level: curLevel,
+        baseX: item.position[0],
+        baseY: item.position[1],
+        baseZ: item.position[2],
+        worldX: item.position[0],
+        worldZ: item.position[2],
+        keepFeetPlanted,
+      });
+      const gndY = sampleStoryWorldGroundY(curLevel, item.position[0], item.position[2], plantedY);
+      items.push({
+        id: item.id,
+        name: item.name,
+        subtitle: item.subtitle,
+        kind: item.kind,
+        position: [item.position[0], plantedY, item.position[2]],
+        rotationDeg: [...item.rotationDeg] as [number, number, number],
+        scale: [...item.scale] as [number, number, number],
+        keepFeetPlanted,
+        elevationAboveTerrain: Math.max(0, plantedY - gndY),
+        animSlot: item.kind === 'character' ? item.animSlot : undefined,
+        puppetPose: item.kind === 'character' ? item.puppetPose : undefined,
+        actorTarget: item.actorTarget,
+        customAssetId: item.customAssetId,
+        entityKind: item.entityKind,
+        styleTint: item.styleTint,
+      });
+    }
+    return items;
+  }, [
+    storyWorldBridge?.active,
+    storyWorldBridge?.items,
+    isStoryMovieSetLevel,
+    project.storyScene?.items,
+    level.id,
+  ]);
+
+  const showStoryStandIns = Boolean(
+    effectiveStoryStandInItems.length > 0 &&
+      worldEditorScope !== 'worldMap' &&
+      (storyWorldBridge?.active ? storyWorldBridge.showCast : true)
+  );
+
   // Toggle Story cast stand-in visibility cleanly without rebuilding meshes
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs) return;
-    refs.storyCastContainer.visible = Boolean(
-      storyWorldBridge?.active &&
-        storyWorldBridge.showCast &&
-        worldEditorScope !== 'worldMap'
-    );
-  }, [storyWorldBridge?.active, storyWorldBridge?.showCast, worldEditorScope]);
+    refs.storyCastContainer.visible = showStoryStandIns;
+  }, [showStoryStandIns]);
 
   // Build non-destructive Story Mode character & prop stand-ins directly on scene
   useEffect(() => {
@@ -6158,7 +6225,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       refs.storyCastEntries = [];
     };
 
-    if (!storyWorldBridge?.active || storyWorldBridge.items.length === 0) {
+    if (effectiveStoryStandInItems.length === 0) {
       clearStandIns();
       return;
     }
@@ -6167,7 +6234,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       clearStandIns();
       const createdEntries: typeof refs.storyCastEntries = [];
 
-      for (const item of storyWorldBridge.items) {
+      for (const item of effectiveStoryStandInItems) {
         if (cancelled) return;
         const root = new THREE.Group();
         root.name = `StoryStandIn_${item.id}`;
@@ -6310,7 +6377,9 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       if (cancelled) return;
       refs.storyCastEntries = createdEntries;
       refs.storyCastContainer.visible = Boolean(
-        storyWorldBridge.showCast && propsRef.current.worldEditorScope !== 'worldMap'
+        (propsRef.current.storyWorldBridge?.active
+          ? propsRef.current.storyWorldBridge.showCast
+          : true) && propsRef.current.worldEditorScope !== 'worldMap'
       );
       if (refs.rendererInitialized) {
         sanitizeObjectMorphTargets(refs.storyCastContainer, {
@@ -6327,7 +6396,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       cancelled = true;
       clearStandIns();
     };
-  }, [storyWorldBridge?.active, storyWorldBridge?.items, project, level.id, customAssets]);
+  }, [effectiveStoryStandInItems, project, level.id, customAssets]);
 
   return (
     <div

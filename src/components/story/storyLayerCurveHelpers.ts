@@ -17,6 +17,7 @@ import {
   DEFAULT_FACE,
   MOOD_PRESETS,
   type FaceParams,
+  type MouthShape,
 } from '../../three/animation/voiceDirector';
 import {
   clampNum,
@@ -622,6 +623,42 @@ function interpolateFaceHeadPose(
   };
 }
 
+function interpolateMouthShape(
+  a: Partial<MouthShape> | undefined,
+  b: Partial<MouthShape> | undefined,
+  alpha: number
+): Partial<MouthShape> | undefined {
+  if (!a && !b) return undefined;
+  const out: Partial<MouthShape> = {};
+  const keys = new Set<string>([...Object.keys(a ?? {}), ...Object.keys(b ?? {})]);
+  for (const key of keys) {
+    if (key === 'morphOverrides') {
+      const ma = a?.morphOverrides;
+      const mb = b?.morphOverrides;
+      if (ma || mb) {
+        const mOut: Record<string, number> = {};
+        const mKeys = new Set<string>([...Object.keys(ma ?? {}), ...Object.keys(mb ?? {})]);
+        for (const mk of mKeys) {
+          const va = ma?.[mk] ?? 0;
+          const vb = mb?.[mk] ?? 0;
+          const v = va + (vb - va) * alpha;
+          if (v > 0.004) mOut[mk] = v;
+        }
+        out.morphOverrides = mOut;
+      }
+      continue;
+    }
+    const va = (a as Record<string, unknown> | undefined)?.[key];
+    const vb = (b as Record<string, unknown> | undefined)?.[key];
+    if (typeof va === 'number' || typeof vb === 'number') {
+      (out as Record<string, number>)[key] =
+        (typeof va === 'number' ? va : 0) +
+        ((typeof vb === 'number' ? vb : 0) - (typeof va === 'number' ? va : 0)) * alpha;
+    }
+  }
+  return out;
+}
+
 function interpolateHandSidePose(
   a: StoryHandPose | undefined,
   b: StoryHandPose | undefined,
@@ -652,6 +689,7 @@ function evaluateSingleLayerFaceAndHands(
   expressionId?: string;
   visemeId?: string;
   faceParams?: Partial<FaceParams>;
+  mouthShape?: Partial<MouthShape>;
   faceHeadPose?: StoryFaceHeadPose;
   handPoses?: { left?: StoryHandPose; right?: StoryHandPose };
 } {
@@ -659,6 +697,7 @@ function evaluateSingleLayerFaceAndHands(
   let expressionId = layer.expressionId;
   let visemeId = layer.visemeId;
   let faceParams = layer.faceParams;
+  let mouthShape: Partial<MouthShape> | undefined = undefined;
   let faceHeadPose = layer.faceHeadPose;
   let handPoses = layer.handPoses;
 
@@ -667,6 +706,7 @@ function evaluateSingleLayerFaceAndHands(
       k.kind === 'face' ||
       Boolean(k.expressionId) ||
       Boolean(k.faceParams) ||
+      Boolean(k.mouthShape) ||
       Boolean(k.faceHeadPose)
   );
   const handKfs = sortedKfs.filter((k) => Boolean(k.handPoses));
@@ -704,6 +744,7 @@ function evaluateSingleLayerFaceAndHands(
 
   if (faceKfs.length === 1) {
     faceParams = faceKfs[0].faceParams ?? layer.faceParams;
+    mouthShape = faceKfs[0].mouthShape;
     faceHeadPose = faceKfs[0].faceHeadPose ?? layer.faceHeadPose;
     if (faceKfs[0].expressionId) expressionId = faceKfs[0].expressionId;
   } else if (faceKfs.length >= 2) {
@@ -713,11 +754,13 @@ function evaluateSingleLayerFaceAndHands(
     }
     if (prevIdx < 0) {
       faceParams = faceKfs[0].faceParams;
+      mouthShape = faceKfs[0].mouthShape;
       faceHeadPose = faceKfs[0].faceHeadPose;
       if (faceKfs[0].expressionId) expressionId = faceKfs[0].expressionId;
     } else if (prevIdx >= faceKfs.length - 1) {
       const last = faceKfs[faceKfs.length - 1];
       faceParams = last.faceParams;
+      mouthShape = last.mouthShape;
       faceHeadPose = last.faceHeadPose;
       if (last.expressionId) expressionId = last.expressionId;
     } else {
@@ -729,12 +772,13 @@ function evaluateSingleLayerFaceAndHands(
       const prevResolved = resolveFaceParamsForExpression(prev.expressionId, prev.faceParams);
       const nextResolved = resolveFaceParamsForExpression(next.expressionId, next.faceParams);
       faceParams = interpolateFaceParams(prevResolved, nextResolved, alpha);
+      mouthShape = interpolateMouthShape(prev.mouthShape, next.mouthShape, alpha);
       faceHeadPose = interpolateFaceHeadPose(prev.faceHeadPose, next.faceHeadPose, alpha);
       expressionId = alpha < 0.5 ? prev.expressionId ?? expressionId : next.expressionId ?? expressionId;
     }
   }
 
-  return { expressionId, visemeId, faceParams, faceHeadPose, handPoses };
+  return { expressionId, visemeId, faceParams, mouthShape, faceHeadPose, handPoses };
 }
 
 function poseHasNonZeroEdits(
@@ -767,6 +811,7 @@ export interface LayeredPoseEvaluationResult {
   expressionId: string;
   visemeId: string;
   faceParams?: Partial<FaceParams>;
+  mouthShape?: Partial<MouthShape>;
   faceHeadPose?: StoryFaceHeadPose;
 }
 
@@ -786,6 +831,7 @@ export function evaluateLayeredCharacterPoseAndFace(
   let expressionId = 'neutral';
   let visemeId = 'rest';
   let faceParams: Partial<FaceParams> | undefined = undefined;
+  let mouthShape: Partial<MouthShape> | undefined = undefined;
   let faceHeadPose: StoryFaceHeadPose | undefined = undefined;
   let handPoses: { left?: StoryHandPose; right?: StoryHandPose } | undefined = undefined;
 
@@ -799,6 +845,7 @@ export function evaluateLayeredCharacterPoseAndFace(
       expressionId: lExp,
       visemeId: lVis,
       faceParams: lFace,
+      mouthShape: lMouth,
       faceHeadPose: lHead,
       handPoses: lHands,
     } = evaluateSingleLayerFaceAndHands(layer, timeNorm);
@@ -807,6 +854,7 @@ export function evaluateLayeredCharacterPoseAndFace(
       if (lExp && (layer.isBase || lExp !== 'neutral')) expressionId = lExp;
       if (lVis && (layer.isBase || lVis !== 'rest')) visemeId = lVis;
       if (lFace) faceParams = lFace;
+      if (lMouth) mouthShape = lMouth;
       if (lHead) faceHeadPose = lHead;
     }
     if (isHandsInLayerMask(layer.mask) && w >= 0.25 && lHands) {
@@ -874,6 +922,7 @@ export function evaluateLayeredCharacterPoseAndFace(
     expressionId,
     visemeId,
     faceParams,
+    mouthShape,
     faceHeadPose,
   };
 }
@@ -1076,6 +1125,7 @@ export function evaluateLayeredCharacterMotionAndFace(
     expressionId: layered.expressionId,
     visemeId: layered.visemeId,
     faceParams: layered.faceParams,
+    mouthShape: layered.mouthShape,
     faceHeadPose: layered.faceHeadPose,
     puppetPose: layered.puppetPose,
     handPoses: layered.handPoses,
