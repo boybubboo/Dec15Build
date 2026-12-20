@@ -55,11 +55,18 @@ import {
   fetchBundledDefaultCharacter,
   upgradeDefaultStorySceneWithCharacter,
 } from '../utils/storage/bundledDefaultCharacter';
-import type {
-  StoryWorldBridgeCamera,
-  StoryWorldBridgeItem,
-  StoryWorldBridgeState,
+import {
+  regroundStoryItemsForWorldToggle,
+  shiftStoryCamerasForWorldToggle,
+  type StoryWorldBridgeCamera,
+  type StoryWorldBridgeItem,
+  type StoryWorldBridgeState,
 } from '../components/story/storyTerrainGround';
+import {
+  describeStorySyncAvailability,
+  syncStorySceneWithProjectAndWorld,
+  type StorySyncAvailability,
+} from '../utils/storySync';
 import type {
   AssetCategory,
   BehaviorCard,
@@ -440,8 +447,31 @@ export function useMakerStore() {
     setPendingWorldCameraPose(null);
   }, []);
 
+  const selectedTabRef = useRef<StageTab>(selectedTab);
+  selectedTabRef.current = selectedTab;
+  const [storySyncNonce, setStorySyncNonce] = useState(0);
+  const [activeStoryActorTarget, setActiveStoryActorTargetState] =
+    useState<MotionActorTarget | null>(null);
+  const activeStoryActorTargetRef = useRef<MotionActorTarget | null>(null);
+  const setActiveStoryActorTarget = useCallback((target: MotionActorTarget | null) => {
+    activeStoryActorTargetRef.current = target;
+    setActiveStoryActorTargetState(target);
+  }, []);
+  const syncFlushHandlerRef = useRef<(() => boolean | void) | null>(null);
+  const registerSyncFlushHandler = useCallback((handler: (() => boolean | void) | null) => {
+    syncFlushHandlerRef.current = handler;
+  }, []);
+
   const setSelectedTab = useCallback((nextTab: StageTab) => {
+    const prevTab = selectedTabRef.current;
     const activeBridge = storyWorldBridgeRef.current;
+    if (prevTab === 'story' && nextTab === 'motion' && activeStoryActorTargetRef.current) {
+      const target = activeStoryActorTargetRef.current;
+      setMotionActorTarget(target);
+      if (target.kind === 'customAsset') {
+        setMotionAssetId(target.assetId);
+      }
+    }
     if (nextTab === 'world' && !activeBridge?.active && lastStoryCameraPoseRef.current) {
       setPendingWorldCameraPose({
         camera: lastStoryCameraPoseRef.current,
@@ -1248,6 +1278,7 @@ export function useMakerStore() {
             },
           }
         : meta;
+    customAssetsRef.current = customAssetsRef.current.map((a) => (a.id === merged.id ? merged : a));
     setCustomAssets((prev) => {
       const next = prev.map((a) => (a.id === merged.id ? merged : a));
       customAssetsRef.current = next;
@@ -5687,6 +5718,266 @@ export function useMakerStore() {
     [updateLevel]
   );
 
+  const activeMakerForSync = characterMakerOpen
+    ? { kind: 'character' as const, assetId: characterMakerTargetAssetId, entityId: null }
+    : objectMakerOpen
+    ? { kind: 'object' as const, assetId: objectMakerTargetAssetId, entityId: null }
+    : plantMakerOpen
+    ? { kind: 'plant' as const, assetId: plantMakerTargetAssetId, entityId: null }
+    : treeMakerOpen
+    ? { kind: 'tree' as const, assetId: treeMakerTargetAssetId, entityId: null }
+    : monsterMakerOpen
+    ? { kind: 'monster' as const, assetId: null, entityId: monsterMakerTargetEntityId }
+    : null;
+
+  const bundledDefaultMetaForSync = useMemo(
+    () =>
+      bundledDefaultCharacterId
+        ? customAssets.find((a) => a.id === bundledDefaultCharacterId) ?? null
+        : null,
+    [bundledDefaultCharacterId, customAssets]
+  );
+
+  const effectiveStorySceneForSync = useMemo(() => {
+    const base = currentProject?.storyScene ?? createDefaultStoryScene();
+    return bundledDefaultMetaForSync
+      ? upgradeDefaultStorySceneWithCharacter(base, bundledDefaultMetaForSync)
+      : base;
+  }, [currentProject?.storyScene, bundledDefaultMetaForSync]);
+
+  const storySyncAvailability: StorySyncAvailability = useMemo(
+    () =>
+      describeStorySyncAvailability({
+        selectedTab,
+        project: currentProject,
+        level: currentLevel,
+        scene: effectiveStorySceneForSync,
+        customAssets,
+        motionActorTarget,
+        motionAssetId,
+        selectedEntityID,
+        storyWorldBridge,
+        activeMaker: activeMakerForSync,
+      }),
+    [
+      selectedTab,
+      currentProject,
+      currentLevel,
+      effectiveStorySceneForSync,
+      customAssets,
+      motionActorTarget,
+      motionAssetId,
+      selectedEntityID,
+      storyWorldBridge,
+      activeMakerForSync?.kind,
+      activeMakerForSync?.assetId,
+      activeMakerForSync?.entityId,
+    ]
+  );
+
+  const syncActivePageToStory = useCallback(
+    (opts?: {
+      forceImportWorld?: boolean;
+    }): {
+      synced: boolean;
+      kind: 'synced' | 'world-inactive' | 'not-in-story' | 'no-project';
+      targetLabel: string;
+      message: string;
+      canForceImportWorld?: boolean;
+      syncedTab?: StageTab;
+    } => {
+      syncFlushHandlerRef.current?.();
+
+      const proj = latestProjectsRef.current.find((p) => p.id === currentProjectID) ?? null;
+      if (!proj) {
+        return {
+          synced: false,
+          kind: 'no-project',
+          targetLabel: 'Project',
+          message: 'Open a project first to sync edits with Story Mode.',
+        };
+      }
+      const level = proj.levels.find((l) => l.id === selectedLevelID) ?? proj.levels[0] ?? null;
+      const assets = customAssetsRef.current;
+      const bundledMeta = bundledDefaultCharacterId
+        ? assets.find((a) => a.id === bundledDefaultCharacterId) ?? null
+        : null;
+      const rawScene = proj.storyScene ?? createDefaultStoryScene();
+      const baseScene = bundledMeta
+        ? upgradeDefaultStorySceneWithCharacter(rawScene, bundledMeta)
+        : rawScene;
+
+      const makerTarget = characterMakerOpen
+        ? { kind: 'character' as const, assetId: characterMakerTargetAssetId, entityId: null }
+        : objectMakerOpen
+        ? { kind: 'object' as const, assetId: objectMakerTargetAssetId, entityId: null }
+        : plantMakerOpen
+        ? { kind: 'plant' as const, assetId: plantMakerTargetAssetId, entityId: null }
+        : treeMakerOpen
+        ? { kind: 'tree' as const, assetId: treeMakerTargetAssetId, entityId: null }
+        : monsterMakerOpen
+        ? { kind: 'monster' as const, assetId: null, entityId: monsterMakerTargetEntityId }
+        : null;
+
+      const availability = describeStorySyncAvailability({
+        selectedTab,
+        project: proj,
+        level,
+        scene: baseScene,
+        customAssets: assets,
+        motionActorTarget,
+        motionAssetId,
+        selectedEntityID,
+        storyWorldBridge: storyWorldBridgeRef.current,
+        activeMaker: makerTarget,
+      });
+
+      if (!makerTarget && selectedTab === 'world') {
+        if (!availability.isActiveInStory && !opts?.forceImportWorld) {
+          flushProjectsToStorage(true);
+          return {
+            synced: false,
+            kind: 'world-inactive',
+            targetLabel: availability.targetLabel,
+            message: `"${availability.targetLabel}" isn't active in Story Mode yet. Import it to Story Mode to sync trees and terrain.`,
+            canForceImportWorld: true,
+            syncedTab: 'world',
+          };
+        }
+
+        const candidateScene =
+          opts?.forceImportWorld && !baseScene.worldImported
+            ? {
+                ...baseScene,
+                worldImported: true,
+                items: regroundStoryItemsForWorldToggle(baseScene.items, false, true, level),
+                cameras: shiftStoryCamerasForWorldToggle(baseScene.cameras, false, true, level),
+              }
+            : baseScene;
+
+        const synced = syncStorySceneWithProjectAndWorld({
+          scene: candidateScene,
+          project: proj,
+          level,
+          customAssets: assets,
+          syncWorldTerrain: true,
+          bridge: storyWorldBridgeRef.current,
+        });
+
+        if (synced.changed || (opts?.forceImportWorld && !baseScene.worldImported)) {
+          flushImmediateNextRef.current = true;
+          updateProject(
+            `sync ${availability.targetLabel} to Story`,
+            (p) => ({
+              ...p,
+              storyScene: synced.nextScene,
+            }),
+            true
+          );
+        } else {
+          flushProjectsToStorage(true);
+        }
+        setStorySyncNonce((n) => n + 1);
+        return {
+          synced: true,
+          kind: 'synced',
+          targetLabel: availability.targetLabel,
+          message: `Synced "${availability.targetLabel}" landscape, trees & placement to Story Mode.`,
+          syncedTab: 'world',
+        };
+      }
+
+      if (!availability.isActiveInStory) {
+        flushProjectsToStorage(true);
+        return {
+          synced: false,
+          kind: 'not-in-story',
+          targetLabel: availability.targetLabel,
+          message: `"${availability.targetLabel}" isn't active in Story Mode right now.`,
+          syncedTab: selectedTab,
+        };
+      }
+
+      let filterAssetIds: Set<string> | null = null;
+      if (makerTarget?.assetId) {
+        filterAssetIds = new Set([makerTarget.assetId]);
+      } else if (selectedTab === 'motion') {
+        const resolvedId =
+          motionActorTarget?.kind === 'customAsset'
+            ? motionActorTarget.assetId
+            : motionActorTarget?.kind === 'builtInHero'
+            ? proj.heroCustomAssetId ?? null
+            : motionAssetId;
+        if (resolvedId) {
+          filterAssetIds = new Set([resolvedId]);
+        }
+      } else if (selectedTab === 'cast') {
+        const selectedEnt = selectedEntityID
+          ? level?.entities.find((e) => e.id === selectedEntityID) ?? null
+          : null;
+        const resolvedId =
+          selectedEnt?.customAssetId ?? (!selectedEnt ? proj.heroCustomAssetId ?? null : null);
+        if (resolvedId) {
+          filterAssetIds = new Set([resolvedId]);
+        }
+      }
+
+      const synced = syncStorySceneWithProjectAndWorld({
+        scene: baseScene,
+        project: proj,
+        level,
+        customAssets: assets,
+        filterAssetIds,
+        syncWorldTerrain: selectedTab === 'story' && Boolean(baseScene.worldImported),
+        bridge: storyWorldBridgeRef.current,
+      });
+
+      if (synced.changed || (!proj.storyScene && bundledMeta)) {
+        flushImmediateNextRef.current = true;
+        updateProject(
+          `sync ${availability.targetLabel} to Story`,
+          (p) => ({
+            ...p,
+            storyScene: synced.nextScene,
+          }),
+          true
+        );
+      } else {
+        flushProjectsToStorage(true);
+      }
+
+      setStorySyncNonce((n) => n + 1);
+      return {
+        synced: true,
+        kind: 'synced',
+        targetLabel: availability.targetLabel,
+        message: `Synced "${availability.targetLabel}" edits & defaults back to Story Mode.`,
+        syncedTab: selectedTab,
+      };
+    },
+    [
+      currentProjectID,
+      selectedLevelID,
+      bundledDefaultCharacterId,
+      characterMakerOpen,
+      characterMakerTargetAssetId,
+      objectMakerOpen,
+      objectMakerTargetAssetId,
+      plantMakerOpen,
+      plantMakerTargetAssetId,
+      treeMakerOpen,
+      treeMakerTargetAssetId,
+      monsterMakerOpen,
+      monsterMakerTargetEntityId,
+      selectedTab,
+      motionActorTarget,
+      motionAssetId,
+      selectedEntityID,
+      updateProject,
+      flushProjectsToStorage,
+    ]
+  );
+
   return {
     projects,
     theme,
@@ -5695,6 +5986,12 @@ export function useMakerStore() {
     customAssets,
     customTextures,
     savedPresets,
+    storySyncNonce,
+    storySyncAvailability,
+    activeStoryActorTarget,
+    setActiveStoryActorTarget,
+    registerSyncFlushHandler,
+    syncActivePageToStory,
     viewportResolutionScale,
     setViewportResolutionScale,
     viewportShadowQuality,

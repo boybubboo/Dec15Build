@@ -826,6 +826,11 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     return sceneState.items.find((i) => i.kind === 'character') ?? null;
   }, [selectedIds, sceneState.items]);
 
+  const setActiveStoryActorTarget = store.setActiveStoryActorTarget;
+  useEffect(() => {
+    setActiveStoryActorTarget(activeCharacter?.actorTarget ?? null);
+  }, [activeCharacter?.actorTarget, setActiveStoryActorTarget]);
+
   const selectedCharacterName = useMemo(() => {
     const selectedChar = sceneState.items.find(
       (i) => selectedIds.includes(i.id) && i.kind === 'character'
@@ -5568,6 +5573,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             currentLevel={currentLevel}
             customAssets={customAssets}
             sceneState={sceneState}
+            syncNonce={store.storySyncNonce}
             selectedIds={selectedIds}
             transformTool={transformTool}
             panMode={panMode}

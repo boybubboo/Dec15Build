@@ -3619,6 +3619,33 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     flashToast(`Reset ${slotLabel} gait sliders`);
   }, [stageRig, draft.slot, flashToast]);
 
+  const registerSyncFlushHandler = store.registerSyncFlushHandler;
+  useEffect(() => {
+    registerSyncFlushHandler(() => {
+      let committed = false;
+      if (gaitDirty && selectedAsset && stageRig) {
+        handleSaveGaitDefault();
+        committed = true;
+      }
+      if (propGripDirty) {
+        void persistPropGripToItemOrAsset();
+        setPropGripDirty(false);
+        committed = true;
+      }
+      return committed;
+    });
+    return () => {
+      registerSyncFlushHandler(null);
+    };
+  }, [
+    registerSyncFlushHandler,
+    gaitDirty,
+    selectedAsset,
+    stageRig,
+    handleSaveGaitDefault,
+    propGripDirty,
+  ]);
+
   const handleDeletePreset = (presetId: string) => {
     if (!selectedActor) return;
     if (savedPresetId === presetId) {

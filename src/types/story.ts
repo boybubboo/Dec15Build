@@ -617,6 +617,8 @@ export interface StorySceneItem {
   /** Lightweight Cascadeur-style physics & triggers */
   secondaryMotion?: StorySecondaryMotionSettings;
   springBoneChains?: StorySpringBoneChain[];
+  /** Last World Maker terrain Y observed at this item's X/Z so terrain sculpting tracks uphill and downhill cleanly on Sync */
+  lastWorldTerrainY?: number;
   propPhysics?: StoryPropPhysicsSettings;
   collisionRules?: StoryCollisionTriggerRule[];
   clipStart: number; // normalized 0..1

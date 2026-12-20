@@ -38,6 +38,7 @@ import {
 } from '../../three/rendering/webglUtils';
 import {
   instantiateStudioActor,
+  resolveStudioCustomAnimationsAndDefaults,
   type StudioActorRuntime,
 } from '../../three/animation/universalMotionAdapter';
 import {
@@ -223,6 +224,7 @@ interface StoryViewport3DProps {
   currentLevel: GameLevel | null;
   customAssets: CustomAssetMeta[];
   sceneState: StorySceneState;
+  syncNonce?: number;
   selectedIds: string[];
   transformTool: StoryTransformTool;
   panMode: boolean;
@@ -1443,6 +1445,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   currentLevel,
   customAssets,
   sceneState,
+  syncNonce = 0,
   selectedIds,
   transformTool,
   panMode,
@@ -1708,6 +1711,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         runtime?: StudioActorRuntime;
         sig: string;
         rigSig?: string;
+        animSig?: string;
         restBonePositions: Map<string, THREE.Vector3>;
         standingHipsLocalY?: number;
         lastMatSig: string;
@@ -2711,6 +2715,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           runtime?: StudioActorRuntime;
           sig: string;
           rigSig?: string;
+          animSig?: string;
           restBonePositions: Map<string, THREE.Vector3>;
           standingHipsLocalY?: number;
           lastMatSig: string;
@@ -7604,18 +7609,66 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     const syncItems = async () => {
       for (const item of sceneState.items) {
         if (item.kind === 'audio') continue;
-        const assetId =
-          item.kind === 'character' && item.actorTarget?.kind === 'customAsset'
-            ? item.actorTarget.assetId
-            : item.customAssetId;
+        let assetId: string | undefined;
+        if (item.kind === 'character' && item.actorTarget) {
+          if (item.actorTarget.kind === 'customAsset') {
+            assetId = item.actorTarget.assetId;
+          } else if (item.actorTarget.kind === 'builtInHero') {
+            assetId = project?.heroCustomAssetId;
+          } else if ('entityId' in item.actorTarget && item.actorTarget.entityId) {
+            assetId = currentLevel?.entities.find(
+              (e) => e.id === (item.actorTarget as { entityId?: string }).entityId
+            )?.customAssetId;
+          }
+        } else {
+          assetId = item.customAssetId;
+        }
         const meta = assetId ? customAssets.find((a) => a.id === assetId) : undefined;
-        const sig = `${item.kind}|${JSON.stringify(item.actorTarget ?? null)}|${item.customAssetId ?? ''}|${item.entityKind ?? ''}|${meta?.createdAt ?? ''}|${meta?.byteSize ?? ''}`;
-        const rigSig = meta?.rigSettings ? JSON.stringify(meta.rigSettings) : '';
+        const resolvedAnimations =
+          item.kind === 'character' && item.actorTarget
+            ? resolveStudioCustomAnimationsAndDefaults(
+                item.actorTarget,
+                project,
+                currentLevel,
+                customAssets
+              )
+            : null;
+        const sig = `${item.kind}|${JSON.stringify(item.actorTarget ?? null)}|${item.customAssetId ?? ''}|${assetId ?? ''}|${item.entityKind ?? ''}|${meta?.createdAt ?? ''}|${meta?.byteSize ?? ''}|${meta?.defaultScale ?? ''}|${meta?.groundOffset ?? ''}`;
+        const rigSig = meta?.rigSettings
+          ? JSON.stringify(meta.rigSettings)
+          : project?.heroHandGesturePresets &&
+            (item.actorTarget?.kind === 'builtInHero' ||
+              item.actorTarget?.kind === 'standardHumanoid')
+          ? JSON.stringify(project.heroHandGesturePresets)
+          : '';
+        const animSig = resolvedAnimations
+          ? `${JSON.stringify(resolvedAnimations.defaultSlotPresets)}|${resolvedAnimations.customAnimations
+              .map((a) => `${a.id}:${a.updatedAt ?? ''}:${a.keyframes.length}`)
+              .join(',')}|${meta?.animSpeed ?? ''}`
+          : '';
         const existing = refs.itemGroups.get(item.id);
         if (existing && existing.sig === sig) {
           if (existing.runtime && rigSig && existing.rigSig !== rigSig && meta?.rigSettings) {
             existing.runtime.instance.applyRigSettings(meta.rigSettings);
             existing.rigSig = rigSig;
+            delete existing.group.userData._baseTeethSettings;
+            delete existing.group.userData._lastTeethRef;
+            delete existing.group.userData._lastTeethSig;
+          }
+          if (
+            existing.runtime &&
+            resolvedAnimations &&
+            animSig &&
+            existing.animSig !== animSig
+          ) {
+            existing.runtime.instance.setCustomAnimations(
+              resolvedAnimations.customAnimations,
+              resolvedAnimations.defaultSlotPresets
+            );
+            if (typeof meta?.animSpeed === 'number') {
+              existing.runtime.instance.setAnimSpeed(meta.animSpeed);
+            }
+            existing.animSig = animSig;
           }
           continue;
         }
@@ -7639,11 +7692,10 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         let runtime: StudioActorRuntime | undefined;
         let standingHipsLocalY: number | undefined;
         if (item.kind === 'character' && item.actorTarget) {
-          if (item.actorTarget.kind === 'customAsset') {
-            const targetAssetId = item.actorTarget.assetId;
-            const meta = customAssets.find((a) => a.id === targetAssetId);
-            if (meta && !getCachedAssetSync(meta.id)) {
-              await loadCustomAssetToCache(meta.id, meta.category).catch(() => null);
+          if (assetId) {
+            const targetMeta = customAssets.find((a) => a.id === assetId);
+            if (targetMeta && !getCachedAssetSync(targetMeta.id)) {
+              await loadCustomAssetToCache(targetMeta.id, targetMeta.category).catch(() => null);
             }
           }
           if (cancelled) return;
@@ -7681,12 +7733,12 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         } else if (item.kind === 'object') {
           let objMesh: THREE.Object3D | null = null;
           if (item.customAssetId) {
-            const meta = customAssets.find((a) => a.id === item.customAssetId);
-            if (meta && !getCachedAssetSync(meta.id)) {
-              await loadCustomAssetToCache(meta.id, meta.category).catch(() => null);
+            const objMeta = customAssets.find((a) => a.id === item.customAssetId);
+            if (objMeta && !getCachedAssetSync(objMeta.id)) {
+              await loadCustomAssetToCache(objMeta.id, objMeta.category).catch(() => null);
             }
             if (cancelled) return;
-            const inst = instantiateCustomModel(item.customAssetId, meta);
+            const inst = instantiateCustomModel(item.customAssetId, objMeta);
             if (inst) objMesh = inst.group;
           }
           if (!objMesh) {
@@ -7723,6 +7775,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           runtime,
           sig,
           rigSig,
+          animSig,
           restBonePositions: new Map(),
           standingHipsLocalY,
           lastMatSig: '',
@@ -7740,7 +7793,18 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [sceneState.items, project?.id, currentLevel?.id, customAssets]);
+  }, [
+    sceneState.items,
+    project?.id,
+    project?.heroCustomAssetId,
+    project?.heroMotionSlots,
+    project?.customMotionLibrary,
+    project?.heroHandGesturePresets,
+    currentLevel?.id,
+    currentLevel?.entities,
+    customAssets,
+    syncNonce,
+  ]);
 
   // Sync 3D Camera markers
   useEffect(() => {
@@ -7869,6 +7933,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     project?.worldMap,
     project?.worldMap?.revision,
     customAssets,
+    syncNonce,
   ]);
 
   // Restore exact Story camera framing after returning from World Mode live set editing

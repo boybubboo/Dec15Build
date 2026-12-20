@@ -9,6 +9,7 @@ import {
   Lightbulb,
   Mountain,
   Paintbrush,
+  RefreshCw,
   Save,
   Shapes,
   Sparkles,
@@ -17,6 +18,7 @@ import {
   Trees,
   User,
   UserCheck,
+  X,
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
 import type { StageTab } from '../../types/maker';
@@ -130,6 +132,46 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [hintsEnabled, setHintsEnabled] = useHintsEnabled();
   const aiPanelState = useContextualAiPanelState();
   const hasEmbeddedAiPanel = useHasEmbeddedAiPanel();
+  const [syncSpinning, setSyncSpinning] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<{
+    kind: 'synced' | 'world-inactive' | 'not-in-story' | 'no-project';
+    message: string;
+    canForceImportWorld?: boolean;
+    syncedTab?: StageTab;
+  } | null>(null);
+  const syncBannerTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (syncBannerTimerRef.current !== null) {
+        window.clearTimeout(syncBannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerSyncToStory = (forceImportWorld = false) => {
+    setSyncSpinning(true);
+    window.setTimeout(() => setSyncSpinning(false), 550);
+    const res = store.syncActivePageToStory(
+      forceImportWorld ? { forceImportWorld: true } : undefined
+    );
+    setSyncBanner({
+      kind: res.kind,
+      message: res.message,
+      canForceImportWorld: res.canForceImportWorld,
+      syncedTab: res.syncedTab,
+    });
+    if (syncBannerTimerRef.current !== null) {
+      window.clearTimeout(syncBannerTimerRef.current);
+    }
+    syncBannerTimerRef.current = window.setTimeout(
+      () => {
+        syncBannerTimerRef.current = null;
+        setSyncBanner(null);
+      },
+      res.canForceImportWorld ? 6500 : 4000
+    );
+  };
 
   const computeMenuPos = (btn: HTMLButtonElement | null, menuWidth: number) => {
     if (!btn || typeof window === 'undefined') {
@@ -363,6 +405,27 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
               >
                 Makers
               </button>
+
+              {/* Sync Active Page Edits Back to Story Mode */}
+              <button
+                type="button"
+                onClick={() => triggerSyncToStory(false)}
+                title={store.storySyncAvailability.buttonTitle}
+                aria-label={store.storySyncAvailability.buttonTitle}
+                className={`h-7 px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 text-[11px] font-black uppercase tracking-wider focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F3C454] ${SLIM_TAB_BASE} ${
+                  store.storySyncAvailability.isActiveInStory
+                    ? EMBOSSED_TAB_GREEN
+                    : EMBOSSED_TAB_DARK
+                }`}
+              >
+                <RefreshCw
+                  size={13}
+                  strokeWidth={2.5}
+                  className={syncSpinning ? 'animate-spin' : ''}
+                  aria-hidden="true"
+                />
+                <span>Sync</span>
+              </button>
             </nav>
 
             {/* Word-Only Studio Utility Buttons */}
@@ -465,6 +528,56 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
           </button>
         </header>
       </Profiler>
+
+      {/* Non-Blocking Story Sync Status Banner */}
+      {syncBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-12 left-1/2 -translate-x-1/2 z-[70] max-w-[min(92vw,34rem)] flex items-center gap-2.5 px-3.5 py-2 rounded-xl border-2 border-[#365B43] bg-[#FAF7EF] dark:bg-[#15251B] text-slate-900 dark:text-[#F4EFE4] shadow-[0_6px_0_rgba(10,20,14,0.35)] text-xs font-bold"
+        >
+          <RefreshCw
+            size={14}
+            strokeWidth={2.5}
+            className={
+              syncBanner.kind === 'synced'
+                ? 'shrink-0 text-[#20B46A]'
+                : 'shrink-0 text-[#D97706] dark:text-[#F3C454]'
+            }
+            aria-hidden="true"
+          />
+          <span className="leading-snug">{syncBanner.message}</span>
+          {syncBanner.canForceImportWorld && (
+            <button
+              type="button"
+              onClick={() => triggerSyncToStory(true)}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-[#2BB673] hover:bg-[#249E62] text-white font-black text-[11px] uppercase tracking-wide whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F3C454]"
+            >
+              Import to Story
+            </button>
+          )}
+          {syncBanner.kind === 'synced' && store.selectedTab !== 'story' && (
+            <button
+              type="button"
+              onClick={() => {
+                setSyncBanner(null);
+                store.setSelectedTab('story');
+              }}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-[#F3C454] hover:bg-[#E7B53E] text-[#171C18] font-black text-[11px] uppercase tracking-wide whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#365B43]"
+            >
+              Go to Story
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSyncBanner(null)}
+            aria-label="Dismiss sync notification"
+            className="shrink-0 p-1 rounded-lg text-slate-500 hover:text-slate-900 dark:text-[#AFC3B4] dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F3C454]"
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Fixed Header Dropdown Menus (rendered outside overflow-x-auto header so they never clip) */}
       {createMenuOpen && (
