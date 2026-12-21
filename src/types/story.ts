@@ -159,11 +159,35 @@ export interface StoryAnimationLayer {
 export type StoryAttachJoint =
   | 'root'
   | 'head'
+  | 'neck'
   | 'torso'
+  | 'back'
+  | 'hips'
+  | 'leftShoulder'
+  | 'rightShoulder'
   | 'leftHand'
   | 'rightHand'
   | 'leftArm'
-  | 'rightArm';
+  | 'rightArm'
+  | 'leftLeg'
+  | 'rightLeg'
+  | 'leftFoot'
+  | 'rightFoot';
+
+export interface StoryAttachmentKeyframe {
+  id: string;
+  /** Normalized 0..1 of scene duration */
+  time: number;
+  /** Character item ID to attach to, or null to detach into world space */
+  parentItemId: string | null;
+  attachJoint?: StoryAttachJoint;
+  /** Bone-local placement offset when attached */
+  localPosition?: [number, number, number];
+  /** Bone-local rotation in degrees when attached */
+  localRotationDeg?: [number, number, number];
+  /** Scale at this keyframe */
+  scale?: [number, number, number];
+}
 
 export type StoryPuppetPartId =
   | 'head'
@@ -498,9 +522,22 @@ export interface StoryCinemaRenderSettings {
   depthMistEnabled: boolean;
   depthMistDensity: number; // 0.05..1.2
   depthMistColor: string;
+  depthMistNearStart?: number; // 0..18m foreground clear zone
+  depthMistFalloff?: number; // 0.25..2.0 backdrop transition curve
   cameraBreathEnabled: boolean;
   cameraBreathIntensity: number; // 0.1..1.5
 }
+
+export type StorySkyMoodId =
+  | 'studio'
+  | 'clear'
+  | 'golden'
+  | 'dusk'
+  | 'night'
+  | 'mist'
+  | 'storm';
+
+export type StoryWeatherKind = 'none' | 'rain' | 'storm' | 'snow' | 'fireflies';
 
 export interface StoryLookSettings {
   presetId: string;
@@ -513,6 +550,31 @@ export interface StoryLookSettings {
   fogDensity: number;
   fogColor: string;
   skyColor: string;
+  skyDomeEnabled?: boolean;
+  skyMoodId?: StorySkyMoodId;
+  skyZenithColor?: string;
+  skyMidColor?: string;
+  skyHorizonBand?: number;
+  skyHorizonContrast?: number;
+  skyVignette?: number;
+  cloudDensity?: number;
+  cloudOpacity?: number;
+  cloudSoftness?: number;
+  cloudSeparation?: number;
+  cloudEdgeDetail?: number;
+  cloudTopColor?: string;
+  cloudTopLight?: number;
+  cloudShadowColor?: string;
+  cloudShadowDepth?: number;
+  cloudSpeed?: number;
+  cloudScale?: number;
+  cloudHeight?: number;
+  stormClouds?: boolean;
+  stormIntensity?: number;
+  weatherKind?: StoryWeatherKind;
+  weatherIntensity?: number;
+  weatherWind?: number;
+  weatherWindAngleDeg?: number;
   renderStyle: StoryRenderStyle;
   contrast: number;
   godRaysEnabled?: boolean;
@@ -520,6 +582,8 @@ export interface StoryLookSettings {
   bloomEnabled?: boolean;
   bloomIntensity?: number;
   vignetteEnabled?: boolean;
+  vignetteIntensity?: number;
+  vignetteSoftness?: number;
   aspectPreset?: StoryAspectPresetId;
   instagramVariant?: StoryInstagramAspectVariant;
   customAspectWidth?: number;
@@ -584,9 +648,17 @@ export interface StorySecondaryMotionSettings {
 
 export interface StoryPropPhysicsSettings {
   mode: 'static' | 'dynamic';
-  gravityScale: number; // 0.1..3
+  gravityScale: number; // 0..3 (0 = Zero-G Float)
   bounciness: number; // 0..0.95
   friction: number; // 0..1
+  /** Optional initial throw/launch speed in m/s when baking or detaching with throw */
+  throwSpeed?: number; // 0..14
+  /** Vertical launch pitch angle in degrees (-45..80) */
+  throwAngleDeg?: number;
+  /** Horizontal direction offset in degrees (-180..180) relative to forward */
+  throwYawDeg?: number;
+  /** Tumble/spin speed in deg/s */
+  spinRate?: number;
 }
 
 export interface StoryCollisionTriggerRule {
@@ -616,11 +688,15 @@ export interface StorySceneItem {
   /** Surface material overrides */
   roughness?: number;
   textureStyle?: StoryMaterialFinish;
+  /** Object opacity 0..1 (1 = fully opaque) */
+  opacity?: number;
   pbrChannelGrades?: Partial<Record<StoryPbrChannelId, StoryPbrChannelGrade>>;
   pbrMaterialGrades?: Record<string, Partial<Record<StoryPbrChannelId, StoryPbrChannelGrade>>>;
-  /** Parenting / Attach To */
+  /** Parenting / Attach To (default / fallback when no timeline attachmentKeys exist) */
   parentItemId?: string | null;
   attachJoint?: StoryAttachJoint;
+  /** Timeline-keyframed Attach & Detach events (e.g., pick up, carry, throw) */
+  attachmentKeys?: StoryAttachmentKeyframe[];
   /** For audio clips from the Sound library */
   audioClipId?: string;
   clipTrimStart?: number; // 0..0.9
@@ -639,6 +715,8 @@ export interface StorySceneItem {
   /** Facial expression, speech & viseme state */
   expressionId?: string;
   visemeId?: string;
+  /** Persistent resting/default facial adjustments (e.g. default upper/lower eyelid height) preserved across Neutral & expressions */
+  defaultFaceParams?: Partial<FaceParams>;
   faceParams?: Partial<FaceParams>;
   faceHeadPose?: StoryFaceHeadPose;
   faceTeethConfig?: StoryFaceTeethConfig;
@@ -1135,6 +1213,8 @@ export function createDefaultStoryCinemaRender(): StoryCinemaRenderSettings {
     depthMistEnabled: false,
     depthMistDensity: 0.35,
     depthMistColor: '#A8C7B8',
+    depthMistNearStart: 3.2,
+    depthMistFalloff: 1.0,
     cameraBreathEnabled: false,
     cameraBreathIntensity: 0.45,
   };
@@ -1152,6 +1232,31 @@ export function createDefaultStoryLook(): StoryLookSettings {
     fogDensity: 0.0,
     fogColor: '#0A1F13',
     skyColor: '#0A1F13',
+    skyDomeEnabled: false,
+    skyMoodId: 'studio',
+    skyZenithColor: '',
+    skyMidColor: '',
+    skyHorizonBand: 0.34,
+    skyHorizonContrast: 1.0,
+    skyVignette: 0.0,
+    cloudDensity: 0.52,
+    cloudOpacity: 0.85,
+    cloudSoftness: 0.62,
+    cloudSeparation: 0.0,
+    cloudEdgeDetail: 0.65,
+    cloudTopColor: '',
+    cloudTopLight: 1.05,
+    cloudShadowColor: '',
+    cloudShadowDepth: 0.55,
+    cloudSpeed: 0.85,
+    cloudScale: 1.0,
+    cloudHeight: 0,
+    stormClouds: false,
+    stormIntensity: 0.75,
+    weatherKind: 'none',
+    weatherIntensity: 0.65,
+    weatherWind: 0.45,
+    weatherWindAngleDeg: 32,
     renderStyle: 'pbr',
     contrast: 1.0,
     godRaysEnabled: false,
@@ -1159,6 +1264,8 @@ export function createDefaultStoryLook(): StoryLookSettings {
     bloomEnabled: true,
     bloomIntensity: 0.35,
     vignetteEnabled: false,
+    vignetteIntensity: 0.24,
+    vignetteSoftness: 0.58,
     aspectPreset: 'free',
     instagramVariant: '4:5',
     customAspectWidth: 16,
@@ -1237,7 +1344,7 @@ export function createDefaultStoryScene(): StorySceneState {
     ],
     worldImported: false,
     showGrid: true,
-    showCameraIcons: true,
+    showCameraIcons: false,
     showLightIcons: true,
     duration: 8,
     fps: 30,

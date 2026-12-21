@@ -1105,7 +1105,8 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
           <CharacterMakerModal
             store={store}
             initialAssetId={store.characterMakerTargetAssetId}
-            onClose={() => store.setCharacterMakerOpen(false)}
+            storyContext={store.characterMakerStoryContext}
+            onClose={() => store.closeCharacterMaker()}
           />
         )}
 

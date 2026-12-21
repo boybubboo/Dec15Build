@@ -64,6 +64,7 @@ import {
 } from '../components/story/storyTerrainGround';
 import {
   describeStorySyncAvailability,
+  doesStorySceneContainCustomAsset,
   syncStorySceneWithProjectAndWorld,
   type StorySyncAvailability,
 } from '../utils/storySync';
@@ -78,6 +79,7 @@ import type {
   BushMakerRecipe,
   CaveGrotto,
   CharacterMakerDoc,
+  CharacterPresetId,
   CraftingRecipe,
   CustomAssetMeta,
   CustomClipSlot,
@@ -310,6 +312,15 @@ import {
   upsertContextualBindingInVault,
 } from '../utils/vaults/motionVault';
 
+export interface CharacterMakerStoryContext {
+  storyItemId: string;
+  itemName: string;
+  initialAssetId?: string | null;
+  isBuiltInHero?: boolean;
+  entityId?: string | null;
+  defaultPresetId?: CharacterPresetId;
+}
+
 interface HistorySnapshot {
   label: string;
   projects: GameProject[];
@@ -417,9 +428,13 @@ export function useMakerStore() {
   const [currentProjectID, setCurrentProjectID] = useState<string | null>(
     () => projects[0]?.id ?? null
   );
+  const currentProjectIDRef = useRef<string | null>(currentProjectID);
+  currentProjectIDRef.current = currentProjectID;
   const [selectedLevelID, setSelectedLevelID] = useState<string | null>(
     () => projects[0]?.levels[0]?.id ?? null
   );
+  const selectedLevelIDRef = useRef<string | null>(selectedLevelID);
+  selectedLevelIDRef.current = selectedLevelID;
   const [selectedEntityID, setSelectedEntityID] = useState<string | null>(
     () => projects[0]?.levels[0]?.entities[0]?.id ?? null
   );
@@ -574,6 +589,8 @@ export function useMakerStore() {
   >('plant');
   const [characterMakerOpen, setCharacterMakerOpen] = useState(false);
   const [characterMakerTargetAssetId, setCharacterMakerTargetAssetId] = useState<string | null>(null);
+  const [characterMakerStoryContext, setCharacterMakerStoryContext] =
+    useState<CharacterMakerStoryContext | null>(null);
   const [treeMakerOpen, setTreeMakerOpen] = useState(false);
   const [treeMakerTargetAssetId, setTreeMakerTargetAssetId] = useState<string | null>(null);
   const [treeMakerInitialSpecies, setTreeMakerInitialSpecies] = useState<TreeSpeciesType | null>(null);
@@ -621,10 +638,28 @@ export function useMakerStore() {
 
   const [past, setPast] = useState<HistorySnapshot[]>([]);
   const [future, setFuture] = useState<HistorySnapshot[]>([]);
+  const pastRef = useRef<HistorySnapshot[]>([]);
+  const futureRef = useRef<HistorySnapshot[]>([]);
 
   const isFirstPersistRef = useRef(true);
   const latestProjectsRef = useRef(projects);
   latestProjectsRef.current = projects;
+  const applyProjectsState = useCallback(
+    (updater: GameProject[] | ((prev: GameProject[]) => GameProject[])) => {
+      const prev = latestProjectsRef.current;
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (next === prev) return;
+      latestProjectsRef.current = next;
+      setProjects(next);
+    },
+    []
+  );
+  const clearHistory = useCallback(() => {
+    pastRef.current = [];
+    futureRef.current = [];
+    setPast([]);
+    setFuture([]);
+  }, []);
   const persistDirtyRef = useRef(false);
   const hasUserMutatedProjectsRef = useRef(false);
   const userClosedProjectRef = useRef(false);
@@ -694,7 +729,7 @@ export function useMakerStore() {
           } else {
             isFirstPersistRef.current = true;
           }
-          setProjects(migrated);
+          applyProjectsState(migrated);
           if (!userClosedProjectRef.current && migrated.length > 0) {
             setCurrentProjectID((prevId) => {
               const matched = prevId ? migrated.find((p) => p.id === prevId) : undefined;
@@ -718,7 +753,7 @@ export function useMakerStore() {
         }
 
         if (hasVaultData) {
-          setProjects((prev) => {
+          applyProjectsState((prev) => {
             let changed = false;
             const next = prev.map((p) => {
               const merged = mergeMotionVaultIntoProject(p, vault);
@@ -1075,7 +1110,7 @@ export function useMakerStore() {
   const syncedBluebirdProjectIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!idbHydrated || customAssets.length === 0) return;
-    setProjects((prev) => {
+    applyProjectsState((prev) => {
       let changed = false;
       const next = prev.map((proj) => {
         if (syncedBluebirdProjectIdsRef.current.has(proj.id)) return proj;
@@ -1103,7 +1138,7 @@ export function useMakerStore() {
       });
       return changed ? next : prev;
     });
-  }, [customAssets, idbHydrated]);
+  }, [applyProjectsState, customAssets, idbHydrated]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -1190,7 +1225,7 @@ export function useMakerStore() {
     if (!idbHydrated || !bundledDefaultCharacterId) return;
     const bundledMeta = customAssets.find((a) => a.id === bundledDefaultCharacterId);
     if (!bundledMeta) return;
-    setProjects((prev) => {
+    applyProjectsState((prev) => {
       let changed = false;
       const next = prev.map((proj) => {
         const baseScene = proj.storyScene ?? createDefaultStoryScene();
@@ -1206,7 +1241,7 @@ export function useMakerStore() {
       });
       return changed ? next : prev;
     });
-  }, [bundledDefaultCharacterId, customAssets, idbHydrated]);
+  }, [applyProjectsState, bundledDefaultCharacterId, customAssets, idbHydrated]);
 
   const markBundledDefaultCharacter = useCallback((assetId: string, signature: string) => {
     setBundledDefaultCharacterId(assetId);
@@ -1285,7 +1320,7 @@ export function useMakerStore() {
 
   const updateCustomAssetMeta = useCallback(async (meta: CustomAssetMeta) => {
     const latest = customAssetsRef.current.find((a) => a.id === meta.id);
-    const merged: CustomAssetMeta =
+    const baseMerged: CustomAssetMeta =
       latest && meta.rigSettings && latest.rigSettings
         ? {
             ...meta,
@@ -1295,6 +1330,10 @@ export function useMakerStore() {
             },
           }
         : meta;
+    const merged: CustomAssetMeta = {
+      ...baseMerged,
+      updatedAt: meta.updatedAt ?? new Date().toISOString(),
+    };
     customAssetsRef.current = customAssetsRef.current.map((a) => (a.id === merged.id ? merged : a));
     setCustomAssets((prev) => {
       const next = prev.map((a) => (a.id === merged.id ? merged : a));
@@ -1302,6 +1341,14 @@ export function useMakerStore() {
       return next;
     });
     await updateAssetMetaRecord(merged);
+    const proj =
+      latestProjectsRef.current.find((p) => p.id === currentProjectIDRef.current) ?? null;
+    const lvl = proj
+      ? proj.levels.find((l) => l.id === selectedLevelIDRef.current) ?? proj.levels[0] ?? null
+      : null;
+    if (proj?.storyScene && doesStorySceneContainCustomAsset(proj.storyScene, merged.id, proj, lvl)) {
+      setStorySyncNonce((n) => n + 1);
+    }
   }, []);
 
   const patchCustomAssetMeta = useCallback(
@@ -1351,6 +1398,7 @@ export function useMakerStore() {
       bushRecipe?: BushMakerRecipe;
       garmentConfig?: GarmentTailoringSpec;
       rigSettings?: CustomRigSettings;
+      sculptData?: import('../types/sculpt').SculptAssetData | null;
     }): Promise<CustomAssetMeta> => {
       const existingMeta = opts.existingAssetId
         ? customAssets.find((a) => a.id === opts.existingAssetId)
@@ -1377,6 +1425,7 @@ export function useMakerStore() {
         bushRecipe: opts.bushRecipe,
         garmentConfig: opts.garmentConfig ?? opts.objectRecipe?.garmentConfig,
         rigSettings: opts.rigSettings,
+        sculptData: opts.sculptData,
       });
       await saveAssetRecord(meta, buffer);
       if (meta.thumbnailDataUrl) {
@@ -1384,14 +1433,21 @@ export function useMakerStore() {
       }
       setCustomAssets((prev) => {
         const idx = prev.findIndex((a) => a.id === meta.id);
-        if (idx >= 0) {
-          return prev.map((a) => (a.id === meta.id ? meta : a));
-        }
-        return [meta, ...prev];
+        const next =
+          idx >= 0 ? prev.map((a) => (a.id === meta.id ? meta : a)) : [meta, ...prev];
+        customAssetsRef.current = next;
+        return next;
       });
+      const proj = latestProjectsRef.current.find((p) => p.id === currentProjectID) ?? null;
+      const lvl = proj
+        ? proj.levels.find((l) => l.id === selectedLevelID) ?? proj.levels[0] ?? null
+        : null;
+      if (proj?.storyScene && doesStorySceneContainCustomAsset(proj.storyScene, meta.id, proj, lvl)) {
+        setStorySyncNonce((n) => n + 1);
+      }
       return meta;
     },
-    [customAssets]
+    [currentProjectID, customAssets, selectedLevelID]
   );
 
   const toggleFavoriteCustomAsset = useCallback(
@@ -1538,63 +1594,75 @@ export function useMakerStore() {
       const coalesceKey = typeof recordUndo === 'object' ? recordUndo.coalesceKey : undefined;
       const coalesceWindowMs =
         typeof recordUndo === 'object' ? recordUndo.coalesceWindowMs ?? 600 : 600;
+      const prev = latestProjectsRef.current;
+      const next = measureStateUpdate(`commit:${label}`, () => mutator(prev));
+      if (next === prev) return;
       hasUserMutatedProjectsRef.current = true;
-      setProjects((prev) => {
-        const next = measureStateUpdate(`commit:${label}`, () => mutator(prev));
-        if (next === prev) return prev;
-        if (shouldRecord) {
-          const now = Date.now();
-          setPast((h) => {
-            const top = h[h.length - 1];
-            if (
-              coalesceKey &&
-              top &&
-              top.coalesceKey === coalesceKey &&
-              typeof top.recordedAtMs === 'number' &&
-              now - top.recordedAtMs <= coalesceWindowMs
-            ) {
-              return [...h.slice(0, -1), { ...top, label, recordedAtMs: now }];
-            }
-            return [
-              ...h.slice(-(MAX_UNDO_HISTORY - 1)),
-              { label, projects: prev, coalesceKey, recordedAtMs: now },
-            ];
-          });
-          setFuture([]);
-        }
-        return next;
-      });
+      latestProjectsRef.current = next;
+      setProjects(next);
+      if (shouldRecord) {
+        const now = Date.now();
+        const h = pastRef.current;
+        const top = h[h.length - 1];
+        const nextPast =
+          coalesceKey &&
+          top &&
+          top.coalesceKey === coalesceKey &&
+          typeof top.recordedAtMs === 'number' &&
+          now - top.recordedAtMs <= coalesceWindowMs
+            ? [...h.slice(0, -1), { ...top, label, recordedAtMs: now }]
+            : [
+                ...h.slice(-(MAX_UNDO_HISTORY - 1)),
+                { label, projects: prev, coalesceKey, recordedAtMs: now },
+              ];
+        pastRef.current = nextPast;
+        futureRef.current = [];
+        setPast(nextPast);
+        setFuture([]);
+      }
     },
     []
   );
 
   const undo = useCallback(() => {
     measureStateUpdate('undo', () => {
-      setPast((prevPast) => {
-        if (prevPast.length === 0) return prevPast;
-        const last = prevPast[prevPast.length - 1];
-        hasUserMutatedProjectsRef.current = true;
-        setProjects((curr) => {
-          setFuture((f) => [{ label: last.label, projects: curr }, ...f.slice(0, MAX_UNDO_HISTORY - 1)]);
-          return last.projects;
-        });
-        return prevPast.slice(0, -1);
-      });
+      const prevPast = pastRef.current;
+      if (prevPast.length === 0) return;
+      const last = prevPast[prevPast.length - 1];
+      const curr = latestProjectsRef.current;
+      const nextPast = prevPast.slice(0, -1);
+      const nextFuture = [
+        { label: last.label, projects: curr },
+        ...futureRef.current.slice(0, MAX_UNDO_HISTORY - 1),
+      ];
+      hasUserMutatedProjectsRef.current = true;
+      latestProjectsRef.current = last.projects;
+      pastRef.current = nextPast;
+      futureRef.current = nextFuture;
+      setProjects(last.projects);
+      setPast(nextPast);
+      setFuture(nextFuture);
     });
   }, []);
 
   const redo = useCallback(() => {
     measureStateUpdate('redo', () => {
-      setFuture((prevFuture) => {
-        if (prevFuture.length === 0) return prevFuture;
-        const next = prevFuture[0];
-        hasUserMutatedProjectsRef.current = true;
-        setProjects((curr) => {
-          setPast((p) => [...p.slice(-(MAX_UNDO_HISTORY - 1)), { label: next.label, projects: curr }]);
-          return next.projects;
-        });
-        return prevFuture.slice(1);
-      });
+      const prevFuture = futureRef.current;
+      if (prevFuture.length === 0) return;
+      const nextSnap = prevFuture[0];
+      const curr = latestProjectsRef.current;
+      const nextFuture = prevFuture.slice(1);
+      const nextPast = [
+        ...pastRef.current.slice(-(MAX_UNDO_HISTORY - 1)),
+        { label: nextSnap.label, projects: curr },
+      ];
+      hasUserMutatedProjectsRef.current = true;
+      latestProjectsRef.current = nextSnap.projects;
+      pastRef.current = nextPast;
+      futureRef.current = nextFuture;
+      setProjects(nextSnap.projects);
+      setPast(nextPast);
+      setFuture(nextFuture);
     });
   }, []);
 
@@ -1618,10 +1686,9 @@ export function useMakerStore() {
       setActiveWorldDomain(initScope.ready && initScope.regionCode !== null ? 'mountains' : 'select');
       setPlayerTelemetry(null);
       setSelectedTab('story');
-      setPast([]);
-      setFuture([]);
+      clearHistory();
     },
-    [projects]
+    [clearHistory, projects]
   );
 
   const closeProject = useCallback(() => {
@@ -1630,9 +1697,8 @@ export function useMakerStore() {
     setIsPlaying(false);
     setPlayFromPoint(null);
     setPlayerTelemetry(null);
-    setPast([]);
-    setFuture([]);
-  }, []);
+    clearHistory();
+  }, [clearHistory]);
 
   const createProject = useCallback((name: string, template: GameTemplate) => {
     userClosedProjectRef.current = false;
@@ -1684,7 +1750,7 @@ export function useMakerStore() {
         : baseNext;
     const firstLevel = next.levels[0] ?? null;
     const initScope = getInitialOpenWorldLandScope(next);
-    setProjects((prev) => [next, ...prev]);
+    applyProjectsState((prev) => [next, ...prev]);
     setCurrentProjectID(next.id);
     setSelectedLevelID(firstLevel?.id ?? null);
     setSelectedEntityID(firstLevel?.entities[0]?.id ?? null);
@@ -1698,13 +1764,12 @@ export function useMakerStore() {
     setPlayerTelemetry(null);
     setSelectedTab('story');
     setShowingNewGame(false);
-    setPast([]);
-    setFuture([]);
-  }, []);
+    clearHistory();
+  }, [applyProjectsState, clearHistory]);
 
   const duplicateProject = useCallback((id: string) => {
     hasUserMutatedProjectsRef.current = true;
-    setProjects((prev) =>
+    applyProjectsState((prev) =>
       measureStateUpdate('duplicateProject', () => {
         const src = prev.find((p) => p.id === id);
         if (!src) return prev;
@@ -1718,17 +1783,18 @@ export function useMakerStore() {
         return [copy, ...prev];
       })
     );
-  }, []);
+  }, [applyProjectsState]);
 
   const deleteProject = useCallback(
     (id: string) => {
       hasUserMutatedProjectsRef.current = true;
-      setProjects((prev) => prev.filter((p) => p.id !== id));
+      applyProjectsState((prev) => prev.filter((p) => p.id !== id));
       if (currentProjectID === id) {
         setCurrentProjectID(null);
+        clearHistory();
       }
     },
-    [currentProjectID]
+    [applyProjectsState, clearHistory, currentProjectID]
   );
 
   const updateProject = useCallback(
@@ -1742,12 +1808,17 @@ export function useMakerStore() {
       if (!currentProjectID) return;
       commit(
         undoLabel,
-        (prev) =>
-          prev.map((p) =>
-            p.id === currentProjectID
-              ? { ...updater(p), updatedAt: new Date().toISOString() }
-              : p
-          ),
+        (prev) => {
+          let changed = false;
+          const next = prev.map((p) => {
+            if (p.id !== currentProjectID) return p;
+            const updated = updater(p);
+            if (updated === p) return p;
+            changed = true;
+            return { ...updated, updatedAt: new Date().toISOString() };
+          });
+          return changed ? next : prev;
+        },
         recordUndo
       );
     },
@@ -2022,6 +2093,8 @@ export function useMakerStore() {
           | 'aiStance'
           | 'aiEnergy'
           | 'aiCatalogedAt'
+          | 'isFavorite'
+          | 'isArchived'
         >
       >
     ) => {
@@ -4943,11 +5016,12 @@ export function useMakerStore() {
           sharedBy: parsed.sharedBy || proj.sharedBy || 'Imported',
         });
         hasUserMutatedProjectsRef.current = true;
-        setProjects((prev) => [imported, ...prev]);
+        applyProjectsState((prev) => [imported, ...prev]);
         setCurrentProjectID(imported.id);
         setSelectedLevelID(imported.levels[0]?.id ?? null);
         setSelectedEntityID(imported.levels[0]?.entities[0]?.id ?? null);
         setSelectedTab('world');
+        clearHistory();
         return { ok: true };
       } catch {
         return { ok: false, error: 'Could not read that project file.' };
@@ -5365,14 +5439,13 @@ export function useMakerStore() {
               updatedAt: new Date().toISOString(),
             };
             hasUserMutatedProjectsRef.current = true;
-            setProjects((prev) => [opened, ...prev]);
+            applyProjectsState((prev) => [opened, ...prev]);
             setCurrentProjectID(opened.id);
             setSelectedLevelID(opened.levels[0]?.id ?? null);
             setSelectedEntityID(opened.levels[0]?.entities[0]?.id ?? null);
             setSelectedWidgetID(opened.hud?.widgets?.[0]?.id ?? null);
             setSelectedTab('world');
-            setPast([]);
-            setFuture([]);
+            clearHistory();
             return { ok: true, message: `Opened "${preset.name}" as a new game.` };
           }
           const preservedId = currentProjectID;
@@ -6270,14 +6343,110 @@ export function useMakerStore() {
     setCharacterMakerOpen,
     characterMakerTargetAssetId,
     setCharacterMakerTargetAssetId,
-    openCharacterMaker: (assetId?: string) => {
+    characterMakerStoryContext,
+    openCharacterMaker: (assetId?: string, storyContext?: CharacterMakerStoryContext | null) => {
       setCharacterMakerTargetAssetId(assetId ?? null);
+      setCharacterMakerStoryContext(storyContext ?? null);
       setShowingAssetVault(false);
       setObjectMakerOpen(false);
       setPlantMakerOpen(false);
       setTreeMakerOpen(false);
       setSculptStudioOpen(false);
       setCharacterMakerOpen(true);
+    },
+    closeCharacterMaker: () => {
+      setCharacterMakerOpen(false);
+      setCharacterMakerStoryContext(null);
+    },
+    syncCharacterToStory: (opts: {
+      assetId: string;
+      assetName: string;
+      storyContext?: CharacterMakerStoryContext | null;
+      recordUndo?: boolean;
+    }) => {
+      const ctx = opts.storyContext ?? characterMakerStoryContext;
+      const assets = customAssetsRef.current;
+      const proj = latestProjectsRef.current.find((p) => p.id === currentProjectID) ?? null;
+      if (proj) {
+        flushImmediateNextRef.current = true;
+        updateProject(
+          `sync ${opts.assetName} to Story`,
+          (p) => {
+            let nextProject = p;
+            if (ctx?.isBuiltInHero && p.heroCustomAssetId !== opts.assetId) {
+              nextProject = {
+                ...nextProject,
+                heroCustomAssetId: opts.assetId,
+              };
+            }
+            if (ctx?.entityId) {
+              nextProject = {
+                ...nextProject,
+                levels: nextProject.levels.map((lvl) => ({
+                  ...lvl,
+                  entities: lvl.entities.map((ent) =>
+                    ent.id === ctx.entityId
+                      ? { ...ent, name: opts.assetName, customAssetId: opts.assetId }
+                      : ent
+                  ),
+                })),
+              };
+            }
+            if (nextProject.storyScene) {
+              const targetLevel =
+                nextProject.levels.find((l) => l.id === selectedLevelID) ??
+                nextProject.levels[0] ??
+                null;
+              const syncedMeta = assets.find((a) => a.id === opts.assetId);
+              const updatedItems = nextProject.storyScene.items.map((it) => {
+                if (!ctx || it.id !== ctx.storyItemId) return it;
+                const keepBuiltIn =
+                  ctx.isBuiltInHero || it.actorTarget?.kind === 'builtInHero';
+                if (keepBuiltIn) {
+                  return {
+                    ...it,
+                    name: opts.assetName,
+                    sculptData: syncedMeta?.sculptData,
+                  };
+                }
+                return {
+                  ...it,
+                  name: opts.assetName,
+                  sculptData: syncedMeta?.sculptData,
+                  actorTarget: {
+                    kind: 'customAsset' as const,
+                    category: it.actorTarget?.category ?? 'hero',
+                    assetId: opts.assetId,
+                    label: opts.assetName,
+                  },
+                };
+              });
+              const baseScene = {
+                ...nextProject.storyScene,
+                items: updatedItems,
+              };
+              const synced = syncStorySceneWithProjectAndWorld({
+                scene: baseScene,
+                project: nextProject,
+                level: targetLevel,
+                customAssets: assets,
+                filterAssetIds: new Set([opts.assetId]),
+                syncWorldTerrain: false,
+                bridge: storyWorldBridgeRef.current,
+              });
+              nextProject = {
+                ...nextProject,
+                storyScene: synced.nextScene,
+              };
+            }
+            return nextProject;
+          },
+          opts.recordUndo ?? true
+        );
+      } else {
+        flushProjectsToStorage(true);
+      }
+      setStorySyncNonce((n) => n + 1);
     },
     treeMakerOpen,
     setTreeMakerOpen,

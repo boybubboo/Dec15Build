@@ -24,6 +24,7 @@ export type SculptHelpId =
   | 'silhouetteMode'
   | 'detailMode'
   | 'shadingMode'
+  | 'clayPreview'
   | 'importStory'
   | 'syncStory'
   | 'exportGlb'
@@ -254,6 +255,15 @@ export const SCULPT_TOOL_HELP: Record<SculptHelpId, SculptToolHelpEntry> = {
       'Cycles between Shaded (clean lighting), Shaded + Wire (subtle mesh lines laid over lit clay), and Wireframe Only to check how much polygon resolution you have.',
     tip: 'Press W repeatedly to compare lighting and topology side by side as you sculpt.',
     accent: 'sky',
+  },
+  clayPreview: {
+    title: 'Clay / Textured Surface Preview',
+    tag: 'Viewport Display',
+    shortcut: 'C',
+    summary:
+      'Temporarily coats your character in smooth, neutral studio clay so surface contours, cheeks, and wrinkles are easy to read without distracting colors or patterns.',
+    tip: 'Your original textures are never altered—click Textured (or press C) anytime to switch straight back.',
+    accent: 'gold',
   },
   importStory: {
     title: 'Import from Story Mode',

@@ -91,7 +91,7 @@ function shouldSkipMeshForSculpt(mesh: THREE.Mesh): boolean {
 
 /**
  * Builds welded spatial vertex adjacency lists so `Smooth` works smoothly even
- * across UV-split seam vertices without cracking UV seams open.
+ * across non-indexed triangles and UV-split seam vertices without cracking UV seams open.
  */
 export function buildVertexAdjacency(geo: THREE.BufferGeometry): number[][] {
   const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -113,7 +113,29 @@ export function buildVertexAdjacency(geo: THREE.BufferGeometry): number[][] {
     }
   }
 
-  return sets.map((s) => Array.from(s));
+  // Merge neighbor sets across coincident spatial vertices (UV seams & non-indexed GLB meshes)
+  const arr = pos.array as Float32Array;
+  const result: number[][] = sets.map((s) => Array.from(s));
+  if (arr.length >= vCount * 3) {
+    const coincident = buildCoincidentGroups(arr);
+    coincident.forEach((group) => {
+      if (group.length < 2 || group.length > 64) return;
+      const groupSet = new Set<number>(group);
+      const merged = new Set<number>();
+      for (let g = 0; g < group.length; g++) {
+        const s = sets[group[g]];
+        s.forEach((nb) => {
+          if (!groupSet.has(nb)) merged.add(nb);
+        });
+      }
+      const shared = Array.from(merged);
+      for (let g = 0; g < group.length; g++) {
+        result[group[g]] = shared;
+      }
+    });
+  }
+
+  return result;
 }
 
 /**
@@ -136,6 +158,141 @@ function buildCoincidentGroups(positions: Float32Array): Map<string, number[]> {
 }
 
 /**
+ * Builds smoothing weld groups from coincident rest vertices whose normals agree within
+ * `minDot`. Preserves intentional hard creases while welding smooth organic surfaces
+ * across UV seams and non-indexed GLB triangles so sculpting never looks blocky/faceted.
+ */
+function buildSmoothWeldGroups(
+  positions: Float32Array,
+  normals: Float32Array,
+  minDot = 0.65
+): number[][] {
+  const coincident = buildCoincidentGroups(positions);
+  const groups: number[][] = [];
+
+  coincident.forEach((bucket) => {
+    if (bucket.length < 2 || bucket.length > 128) return;
+    const clusters: { indices: number[]; nx: number; ny: number; nz: number }[] = [];
+
+    for (let b = 0; b < bucket.length; b++) {
+      const vi = bucket[b];
+      const i3 = vi * 3;
+      const nx = normals[i3];
+      const ny = normals[i3 + 1];
+      const nz = normals[i3 + 2];
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      const ux = nx / nl;
+      const uy = ny / nl;
+      const uz = nz / nl;
+
+      let matched = false;
+      for (let c = 0; c < clusters.length; c++) {
+        const cl = clusters[c];
+        const clLen = Math.hypot(cl.nx, cl.ny, cl.nz) || 1;
+        const dot = (ux * cl.nx + uy * cl.ny + uz * cl.nz) / clLen;
+        if (dot >= minDot) {
+          cl.indices.push(vi);
+          cl.nx += ux;
+          cl.ny += uy;
+          cl.nz += uz;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        clusters.push({ indices: [vi], nx: ux, ny: uy, nz: uz });
+      }
+    }
+
+    for (let c = 0; c < clusters.length; c++) {
+      if (clusters[c].indices.length >= 2) {
+        groups.push(clusters[c].indices);
+      }
+    }
+  });
+
+  return groups;
+}
+
+/**
+ * Recomputes smooth vertex normals and averages them across welded smoothing groups
+ * (UV seams and non-indexed triangles) so sculpted GLB characters stay buttery smooth
+ * instead of turning flat-shaded/blocky.
+ */
+export function recomputeSmoothSculptNormals(geo: THREE.BufferGeometry): void {
+  geo.computeVertexNormals();
+
+  const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
+  const norm = geo.attributes.normal as THREE.BufferAttribute | undefined;
+  if (!pos || !norm) return;
+
+  let groups = geo.userData.__sculptSmoothWeldGroups as number[][] | undefined;
+  if (!groups) {
+    const posArr = pos.array as Float32Array;
+    const normArr = norm.array as Float32Array;
+    if (posArr.length >= pos.count * 3 && normArr.length >= norm.count * 3) {
+      groups = buildSmoothWeldGroups(posArr, normArr, 0.45);
+      geo.userData.__sculptSmoothWeldGroups = groups;
+    } else {
+      return;
+    }
+  }
+
+  if (groups.length === 0) return;
+
+  const arr = norm.array as Float32Array;
+  for (let g = 0; g < groups.length; g++) {
+    const grp = groups[g];
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (let k = 0; k < grp.length; k++) {
+      const i3 = grp[k] * 3;
+      sx += arr[i3];
+      sy += arr[i3 + 1];
+      sz += arr[i3 + 2];
+    }
+    const len = Math.hypot(sx, sy, sz);
+    if (len > 1e-8) {
+      const inv = 1 / len;
+      const ux = sx * inv;
+      const uy = sy * inv;
+      const uz = sz * inv;
+      for (let k = 0; k < grp.length; k++) {
+        const i3 = grp[k] * 3;
+        arr[i3] = ux;
+        arr[i3 + 1] = uy;
+        arr[i3 + 2] = uz;
+      }
+    }
+  }
+  norm.needsUpdate = true;
+}
+
+function ensureFloat32Vec3Attribute(
+  geo: THREE.BufferGeometry,
+  name: 'position' | 'normal'
+): THREE.BufferAttribute {
+  const attr = geo.attributes[name] as THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+  if (
+    attr instanceof THREE.BufferAttribute &&
+    attr.array instanceof Float32Array &&
+    attr.itemSize === 3
+  ) {
+    return attr;
+  }
+  const out = new Float32Array(attr.count * 3);
+  for (let i = 0; i < attr.count; i++) {
+    out[i * 3] = attr.getX(i);
+    out[i * 3 + 1] = attr.getY(i);
+    out[i * 3 + 2] = attr.getZ(i);
+  }
+  const next = new THREE.BufferAttribute(out, 3);
+  geo.setAttribute(name, next);
+  return next;
+}
+
+/**
  * Collects sculptable meshes under a 3D root and clones their geometry ONLY inside
  * Sculpt Studio so edits never mutate shared cached geometries in place.
  */
@@ -155,13 +312,20 @@ export function collectSculptableMeshes(
       obj.userData.__sculptClonedGeo = true;
     }
     const geo = obj.geometry;
+    const pos = ensureFloat32Vec3Attribute(geo, 'position');
     if (!geo.attributes.normal) {
-      geo.computeVertexNormals();
+      recomputeSmoothSculptNormals(geo);
     }
-    const pos = geo.attributes.position as THREE.BufferAttribute;
-    const norm = geo.attributes.normal as THREE.BufferAttribute;
+    const norm = ensureFloat32Vec3Attribute(geo, 'normal');
     const restPositions = new Float32Array(pos.array as ArrayLike<number>);
     const restNormals = new Float32Array(norm.array as ArrayLike<number>);
+    if (!geo.userData.__sculptSmoothWeldGroups) {
+      geo.userData.__sculptSmoothWeldGroups = buildSmoothWeldGroups(
+        restPositions,
+        restNormals,
+        0.65
+      );
+    }
     const key = obj.userData.__sculptMeshKey || safeMeshKey(obj, idx);
     obj.userData.__sculptMeshKey = key;
     entries.push({
@@ -390,10 +554,10 @@ export function applySculptBrushStroke(
     }
   }
 
-  // Keep coincident UV-seam vertices glued together so textured meshes never crack open
+  // Keep coincident UV-seam vertices glued together with smooth welded shading
   if (touched > 0) {
     pos.needsUpdate = true;
-    geo.computeVertexNormals();
+    recomputeSmoothSculptNormals(geo);
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
   }
@@ -447,6 +611,7 @@ export function applyDeltaToMeshEntry(
   arr.set(entry.restPositions);
   entry.offsets.fill(0);
 
+  let hasAppliedDelta = false;
   if (delta && delta.vertexCount === Math.floor(entry.restPositions.length / 3) && strength > 0.0001) {
     for (let k = 0; k < delta.indices.length; k++) {
       const vi = delta.indices[k];
@@ -454,6 +619,9 @@ export function applyDeltaToMeshEntry(
       const ox = delta.offsets[k * 3] * strength;
       const oy = delta.offsets[k * 3 + 1] * strength;
       const oz = delta.offsets[k * 3 + 2] * strength;
+      if (Math.abs(ox) > 1e-6 || Math.abs(oy) > 1e-6 || Math.abs(oz) > 1e-6) {
+        hasAppliedDelta = true;
+      }
       arr[vi * 3] += ox;
       arr[vi * 3 + 1] += oy;
       arr[vi * 3 + 2] += oz;
@@ -464,7 +632,19 @@ export function applyDeltaToMeshEntry(
   }
 
   pos.needsUpdate = true;
-  entry.mesh.geometry.computeVertexNormals();
+  const normAttr = entry.mesh.geometry.attributes.normal as THREE.BufferAttribute | undefined;
+  if (
+    !hasAppliedDelta &&
+    normAttr &&
+    normAttr.array instanceof Float32Array &&
+    normAttr.array.length === entry.restNormals.length
+  ) {
+    // Preserve exact original authored smooth normals when no sculpt deltas are active
+    normAttr.array.set(entry.restNormals);
+    normAttr.needsUpdate = true;
+  } else {
+    recomputeSmoothSculptNormals(entry.mesh.geometry);
+  }
   entry.mesh.geometry.computeBoundingBox();
   entry.mesh.geometry.computeBoundingSphere();
 }
@@ -668,7 +848,7 @@ export function applyStaticMeshExtrude(
   if (srcCol && outCol.length === outPos.length) {
     nextGeo.setAttribute('color', new THREE.Float32BufferAttribute(outCol, 3));
   }
-  nextGeo.computeVertexNormals();
+  recomputeSmoothSculptNormals(nextGeo);
   nextGeo.computeBoundingBox();
   nextGeo.computeBoundingSphere();
 
@@ -787,6 +967,21 @@ export function subdivideGeometryMidpoint(
 
     cur.dispose();
     cur = next;
+  }
+
+  const finalPos = cur.attributes.position as THREE.BufferAttribute | undefined;
+  const finalNorm = cur.attributes.normal as THREE.BufferAttribute | undefined;
+  if (
+    finalPos &&
+    finalNorm &&
+    finalPos.array instanceof Float32Array &&
+    finalNorm.array instanceof Float32Array
+  ) {
+    cur.userData.__sculptSmoothWeldGroups = buildSmoothWeldGroups(
+      finalPos.array,
+      finalNorm.array,
+      0.65
+    );
   }
 
   return cur;
@@ -1110,8 +1305,9 @@ export function applyNormalMapDataUrlToMesh(
   loader.load(dataUrl, (tex) => {
     tex.colorSpace = THREE.NoColorSpace;
     tex.flipY = true;
-    if (renderer) {
-      tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    const cap = (renderer as { capabilities?: { getMaxAnisotropy?: () => number } } | undefined)?.capabilities;
+    if (cap && typeof cap.getMaxAnisotropy === 'function') {
+      tex.anisotropy = cap.getMaxAnisotropy();
     }
     if (mat.userData.__sculptNormalTex) {
       (mat.userData.__sculptNormalTex as THREE.Texture).dispose();
@@ -1121,6 +1317,34 @@ export function applyNormalMapDataUrlToMesh(
     mat.normalScale.set(1.15, 1.15);
     mat.needsUpdate = true;
   });
+}
+
+/**
+ * Deep-clones a `SculptAssetData` object safely for undo/redo snapshots and state isolation.
+ */
+export function cloneSculptAssetData(
+  data: SculptAssetData | null | undefined
+): SculptAssetData | null {
+  if (!data) return null;
+  const deltas: Record<string, SculptMeshDelta> = {};
+  for (const [k, d] of Object.entries(data.deltas ?? {})) {
+    deltas[k] = {
+      vertexCount: d.vertexCount,
+      indices: d.indices.slice(),
+      offsets: d.offsets.slice(),
+    };
+  }
+  return {
+    version: 1,
+    targetKind: data.targetKind,
+    layerVisible: data.layerVisible ?? true,
+    layerStrength: data.layerStrength ?? 1,
+    deltas,
+    normalMaps: { ...(data.normalMaps ?? {}) },
+    extrudeOps: data.extrudeOps ? data.extrudeOps.map((o) => ({ ...o })) : undefined,
+    bakedSubdivLevel: data.bakedSubdivLevel,
+    updatedAt: data.updatedAt,
+  };
 }
 
 /**

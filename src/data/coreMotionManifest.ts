@@ -1911,16 +1911,18 @@ export function buildCoreMotionPromptCatalog(
         .filter((id): id is string => Boolean(id))
     );
     const enriched = customLibrary
-      .filter((p) => p && (p.keyframes?.length ?? 0) > 0)
+      .filter((p) => p && !p.isArchived && (p.keyframes?.length ?? 0) > 0)
       .map((p) =>
         p.aiCatalogedAt && p.coreCategory && p.aiActionRole
           ? p
           : classifyMotionPresetDeterministically(p)
       );
-    // Prioritize extra/variant clips first, then remaining bound custom clips if space remains
+    const byFavoriteThenOrder = (a: CustomMotionPreset, b: CustomMotionPreset) =>
+      Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite));
+    // Prioritize starred extra clips first, then remaining extra clips, then bound custom clips
     const prioritized = [
-      ...enriched.filter((p) => !boundPresetIds.has(p.id)),
-      ...enriched.filter((p) => boundPresetIds.has(p.id)),
+      ...enriched.filter((p) => !boundPresetIds.has(p.id)).sort(byFavoriteThenOrder),
+      ...enriched.filter((p) => boundPresetIds.has(p.id)).sort(byFavoriteThenOrder),
     ].slice(0, 90);
 
     if (prioritized.length > 0) {

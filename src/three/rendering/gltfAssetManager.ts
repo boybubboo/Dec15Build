@@ -957,6 +957,7 @@ export async function registerGeneratedGlbAsset(opts: {
   bushRecipe?: BushMakerRecipe;
   garmentConfig?: GarmentTailoringSpec;
   rigSettings?: CustomRigSettings;
+  sculptData?: import('../../types/sculpt').SculptAssetData | null;
 }): Promise<{ meta: CustomAssetMeta; buffer: ArrayBuffer }> {
   const gltf = await loader.parseAsync(opts.buffer, '');
   const cached = prepareGLTFScene(gltf, opts.category);
@@ -1056,7 +1057,12 @@ export async function registerGeneratedGlbAsset(opts: {
     flowerRecipe: opts.flowerRecipe ?? opts.existingMeta?.flowerRecipe,
     bushRecipe: opts.bushRecipe ?? opts.existingMeta?.bushRecipe,
     garmentConfig: opts.garmentConfig ?? opts.objectRecipe?.garmentConfig ?? opts.existingMeta?.garmentConfig,
+    sculptData:
+      opts.sculptData !== undefined
+        ? opts.sculptData ?? undefined
+        : opts.existingMeta?.sculptData,
     createdAt: opts.existingMeta?.createdAt ?? new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
   };
 
   if (isStorybookAnimalMeta(meta)) {

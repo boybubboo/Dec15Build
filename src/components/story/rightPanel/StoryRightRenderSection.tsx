@@ -973,6 +973,23 @@ export const StoryRightRenderSection: React.FC<StoryRightRenderSectionProps> = (
                     step={0.04}
                     onChange={(depthMistDensity) => patchCinema({ depthMistDensity })}
                   />
+                  <SliderNumericPair
+                    label="Near Clear Zone"
+                    value={cinema.depthMistNearStart ?? 3.2}
+                    min={0}
+                    max={18}
+                    step={0.2}
+                    unit="m"
+                    onChange={(depthMistNearStart) => patchCinema({ depthMistNearStart })}
+                  />
+                  <SliderNumericPair
+                    label="Backdrop Falloff"
+                    value={cinema.depthMistFalloff ?? 1.0}
+                    min={0.25}
+                    max={2.0}
+                    step={0.05}
+                    onChange={(depthMistFalloff) => patchCinema({ depthMistFalloff })}
+                  />
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
                       Mist Tone

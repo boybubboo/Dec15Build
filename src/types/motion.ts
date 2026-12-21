@@ -855,6 +855,10 @@ export interface CustomMotionPreset {
   aiEnergy?: number;
   /** ISO timestamp when this clip was last cataloged/sorted */
   aiCatalogedAt?: string;
+  /** User favorite star for pinning go-to takes */
+  isFavorite?: boolean;
+  /** Soft-archived flag to hide duplicates or test takes from active dropdowns and AI selection */
+  isArchived?: boolean;
 }
 
 export type MotionAiActionRole =

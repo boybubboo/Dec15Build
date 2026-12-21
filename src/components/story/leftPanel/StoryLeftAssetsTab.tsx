@@ -8,6 +8,7 @@ import {
   Music,
   Plus,
   Search,
+  Star,
   Upload,
   User,
 } from 'lucide-react';
@@ -196,6 +197,7 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
   const [animCategoryFilter, setAnimCategoryFilter] = useState<'all' | CoreMotionCategoryId>('all');
   const [animMoodFilter, setAnimMoodFilter] = useState<string>('all');
   const [animCreatorFilter, setAnimCreatorFilter] = useState<AnimCreatorFilter>('all');
+  const [animStarredOnly, setAnimStarredOnly] = useState<boolean>(false);
   const [generalSourceFilter, setGeneralSourceFilter] = useState<'all' | 'native' | 'imported'>('all');
   const [animImportStatus, setAnimImportStatus] = useState<string | null>(null);
   const [isImportingAnim, setIsImportingAnim] = useState(false);
@@ -256,6 +258,7 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
     const items: StoryAssetPreviewTarget[] = [];
 
     const pushPreset = (preset: CustomMotionPreset, sourceAssetId?: string) => {
+      if (preset.isArchived) return;
       if (seen.has(preset.id)) return;
       seen.add(preset.id);
       const formatBadge = resolveAnimationFormatBadge(preset);
@@ -306,13 +309,15 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
       pushPreset(p);
     }
 
-    // Custom / Imported / Mixamo / Mixed animations first (most recently updated), then Native catalog
+    // Custom / Imported / Mixamo / Mixed animations first (starred first, then recently updated), then Native catalog
     return items.sort((a, b) => {
       if (a.kind !== 'animation' || b.kind !== 'animation') return 0;
       const aImp = a.formatBadge !== 'NATIVE' ? 0 : 1;
       const bImp = b.formatBadge !== 'NATIVE' ? 0 : 1;
       if (aImp !== bImp) return aImp - bImp;
       if (aImp === 0) {
+        const favDiff = Number(Boolean(b.preset.isFavorite)) - Number(Boolean(a.preset.isFavorite));
+        if (favDiff !== 0) return favDiff;
         return (b.preset.updatedAt ?? '').localeCompare(a.preset.updatedAt ?? '');
       }
       return 0;
@@ -388,6 +393,11 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
     }
 
     if (assetTab === 'animation') {
+      if (animStarredOnly) {
+        pool = pool.filter(
+          (item) => item.kind === 'animation' && Boolean(item.preset.isFavorite)
+        );
+      }
       if (animMoodFilter !== 'all') {
         pool = pool.filter(
           (item) =>
@@ -445,6 +455,7 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
     assetTab,
     assetQuery,
     animCategoryFilter,
+    animStarredOnly,
     animMoodFilter,
     animCreatorFilter,
     generalSourceFilter,
@@ -455,6 +466,13 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
     audioAssets,
     importAssets,
   ]);
+
+  const starredAnimCount = useMemo(
+    () =>
+      animationAssets.filter((item) => item.kind === 'animation' && Boolean(item.preset.isFavorite))
+        .length,
+    [animationAssets]
+  );
 
   const availableAnimMoods = useMemo(() => {
     const counts = new Map<string, number>();
@@ -674,6 +692,21 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
                     {cf.label}
                   </button>
                 ))}
+                {(starredAnimCount > 0 || animStarredOnly) && (
+                  <button
+                    type="button"
+                    onClick={() => setAnimStarredOnly((v) => !v)}
+                    aria-pressed={animStarredOnly}
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border inline-flex items-center gap-1 whitespace-nowrap tabular-nums transition-colors ${
+                      animStarredOnly
+                        ? 'bg-[#F3C454] text-[#171C18] border-[#171C18] font-black'
+                        : 'bg-[#102017] text-[#F3C454] border-[#365B43]/80 hover:border-[#F3C454]'
+                    }`}
+                  >
+                    <Star size={9} className="fill-current" />
+                    <span>Starred ({starredAnimCount})</span>
+                  </button>
+                )}
               </div>
               {availableAnimMoods.length > 0 && (
                 <select
@@ -907,6 +940,34 @@ export const StoryLeftAssetsTab: React.FC<StoryLeftAssetsTabProps> = ({
                     >
                       <Box size={24} />
                     </div>
+                  )}
+
+                  {asset.kind === 'animation' && asset.formatBadge !== 'NATIVE' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        store.updateMotionPresetMeta(asset.preset.id, {
+                          isFavorite: !asset.preset.isFavorite,
+                        });
+                      }}
+                      aria-label={
+                        asset.preset.isFavorite ? `Unstar ${asset.name}` : `Star ${asset.name}`
+                      }
+                      aria-pressed={Boolean(asset.preset.isFavorite)}
+                      title={
+                        asset.preset.isFavorite
+                          ? 'Starred take — click to unstar'
+                          : 'Star as go-to take'
+                      }
+                      className={`absolute top-1.5 left-1.5 w-6 h-6 rounded-lg border flex items-center justify-center shadow transition-opacity ${
+                        asset.preset.isFavorite
+                          ? 'opacity-100 bg-[#F3C454] border-[#171C18] text-[#171C18]'
+                          : 'opacity-0 group-hover:opacity-100 focus:opacity-100 bg-[#0A1F13]/85 border-[#365B43] text-[#F3C454]'
+                      }`}
+                    >
+                      <Star size={11} className={asset.preset.isFavorite ? 'fill-current' : undefined} />
+                    </button>
                   )}
 
                   {!isPickingMixSlotB && (

@@ -396,17 +396,27 @@ export interface CharacterSurfaceCoatConfig {
   earFurDensityScale?: number;
   /** Dedicated Inner ear fur toggle (default false - bare/smooth inner ear) */
   innerEarFurEnabled?: boolean;
-  /** Painted 3D rest-space Fur Density Map brush stamps (add/thin coverage locally) */
+  /** Automatically flatten & trim body fur underneath worn clothing so fur doesn't poke through outfits (default true) */
+  autoTuckUnderClothing?: boolean;
+  /** Painted 3D rest-space Fur Grooming & Density Map brush stamps (density, comb flow, length/trim, color markings) */
   furDensityStrokes?: CharacterFurDensityStamp[];
 }
 
+export type CharacterFurGroomStrokeKind = 'density' | 'comb' | 'length' | 'color';
+
 export interface CharacterFurDensityStamp {
   id: string;
+  /** Grooming channel: 'density' (default for legacy strokes), 'comb' (flow direction), 'length' (puff/trim), or 'color' (markings/highlights) */
+  kind?: CharacterFurGroomStrokeKind;
   /** Rest-space world points along the brush stroke */
   points: [number, number, number][];
+  /** Per-point normalized rest-space comb flow vectors (used when kind === 'comb') */
+  dirs?: [number, number, number][];
+  /** Marking / highlight hex color (used when kind === 'color') */
+  color?: string;
   /** Brush radius in meters */
   radius: number;
-  /** Signed density delta (+ increases fur & fills gaps, - thins down to bare skin) */
+  /** Signed density/length delta (+ boosts/lengthens, - thins/trims) or strength (0..1) for comb & color */
   delta: number;
   /** Mirror stroke across character X=0 centerline (default true) */
   mirrorX?: boolean;

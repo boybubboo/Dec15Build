@@ -16,6 +16,7 @@ import {
   GripHorizontal,
   KeyRound,
   Layers,
+  Link2,
   Maximize2,
   Mic,
   MoveHorizontal,
@@ -34,6 +35,7 @@ import {
   Sun,
   Trash2,
   Undo2,
+  Unlink,
   User,
   Volume2,
   VolumeX,
@@ -69,6 +71,7 @@ import {
   formatFrameTimecode,
   phonemeShortBadge,
   resolveMotionChainSpans,
+  STORY_ATTACH_JOINTS,
   STORY_EXPRESSION_PRESETS,
   STORY_VISEME_CHART,
   type StoryModifyContext,
@@ -161,7 +164,9 @@ interface StoryTimelineProps {
     itemId: string,
     layerId: string,
     nextKeyframes: StorySceneKeyframe[],
-    recordUndo?: boolean
+    undoOpt?:
+      | boolean
+      | { recordUndo?: boolean; label?: string; coalesceKey?: string; coalesceWindowMs?: number }
   ) => void;
   onUpdateVisibleTracks?: (tracks: StoryTimelineVisibleTracks) => void;
   audioScrubEnabled?: boolean;
@@ -321,6 +326,17 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
         itemId: string;
         stepId: string;
         origStart: number;
+        durationNorm: number;
+        origBlendIn: number;
+        isBaseMask: boolean;
+        otherBaseSpans: Array<{ start: number; end: number }>;
+        startX: number;
+      }
+    | {
+        mode: 'motionBlendIn';
+        itemId: string;
+        stepId: string;
+        startTime: number;
         durationNorm: number;
         startX: number;
       }
@@ -1173,6 +1189,37 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
     if (target.kind === 'motionClip') {
       onSplitMotionStep(target.itemId, target.stepId, playhead);
     }
+  };
+
+  const handleActionSnapToPrevious = (target = selectedClipOrKey) => {
+    if (!target || target.kind !== 'motionClip') return;
+    const targetItem = sceneState.items.find((i) => i.id === target.itemId);
+    if (!targetItem?.motionChain) return;
+    const spans = resolveMotionChainSpans(targetItem.motionChain);
+    const cur = spans.find((sp) => sp.step.id === target.stepId);
+    if (!cur) return;
+    const isOverlay =
+      cur.step.bodyMask === 'upperBody' ||
+      cur.step.bodyMask === 'armsOnly' ||
+      cur.step.bodyMask === 'headFace';
+    if (isOverlay) return;
+    const prevBase = spans
+      .filter((sp) => {
+        const m = sp.step.bodyMask ?? 'fullBody';
+        return (
+          sp.step.id !== cur.step.id &&
+          (m === 'fullBody' || m === 'legsOnly') &&
+          sp.startTime < cur.startTime
+        );
+      })
+      .sort((a, b) => a.startTime - b.startTime)
+      .pop();
+    if (!prevBase) return;
+    const prevEnd = clampNum(prevBase.startTime + prevBase.durationNorm, 0, 1 - cur.durationNorm);
+    onUpdateMotionStep(target.itemId, target.stepId, {
+      startTime: prevEnd,
+      blendIn: Math.max(0.35, cur.step.blendIn),
+    });
   };
 
   const handleActionDuplicate = (target = selectedClipOrKey) => {
@@ -2938,8 +2985,53 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                   onBatchMoveTimelineTargets(act.origins, dxNorm);
                 } else if (act.mode === 'motionMove') {
                   const dxNorm = (e.clientX - act.startX) / rect.width;
+                  let nextStart = clampNum(act.origStart + dxNorm, 0, 1 - act.durationNorm);
+                  let nextBlendIn = act.origBlendIn;
+
+                  if (act.isBaseMask && act.otherBaseSpans.length > 0 && !e.altKey) {
+                    const snapThresh = Math.min(0.014, 7 / Math.max(120, rect.width));
+                    let snapped = false;
+                    for (const other of act.otherBaseSpans) {
+                      if (
+                        nextStart >= other.end - snapThresh * 0.35 &&
+                        nextStart <= other.end + snapThresh
+                      ) {
+                        nextStart = clampNum(other.end, 0, 1 - act.durationNorm);
+                        snapped = true;
+                        break;
+                      }
+                    }
+                    if (!snapped) {
+                      const overlapped = act.otherBaseSpans.find(
+                        (other) => nextStart > other.start + 0.002 && nextStart < other.end - 0.002
+                      );
+                      if (overlapped) {
+                        const overlapSec = (overlapped.end - nextStart) * durationSec;
+                        const maxClipBlend = Math.min(
+                          2.5,
+                          Math.max(0.15, act.durationNorm * durationSec * 0.75)
+                        );
+                        nextBlendIn =
+                          Math.round(clampNum(overlapSec, 0.15, maxClipBlend) * 20) / 20;
+                      }
+                    }
+                  }
+
                   onUpdateMotionStep(act.itemId, act.stepId, {
-                    startTime: clampNum(act.origStart + dxNorm, 0, 1 - act.durationNorm),
+                    startTime: nextStart,
+                    ...(act.isBaseMask ? { blendIn: nextBlendIn } : {}),
+                  });
+                } else if (act.mode === 'motionBlendIn') {
+                  const pointerNorm = clampNum((e.clientX - rect.left) / rect.width, 0, 1);
+                  const intoClipNorm = clampNum(
+                    pointerNorm - act.startTime,
+                    0,
+                    act.durationNorm * 0.75
+                  );
+                  const nextBlendIn =
+                    Math.round(clampNum(intoClipNorm * durationSec, 0, 2.5) * 20) / 20;
+                  onUpdateMotionStep(act.itemId, act.stepId, {
+                    blendIn: nextBlendIn,
                   });
                 } else if (act.mode === 'motionStretch') {
                   const dxNorm = (e.clientX - act.startX) / rect.width;
@@ -3009,11 +3101,26 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                       stepId: step.id,
                     };
                     const isSel = isTargetSelected(motionTarget);
-                    const blendPct = Math.min(28, (step.blendIn / durationSec) * 100);
+                    const clipDurSec = Math.max(0.05, durationNorm * durationSec);
+                    const blendPct = Math.min(75, Math.max(0, (step.blendIn / clipDurSec) * 100));
                     const isOverlayMask =
                       step.bodyMask === 'upperBody' ||
                       step.bodyMask === 'armsOnly' ||
                       step.bodyMask === 'headFace';
+                    const otherBaseSpans = !isOverlayMask
+                      ? motionSpans
+                          .filter(
+                            (m) =>
+                              m.step.id !== step.id &&
+                              (!m.step.bodyMask ||
+                                m.step.bodyMask === 'fullBody' ||
+                                m.step.bodyMask === 'legsOnly')
+                          )
+                          .map((m) => ({
+                            start: m.startTime,
+                            end: m.startTime + m.durationNorm,
+                          }))
+                      : [];
                     const badge = maskShortLabel(step.bodyMask);
                     const laneClass = hasMaskedOverlays
                       ? isOverlayMask
@@ -3076,6 +3183,9 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                               stepId: step.id,
                               origStart: startTime,
                               durationNorm,
+                              origBlendIn: step.blendIn,
+                              isBaseMask: !isOverlayMask,
+                              otherBaseSpans,
                               startX: e.clientX,
                             };
                           }
@@ -3092,9 +3202,9 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                             target: motionTarget,
                           });
                         }}
-                        title={`${step.label}${badge ? ` [${badge}]` : ''} (${step.speed.toFixed(2)}x${
+                        title={`${step.label}${badge ? ` [${badge}]` : ''} (${step.speed.toFixed(2)}x · Blend ${step.blendIn.toFixed(2)}s${
                           step.loop ? ' · Loop' : isTrimmedShorter ? ' · Trimmed' : ''
-                        }) — Drag body to move · ${edgeActionHint}`}
+                        }) — Drag body to move or overlap · Drag corner dot for blend · ${edgeActionHint}`}
                         className={`absolute ${laneClass} rounded-lg border-2 flex items-center gap-1 px-2 cursor-grab active:cursor-grabbing overflow-hidden ${
                           step.holdPose
                             ? isSel
@@ -3109,13 +3219,55 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                             : 'bg-[#2BB673]/22 border-[#2BB673]'
                         }`}
                       >
-                        {/* Blend Transition Overlap Indicator */}
-                        {blendPct > 1 && (
+                        {/* Diagonal Smooth Crossfade Zone */}
+                        {blendPct > 0.5 && (
                           <div
                             style={{ width: `${blendPct}%` }}
-                            className="absolute left-0 top-0 bottom-0 bg-[#F3C454]/25 border-r border-dashed border-[#F3C454]/70 pointer-events-none"
-                          />
+                            className="absolute left-0 top-0 bottom-0 pointer-events-none overflow-hidden"
+                          >
+                            <svg
+                              viewBox="0 0 100 100"
+                              preserveAspectRatio="none"
+                              className="w-full h-full block"
+                            >
+                              <polygon points="0,100 100,0 0,0" fill="rgba(243,196,84,0.2)" />
+                              <line
+                                x1="0"
+                                y1="100"
+                                x2="100"
+                                y2="0"
+                                stroke="rgba(243,196,84,0.85)"
+                                strokeWidth="2.5"
+                                vectorEffect="non-scaling-stroke"
+                              />
+                            </svg>
+                          </div>
                         )}
+
+                        {/* Draggable Corner Blend-In Handle */}
+                        <div
+                          onPointerDown={(e) => {
+                            if (e.button === 2) return;
+                            e.stopPropagation();
+                            onSelectTimelineTarget(motionTarget);
+                            (
+                              e.currentTarget.parentElement?.parentElement as HTMLElement
+                            )?.setPointerCapture(e.pointerId);
+                            dragActionRef.current = {
+                              mode: 'motionBlendIn',
+                              itemId: motionTargetItem.id,
+                              stepId: step.id,
+                              startTime,
+                              durationNorm,
+                              startX: e.clientX,
+                            };
+                          }}
+                          style={{
+                            left: blendPct > 2 ? `${blendPct}%` : '7px',
+                          }}
+                          title={`Transition Blend In: ${step.blendIn.toFixed(2)}s — drag horizontally to adjust speed`}
+                          className="absolute top-0.5 -translate-x-1/2 w-2.5 h-2.5 rounded-sm bg-[#F3C454] border border-[#171C18] shadow-sm cursor-ew-resize z-30 opacity-80 hover:opacity-100 hover:scale-110 transition-transform"
+                        />
 
                         {/* Loop Cycle Repeat Markers */}
                         {loopMarkers.map((frac, mIdx) => (
@@ -3439,12 +3591,100 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                   </div>
                 ) : (
                   <>
-                    {propKeyframes.length === 0 && (
-                      <div className="absolute inset-0 flex items-center justify-between px-3 text-[9px] font-bold text-slate-500 dark:text-[#748C7B] pointer-events-none select-none">
-                        <span>{propTargetItem?.name ?? 'Prop'}</span>
-                        <span className="italic">No keyframes · Click "+ Key" in toolbar to animate prop</span>
-                      </div>
-                    )}
+                    {propKeyframes.length === 0 &&
+                      (!propTargetItem?.attachmentKeys ||
+                        propTargetItem.attachmentKeys.length === 0) && (
+                        <div className="absolute inset-0 flex items-center justify-between px-3 text-[9px] font-bold text-slate-500 dark:text-[#748C7B] pointer-events-none select-none">
+                          <span>{propTargetItem?.name ?? 'Prop'}</span>
+                          <span className="italic">
+                            No keyframes · Click &quot;+ Key&quot; or Attach in Modify panel
+                          </span>
+                        </div>
+                      )}
+                    {/* Held-span bars & Attach / Detach markers for the active Prop */}
+                    {propTargetItem &&
+                      propTargetItem.attachmentKeys &&
+                      propTargetItem.attachmentKeys.length > 0 &&
+                      (() => {
+                        const sortedAtt = [...propTargetItem.attachmentKeys].sort(
+                          (a, b) => a.time - b.time
+                        );
+                        const spans: {
+                          key: string;
+                          start: number;
+                          end: number;
+                          label: string;
+                        }[] = [];
+                        for (let i = 0; i < sortedAtt.length; i++) {
+                          const cur = sortedAtt[i];
+                          if (!cur.parentItemId) continue;
+                          const next = sortedAtt[i + 1];
+                          const end = next ? next.time : 1;
+                          if (end > cur.time) {
+                            const jSpec = STORY_ATTACH_JOINTS.find(
+                              (j) => j.id === cur.attachJoint
+                            );
+                            spans.push({
+                              key: `span_${cur.id}`,
+                              start: cur.time,
+                              end,
+                              label: jSpec?.shortLabel ?? 'Held',
+                            });
+                          }
+                        }
+                        return (
+                          <>
+                            {spans.map((sp) => (
+                              <div
+                                key={sp.key}
+                                style={{
+                                  left: `${sp.start * 100}%`,
+                                  width: `${Math.max(1, (sp.end - sp.start) * 100)}%`,
+                                }}
+                                title={`Attached (${sp.label}) ${(sp.start * durationSec).toFixed(
+                                  2
+                                )}s – ${(sp.end * durationSec).toFixed(2)}s`}
+                                className="absolute top-1.5 bottom-1.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 pointer-events-none flex items-center px-2 overflow-hidden z-10"
+                              >
+                                <span className="text-[8.5px] font-black uppercase tracking-wider text-emerald-300/90 truncate">
+                                  {sp.label}
+                                </span>
+                              </div>
+                            ))}
+                            {sortedAtt.map((ak) => {
+                              const isAttach = Boolean(ak.parentItemId);
+                              const jSpec = STORY_ATTACH_JOINTS.find(
+                                (j) => j.id === ak.attachJoint
+                              );
+                              return (
+                                <button
+                                  key={ak.id}
+                                  type="button"
+                                  style={{ left: `${ak.time * 100}%` }}
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    onScrub(ak.time);
+                                  }}
+                                  title={
+                                    isAttach
+                                      ? `Attach (${jSpec?.shortLabel ?? ak.attachJoint}) at ${(
+                                          ak.time * durationSec
+                                        ).toFixed(2)}s`
+                                      : `Detach at ${(ak.time * durationSec).toFixed(2)}s`
+                                  }
+                                  className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full border-2 flex items-center justify-center shadow-sm transition-transform hover:scale-115 z-30 ${
+                                    isAttach
+                                      ? 'bg-[#2BB673] border-[#07140C] text-[#07140C]'
+                                      : 'bg-[#F3C454] border-[#07140C] text-[#07140C]'
+                                  }`}
+                                >
+                                  {isAttach ? <Link2 size={10} /> : <Unlink size={10} />}
+                                </button>
+                              );
+                            })}
+                          </>
+                        );
+                      })()}
                     {propTargetItem &&
                       propKeyframes.map((kf) => {
                         const kfTarget: TimelineSelectableTarget = {
@@ -3762,17 +4002,30 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
               </button>
             )}
             {contextMenu.target.kind === 'motionClip' && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleActionSplit(contextMenu.target);
-                  setContextMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[#1E3628] flex items-center gap-2"
-              >
-                <Scissors size={12} className="text-[#F3C454]" />
-                <span>Split at Playhead</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleActionSnapToPrevious(contextMenu.target);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#1E3628] flex items-center gap-2"
+                >
+                  <Sparkles size={12} className="text-[#6EE7B7]" />
+                  <span>Snap Seamless to Previous</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleActionSplit(contextMenu.target);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#1E3628] flex items-center gap-2"
+                >
+                  <Scissors size={12} className="text-[#F3C454]" />
+                  <span>Split at Playhead</span>
+                </button>
+              </>
             )}
             <button
               type="button"

@@ -4865,7 +4865,7 @@ export class ProceduralRigController {
     fromMixControl?: StoryMotionClipControls | null,
     fromPresetId?: string | null
   ) {
-    const a = smooth01(THREE.MathUtils.clamp(blendAlpha, 0, 1));
+    const a = THREE.MathUtils.clamp(blendAlpha, 0, 1);
     if (a >= 0.999 || this.allBones.size === 0) return;
 
     this.allBones.forEach((b, name) => {

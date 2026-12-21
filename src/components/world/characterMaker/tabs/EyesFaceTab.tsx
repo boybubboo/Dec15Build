@@ -65,6 +65,8 @@ export interface EyesFaceTabProps {
   mouthEditSide: 'both' | 'left' | 'right';
   setMouthEditSide: React.Dispatch<React.SetStateAction<'both' | 'left' | 'right'>>;
   triggerManualBlink: () => void;
+  faceSculptPinsActive?: boolean;
+  setFaceSculptPinsActive?: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
 export const EyesFaceTab: React.FC<EyesFaceTabProps> = ({
@@ -81,6 +83,8 @@ export const EyesFaceTab: React.FC<EyesFaceTabProps> = ({
   mouthEditSide,
   setMouthEditSide,
   triggerManualBlink,
+  faceSculptPinsActive = false,
+  setFaceSculptPinsActive,
 }) => {
                 const eyeCfg = ext.eyeSideConfig;
                 const activeEyeSide = eyeEditSide === 'right' ? eyeCfg.right : eyeCfg.left;
@@ -422,6 +426,41 @@ export const EyesFaceTab: React.FC<EyesFaceTabProps> = ({
 
                 return (
                 <>
+                  {/* Direct 3D On-Face Sculpt Pins Toggle */}
+                  {setFaceSculptPinsActive && (
+                    <div
+                      className={`p-3 rounded-2xl border-2 transition-colors flex items-center justify-between gap-2.5 ${
+                        faceSculptPinsActive
+                          ? 'bg-[#1D3829] border-[#F3C454] text-[#EFE9DB]'
+                          : 'bg-[#D1E2CE] dark:bg-[#0F1C14] border-[#365B43]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold">3D Face Sculpt Pins</div>
+                        <div
+                          className={`text-[10px] ${
+                            faceSculptPinsActive
+                              ? 'text-[#CBE0D2]'
+                              : 'text-[#3C5C47] dark:text-[#9CB0A3]'
+                          }`}
+                        >
+                          Drag glowing pins on snout, cheeks, brows, eyes, jaw, mouth &amp; ears
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFaceSculptPinsActive((v) => !v)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-extrabold border shrink-0 transition-colors ${
+                          faceSculptPinsActive
+                            ? 'bg-[#F3C454] text-[#171C18] border-[#2F503B]'
+                            : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border-[#365B43] text-slate-900 dark:text-[#EFE9DB] hover:border-[#F3C454]'
+                        }`}
+                      >
+                        {faceSculptPinsActive ? 'Pins Active' : 'Show Pins'}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Eyes Shape (Disc <-> Full Sphere), Count & Pupils */}
                   <div className="p-3 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-3">
                     <div className="flex items-center justify-between">

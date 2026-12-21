@@ -1696,13 +1696,24 @@ export const CoatTab: React.FC<CoatTabProps> = ({
                             )}
                             {(sc.mode.startsWith('fur') || sc.mode.startsWith('feathers')) && (() => {
                               const densityStrokes = sc.furDensityStrokes ?? [];
+                              const activeColor = densityBrush.color ?? '#FFF8EB';
+                              const MARKING_SWATCHES = [
+                                '#FFF8EB',
+                                '#F3C454',
+                                '#D97706',
+                                '#8B4513',
+                                '#262220',
+                                '#94A3B8',
+                                '#EC4899',
+                                '#38BDF8',
+                              ];
                               return (
                                 <div className="p-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/8 space-y-2">
                                   <div className="flex items-center justify-between gap-2">
                                     <div>
                                       <div className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
                                         <Paintbrush size={12} />
-                                        <span>Fur Density Map Brush</span>
+                                        <span>3D Fur &amp; Hair Grooming Kit</span>
                                         {densityStrokes.length > 0 && (
                                           <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-[9.5px]">
                                             {densityStrokes.length}
@@ -1710,7 +1721,7 @@ export const CoatTab: React.FC<CoatTabProps> = ({
                                         )}
                                       </div>
                                       <div className="text-[10px] text-slate-500 dark:text-[#94A0B8]">
-                                        Brush over skin to fill bald spots or thin dense areas
+                                        Comb flow, puff/trim length, fill gaps, or paint fur &amp; hair markings
                                       </div>
                                     </div>
                                     <button
@@ -1725,42 +1736,77 @@ export const CoatTab: React.FC<CoatTabProps> = ({
                                           : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border border-[#365B43] text-slate-900 dark:text-[#EFE9DB] hover:border-[#F3C454]'
                                       }`}
                                     >
-                                      {densityPaintActive ? 'Brushing Active' : 'Paint Map'}
+                                      {densityPaintActive ? 'Grooming On' : 'Groom 3D'}
                                     </button>
                                   </div>
 
                                   {densityPaintActive && (
                                     <div className="space-y-2 pt-1.5 border-t border-emerald-500/20">
-                                      <div className="grid grid-cols-2 gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setDensityPaintTool('paint');
-                                            setDensityBrush((b) => ({ ...b, mode: 'add' }));
-                                          }}
-                                          className={`py-1 px-2 rounded-lg text-[10.5px] font-extrabold border ${
-                                            densityPaintTool === 'paint' && densityBrush.mode === 'add'
-                                              ? 'bg-emerald-500 text-white border-emerald-500'
-                                              : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border-[#365B43] text-slate-900 dark:text-[#EFE9DB]'
-                                          }`}
-                                        >
-                                          + Add Fur (Fill Gaps)
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setDensityPaintTool('paint');
-                                            setDensityBrush((b) => ({ ...b, mode: 'remove' }));
-                                          }}
-                                          className={`py-1 px-2 rounded-lg text-[10.5px] font-extrabold border ${
-                                            densityPaintTool === 'paint' && densityBrush.mode === 'remove'
-                                              ? 'bg-amber-500 text-white border-amber-500'
-                                              : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border-[#365B43] text-slate-900 dark:text-[#EFE9DB]'
-                                          }`}
-                                        >
-                                          - Thin / Bare Skin
-                                        </button>
+                                      <div className="grid grid-cols-3 gap-1">
+                                        {(
+                                          [
+                                            { id: 'add', label: '+ Add Fur', activeCls: 'bg-emerald-500 text-white border-emerald-500' },
+                                            { id: 'remove', label: '- Thin', activeCls: 'bg-amber-500 text-white border-amber-500' },
+                                            { id: 'comb', label: 'Comb Flow', activeCls: 'bg-sky-500 text-white border-sky-500' },
+                                            { id: 'lengthen', label: '+ Puff Long', activeCls: 'bg-violet-500 text-white border-violet-500' },
+                                            { id: 'trim', label: '- Trim Short', activeCls: 'bg-rose-500 text-white border-rose-500' },
+                                            { id: 'color', label: 'Markings', activeCls: 'bg-[#F3C454] text-[#171C18] border-[#2F503B]' },
+                                          ] as const
+                                        ).map((tool) => (
+                                          <button
+                                            key={tool.id}
+                                            type="button"
+                                            onClick={() => {
+                                              setDensityPaintTool('paint');
+                                              setDensityBrush((b) => ({ ...b, mode: tool.id }));
+                                            }}
+                                            className={`py-1 px-1.5 rounded-lg text-[10px] font-extrabold border truncate ${
+                                              densityPaintTool === 'paint' && densityBrush.mode === tool.id
+                                                ? tool.activeCls
+                                                : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border-[#365B43] text-slate-900 dark:text-[#EFE9DB]'
+                                            }`}
+                                          >
+                                            {tool.label}
+                                          </button>
+                                        ))}
                                       </div>
+
+                                      {densityBrush.mode === 'color' && (
+                                        <div className="p-2 rounded-lg bg-[#E6F0E4] dark:bg-[#15261C] border border-[#365B43] space-y-1.5">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] font-extrabold text-[#3C5C47] dark:text-[#CBE0D2]">
+                                              Marking / Hair Streak Color
+                                            </span>
+                                            <input
+                                              type="color"
+                                              aria-label="Fur marking color"
+                                              value={activeColor}
+                                              onChange={(e) =>
+                                                setDensityBrush((b) => ({ ...b, color: e.target.value }))
+                                              }
+                                              className="w-6 h-5 rounded border border-[#365B43] cursor-pointer bg-transparent"
+                                            />
+                                          </div>
+                                          <div className="grid grid-cols-8 gap-1">
+                                            {MARKING_SWATCHES.map((hex) => (
+                                              <button
+                                                key={hex}
+                                                type="button"
+                                                title={hex}
+                                                onClick={() =>
+                                                  setDensityBrush((b) => ({ ...b, color: hex }))
+                                                }
+                                                className={`h-4.5 rounded-md border ${
+                                                  activeColor.toLowerCase() === hex.toLowerCase()
+                                                    ? 'border-[#F3C454] ring-1 ring-[#F3C454]'
+                                                    : 'border-black/30'
+                                                }`}
+                                                style={{ backgroundColor: hex }}
+                                              />
+                                            ))}
+                                          </div>
+                                        </div>
+                                      )}
 
                                       <div className="grid grid-cols-2 gap-1">
                                         <button
@@ -1783,7 +1829,7 @@ export const CoatTab: React.FC<CoatTabProps> = ({
                                             onChange={(e) => setDensityHeatmapVisible(e.target.checked)}
                                             className="accent-emerald-500"
                                           />
-                                          <span>Density Heatmap</span>
+                                          <span>Preview Map</span>
                                         </label>
                                       </div>
 
@@ -1831,7 +1877,7 @@ export const CoatTab: React.FC<CoatTabProps> = ({
                                               );
                                             }}
                                             className="px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#1B2F23] border border-[#365B43] text-slate-900 dark:text-[#EFE9DB] text-[10px] font-bold disabled:opacity-40"
-                                            title="Undo last fur density stroke"
+                                            title="Undo last grooming stroke"
                                           >
                                             Undo
                                           </button>
@@ -1848,7 +1894,7 @@ export const CoatTab: React.FC<CoatTabProps> = ({
                                               );
                                             }}
                                             className="px-2 py-1 rounded-lg bg-[#E6F0E4] dark:bg-[#1B2F23] border border-[#365B43] text-slate-900 dark:text-[#EFE9DB] text-[10px] font-bold disabled:opacity-40"
-                                            title="Redo fur density stroke"
+                                            title="Redo grooming stroke"
                                           >
                                             Redo
                                           </button>
@@ -1858,16 +1904,32 @@ export const CoatTab: React.FC<CoatTabProps> = ({
                                             onClick={() => {
                                               setDensityRedoStack([]);
                                               patchCoat({ furDensityStrokes: [] }, true);
-                                              flashToast('Cleared Fur Density Map');
+                                              flashToast('Cleared 3D Grooming Strokes');
                                             }}
                                             className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-500 text-[10px] font-bold disabled:opacity-40"
-                                            title="Reset Fur Density Map"
+                                            title="Reset all grooming strokes"
                                           >
                                             Clear
                                           </button>
                                         </div>
                                       </div>
                                     </div>
+                                  )}
+
+                                  {sc.mode.startsWith('fur') && (
+                                    <label className="flex items-center justify-between gap-2 pt-1.5 border-t border-emerald-500/20 text-[10.5px] font-bold cursor-pointer">
+                                      <span className="text-[#3C5C47] dark:text-[#CBE0D2]">
+                                        Auto-Tuck Fur Under Clothes
+                                      </span>
+                                      <input
+                                        type="checkbox"
+                                        checked={sc.autoTuckUnderClothing !== false}
+                                        onChange={(e) =>
+                                          patchCoat({ autoTuckUnderClothing: e.target.checked }, true)
+                                        }
+                                        className="accent-emerald-500"
+                                      />
+                                    </label>
                                   )}
                                 </div>
                               );

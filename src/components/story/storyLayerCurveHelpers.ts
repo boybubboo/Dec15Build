@@ -982,14 +982,18 @@ export function evaluateLayeredCharacterMotionAndFace(
   const safeDur = Math.max(0.5, durationSec);
   const spans = resolveMotionChainSpans(item.motionChain ?? []);
 
-  const baseSpans = spans.filter((s) => {
-    const mask = s.step.bodyMask ?? 'fullBody';
-    return mask === 'fullBody' || mask === 'legsOnly';
-  });
-  const overlaySpans = spans.filter((s) => {
-    const mask = s.step.bodyMask ?? 'fullBody';
-    return mask === 'upperBody' || mask === 'armsOnly' || mask === 'headFace';
-  });
+  const baseSpans = spans
+    .filter((s) => {
+      const mask = s.step.bodyMask ?? 'fullBody';
+      return mask === 'fullBody' || mask === 'legsOnly';
+    })
+    .sort((a, b) => a.startTime - b.startTime);
+  const overlaySpans = spans
+    .filter((s) => {
+      const mask = s.step.bodyMask ?? 'fullBody';
+      return mask === 'upperBody' || mask === 'armsOnly' || mask === 'headFace';
+    })
+    .sort((a, b) => a.startTime - b.startTime);
 
   // Pick the latest-starting active base span at timeNorm
   let activeBaseIdx = -1;
@@ -1008,14 +1012,14 @@ export function evaluateLayeredCharacterMotionAndFace(
   let outgoingBase: EvaluatedOutgoingBaseClip | null = null;
   if (activeSpan && activeSpan.step.blendIn > 0.02) {
     const inNorm = Math.min(
-      activeSpan.durationNorm * 0.5,
+      activeSpan.durationNorm * 0.75,
       activeSpan.step.blendIn / safeDur
     );
     const intoSpan = timeNorm - activeSpan.startTime;
     if (inNorm > 0.001 && intoSpan >= 0 && intoSpan < inNorm) {
       const blendAlpha = smoothstep01(intoSpan / inNorm);
       const prevSpan = activeBaseIdx > 0 ? baseSpans[activeBaseIdx - 1] : null;
-      if (prevSpan && activeSpan.startTime - (prevSpan.startTime + prevSpan.durationNorm) <= 0.15) {
+      if (prevSpan && activeSpan.startTime - (prevSpan.startTime + prevSpan.durationNorm) <= 0.35) {
         const prevTrimStart = Math.max(0, prevSpan.step.trimStartSec ?? 0);
         const prevEndNorm = prevSpan.startTime + prevSpan.durationNorm;
         const sampledPrevNorm = Math.min(timeNorm, prevEndNorm);

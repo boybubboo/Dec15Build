@@ -73,7 +73,7 @@ interface StoryLeftPanelProps {
     parentItemId: string | null,
     attachJoint?: StoryAttachJoint
   ) => void;
-  onAddLight: () => void;
+  onAddLight: (kind?: 'directional' | 'point') => void;
   onAddLightShaft?: () => void;
   onAddCamera: () => void;
   onSwitchToCamera: (camId: string) => void;
@@ -180,6 +180,7 @@ interface StoryLeftPanelProps {
     formatBadge: StoryAnimationFormatBadge,
     sourceAssetId?: string
   ) => void;
+  onOpenSkyAtmosphere?: () => void;
 }
 
 const LEFT_TABS: { id: StoryLeftTab; label: string; helpId: StoryHelpId }[] = [
@@ -301,6 +302,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onCloseSpringBonesSection,
   isPickingMixSlotB = false,
   onPickAnimForMixSlotB,
+  onOpenSkyAtmosphere,
 }) => {
   const { hoverBind } = useStoryToolHelp();
   const { clips: audioClips } = useAudioLibrary();
@@ -529,6 +531,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
           <StoryLeftLookTab
             sceneState={sceneState}
             activeViewportFov={activeViewportFov}
+            isSkyAtmosphereOpen={modifyContext?.kind === 'skyAtmosphere'}
+            onOpenSkyAtmosphere={onOpenSkyAtmosphere}
             onApplyLookPreset={onApplyLookPreset}
             onUpdateLook={onUpdateLook}
             onUpdateLight={onUpdateLight}

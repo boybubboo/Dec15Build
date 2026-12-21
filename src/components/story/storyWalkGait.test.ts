@@ -433,3 +433,52 @@ test('Story AI Director strips accidental holdPose=true and loop=false from cycl
   assert.equal(waveStep.loop, true, 'AI wave must stay looped across its clip duration');
 });
 
+test('overlapping and reordered motionChain clips crossfade chronologically up to 2.5s and integrate autoTravel smoothly', () => {
+  const item = makeTestCharacter({
+    motionChain: [
+      {
+        id: 'm_wave_later',
+        presetId: 'mot_wave',
+        label: 'Wave',
+        slot: 'wave',
+        speed: 1,
+        blendIn: 1.5,
+        blendOut: 0.3,
+        mirror: false,
+        loop: true,
+        startTime: 0.45,
+        durationNorm: 0.45,
+      },
+      {
+        id: 'm_walk_earlier',
+        presetId: 'mot_walk',
+        label: 'Walk Cycle',
+        slot: 'walk',
+        speed: 1,
+        blendIn: 0.2,
+        blendOut: 0.3,
+        mirror: false,
+        loop: true,
+        startTime: 0,
+        durationNorm: 0.6,
+      },
+    ],
+  });
+
+  // At t=0.525 (0.75s into 1.5s overlap on 10s timeline), wave blends in from walk cleanly
+  const atMid = evaluateLayeredCharacterMotionAndFace(item, 0.525, 10);
+  assert.equal(atMid.slot, 'wave');
+  assert.ok(atMid.outgoingBase, 'Expected crossfade from earlier walk clip even when listed later in array');
+  assert.equal(atMid.outgoingBase?.slot, 'walk');
+  assert.ok(Math.abs(atMid.outgoingBase!.blendAlpha - 0.5) < 0.05);
+
+  const [, walkedZ] = computeAutoTravelOffsetAtTime({
+    item,
+    timeNorm: 0.6,
+    durationSec: 10,
+    legLengthMeters: 0.78,
+    evaluateYawDegAtTime: () => 0,
+  });
+  assert.ok(walkedZ > 2.0, `Expected forward walk travel even when walk clip sits second in array, got ${walkedZ}`);
+});
+

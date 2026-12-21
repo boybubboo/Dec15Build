@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckSquare,
   Download,
+  Eye,
+  EyeOff,
   Film,
   FolderUp,
   Link2,
@@ -76,6 +79,8 @@ export type MotionPresetMetaPatch = Partial<
     | 'aiEnergy'
     | 'aiCatalogedAt'
     | 'upperBodyFriendly'
+    | 'isFavorite'
+    | 'isArchived'
   >
 >;
 
@@ -112,6 +117,7 @@ interface MotionBrowserPanelProps {
 
 type BrowserTab = 'all' | CoreMotionCategoryId | 'chains';
 type OriginFilter = 'all' | 'mixamo' | 'actorcore' | 'custom' | 'native';
+type VisibilityFilter = 'active' | 'favorites' | 'archived' | 'all';
 
 const LEGACY_CATEGORY_LABELS: Record<MotionLibraryCategory, string> = {
   travel: 'Travel',
@@ -300,6 +306,8 @@ const AnimatedMotionThumbCard: React.FC<{
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         className={`group flex flex-col rounded-2xl border overflow-hidden transition-all ${
+          preset.isArchived ? 'opacity-80 hover:opacity-100' : ''
+        } ${
           isSelected
             ? 'border-[#06B6D4] ring-2 ring-[#06B6D4]/40 bg-white dark:bg-[#1B2230]'
             : isActive
@@ -388,18 +396,56 @@ const AnimatedMotionThumbCard: React.FC<{
                 {preset.name}
               </div>
               {onChangeMeta && !isBuiltIn && (
-                <button
-                  type="button"
-                  onClick={() => setEditingDetails((v) => !v)}
-                  title="Edit name, tags, AI director note & runtime slot"
-                  className={`p-1 rounded-md shrink-0 transition-colors ${
-                    editingDetails
-                      ? 'bg-[#7C5CFF]/15 text-[#7C5CFF]'
-                      : 'text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Tag size={11} />
-                </button>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onChangeMeta({ isFavorite: !preset.isFavorite })}
+                    aria-label={preset.isFavorite ? `Unstar ${preset.name}` : `Star ${preset.name}`}
+                    aria-pressed={Boolean(preset.isFavorite)}
+                    title={
+                      preset.isFavorite
+                        ? 'Starred take — click to remove star'
+                        : 'Star as go-to take (pins near top of library & Shot dropdowns)'
+                    }
+                    className={`p-1 rounded-md transition-colors ${
+                      preset.isFavorite
+                        ? 'text-amber-500 hover:bg-amber-500/15'
+                        : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <Star size={11} className={preset.isFavorite ? 'fill-current' : undefined} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeMeta({ isArchived: !preset.isArchived })}
+                    aria-label={preset.isArchived ? `Restore ${preset.name}` : `Hide ${preset.name}`}
+                    aria-pressed={Boolean(preset.isArchived)}
+                    title={
+                      preset.isArchived
+                        ? 'Restore clip back to active library & Shot dropdowns'
+                        : 'Hide clip from Shot dropdowns, Story Assets & AI Storyboarder (keep in library)'
+                    }
+                    className={`p-1 rounded-md transition-colors ${
+                      preset.isArchived
+                        ? 'bg-slate-200/80 dark:bg-white/[0.1] text-slate-700 dark:text-slate-200 hover:text-[#20B46A]'
+                        : 'text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {preset.isArchived ? <Eye size={11} /> : <EyeOff size={11} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingDetails((v) => !v)}
+                    title="Edit name, tags, AI director note & runtime slot"
+                    className={`p-1 rounded-md transition-colors ${
+                      editingDetails
+                        ? 'bg-[#7C5CFF]/15 text-[#7C5CFF]'
+                        : 'text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <Tag size={11} />
+                  </button>
+                </div>
               )}
             </div>
 
@@ -408,6 +454,7 @@ const AnimatedMotionThumbCard: React.FC<{
               {preset.duration.toFixed(1)}s · {preset.loop ? 'Loop' : '1x'} · {formatOriginLabel(origin)}
               {isBuiltIn ? ` · ${CORE_CATEGORY_SHORT[coreCategory]}` : ''}
               {!isBuiltIn && customTagsCount > 0 ? ` · ${customTagsCount} tags` : ''}
+              {preset.isArchived ? ' · Hidden' : ''}
             </div>
 
             {preset.aiSummary && !editingDetails && (
@@ -531,7 +578,7 @@ const AnimatedMotionThumbCard: React.FC<{
                 onClick={onAssign}
                 className="flex-1 px-2 py-1.5 rounded-xl bg-[#20B46A]/12 hover:bg-[#20B46A] text-[#15803D] dark:text-[#4ADE80] hover:text-white text-[10px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
               >
-                <Star size={10} />
+                <Check size={10} />
                 <span>{assignLabel}</span>
               </button>
               {showChainButton && onAddToChain && (
@@ -583,6 +630,7 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<BrowserTab>('all');
   const [search, setSearch] = useState<string>('');
+  const [visibilityFilter, setVisibilityFilter] = useState<VisibilityFilter>('active');
   const [originFilter, setOriginFilter] = useState<OriginFilter>('all');
   const [moodFilter, setMoodFilter] = useState<string>('all');
   const [tagFilter, setTagFilter] = useState<string>('all');
@@ -658,45 +706,68 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
     ];
   }, [customLibrary, builtInPresets]);
 
+  const starredCount = useMemo(
+    () => customLibrary.filter((p) => Boolean(p.isFavorite) && !p.isArchived).length,
+    [customLibrary]
+  );
+
+  const archivedCount = useMemo(
+    () => customLibrary.filter((p) => Boolean(p.isArchived)).length,
+    [customLibrary]
+  );
+
+  const visibilityScopedEntries = useMemo(() => {
+    return allEntries.filter((entry) => {
+      if (visibilityFilter === 'active') return !entry.preset.isArchived;
+      if (visibilityFilter === 'favorites') {
+        return !entry.isBuiltIn && Boolean(entry.preset.isFavorite) && !entry.preset.isArchived;
+      }
+      if (visibilityFilter === 'archived') {
+        return !entry.isBuiltIn && Boolean(entry.preset.isArchived);
+      }
+      return true;
+    });
+  }, [allEntries, visibilityFilter]);
+
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {
-      all: allEntries.length,
+      all: visibilityScopedEntries.length,
       chains: savedSequences.length + builtInChains.length,
     };
     for (const c of CORE_MOTION_CATEGORIES) counts[c.id] = 0;
-    for (const item of allEntries) {
+    for (const item of visibilityScopedEntries) {
       counts[item.coreCategory] = (counts[item.coreCategory] ?? 0) + 1;
     }
     return counts;
-  }, [allEntries, savedSequences.length, builtInChains.length]);
+  }, [visibilityScopedEntries, savedSequences.length, builtInChains.length]);
 
   const originCounts = useMemo(() => {
     const counts: Record<OriginFilter, number> = {
-      all: allEntries.length,
+      all: visibilityScopedEntries.length,
       mixamo: 0,
       actorcore: 0,
       custom: 0,
       native: 0,
     };
-    for (const item of allEntries) {
+    for (const item of visibilityScopedEntries) {
       counts[item.origin] += 1;
     }
     return counts;
-  }, [allEntries]);
+  }, [visibilityScopedEntries]);
 
   const availableMoods = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const item of allEntries) {
+    for (const item of visibilityScopedEntries) {
       if (item.mood && item.mood !== 'neutral') {
         counts.set(item.mood, (counts.get(item.mood) ?? 0) + 1);
       }
     }
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [allEntries]);
+  }, [visibilityScopedEntries]);
 
   const availableTags = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const item of allEntries) {
+    for (const item of visibilityScopedEntries) {
       if (item.isBuiltIn) continue;
       for (const t of item.preset.tags ?? []) {
         const clean = t.trim().toLowerCase();
@@ -707,11 +778,11 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 36);
-  }, [allEntries]);
+  }, [visibilityScopedEntries]);
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allEntries.filter((entry) => {
+    const matches = visibilityScopedEntries.filter((entry) => {
       if (activeTab !== 'all' && activeTab !== 'chains' && entry.coreCategory !== activeTab) {
         return false;
       }
@@ -734,7 +805,17 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
       }
       return true;
     });
-  }, [allEntries, activeTab, originFilter, moodFilter, tagFilter, search]);
+
+    // Keep custom clips first with starred clips pinned ahead of regular custom clips, then built-ins
+    return matches.sort((a, b) => {
+      if (a.isBuiltIn !== b.isBuiltIn) return Number(a.isBuiltIn) - Number(b.isBuiltIn);
+      if (!a.isBuiltIn) {
+        const favDiff = Number(Boolean(b.preset.isFavorite)) - Number(Boolean(a.preset.isFavorite));
+        if (favDiff !== 0) return favDiff;
+      }
+      return 0;
+    });
+  }, [visibilityScopedEntries, activeTab, originFilter, moodFilter, tagFilter, search]);
 
   const handleAiSort = async () => {
     if (customLibrary.length === 0 || isAiSorting) return;
@@ -1007,6 +1088,65 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {activeTab !== 'chains' && (
                 <>
+                  <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-[#1F2430] p-0.5 border border-slate-200/80 dark:border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => setVisibilityFilter('active')}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+                        visibilityFilter === 'active'
+                          ? 'bg-white dark:bg-[#12151E] text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-[#949BB0] hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Active
+                    </button>
+                    {(starredCount > 0 || visibilityFilter === 'favorites') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibilityFilter((v) => (v === 'favorites' ? 'active' : 'favorites'))
+                        }
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                          visibilityFilter === 'favorites'
+                            ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                            : 'text-slate-600 dark:text-[#949BB0] hover:text-amber-600 dark:hover:text-amber-300'
+                        }`}
+                      >
+                        <Star size={11} className={starredCount > 0 ? 'fill-current' : undefined} />
+                        <span>Starred ({starredCount})</span>
+                      </button>
+                    )}
+                    {(archivedCount > 0 || visibilityFilter === 'archived') && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibilityFilter((v) => (v === 'archived' ? 'active' : 'archived'))
+                          }
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                            visibilityFilter === 'archived'
+                              ? 'bg-white dark:bg-[#12151E] text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-600 dark:text-[#949BB0] hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <EyeOff size={11} />
+                          <span>Hidden ({archivedCount})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVisibilityFilter('all')}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+                            visibilityFilter === 'all'
+                              ? 'bg-white dark:bg-[#12151E] text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-600 dark:text-[#949BB0] hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          All
+                        </button>
+                      </>
+                    )}
+                  </div>
+
                   <select
                     value={originFilter}
                     onChange={(e) => setOriginFilter(e.target.value as OriginFilter)}
@@ -1050,16 +1190,21 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
                     </select>
                   )}
 
-                  {(originFilter !== 'all' || moodFilter !== 'all' || tagFilter !== 'all' || search) && (
+                  {(visibilityFilter !== 'active' ||
+                    originFilter !== 'all' ||
+                    moodFilter !== 'all' ||
+                    tagFilter !== 'all' ||
+                    search) && (
                     <button
                       type="button"
                       onClick={() => {
+                        setVisibilityFilter('active');
                         setOriginFilter('all');
                         setMoodFilter('all');
                         setTagFilter('all');
                         setSearch('');
                       }}
-                      className="px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white underline underline-offset-2"
+                      className="px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white underline underline-offset-2 whitespace-nowrap"
                     >
                       Reset filters
                     </button>
@@ -1221,6 +1366,42 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
                 className="px-3 py-1 rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] disabled:opacity-40 text-slate-950 font-extrabold whitespace-nowrap"
               >
                 Apply to {selectedIds.size}
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={() => {
+                  const byId = new Map(customLibrary.map((p) => [p.id, p]));
+                  const allStarred = Array.from(selectedIds).every((id) => Boolean(byId.get(id)?.isFavorite));
+                  selectedIds.forEach((id) => {
+                    onUpdatePresetMeta(id, { isFavorite: !allStarred });
+                  });
+                }}
+                title="Star or unstar selected motions"
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 text-amber-800 dark:text-amber-300 font-bold inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <Star size={11} className="fill-current" />
+                <span>Star</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={() => {
+                  const archiveNext = visibilityFilter !== 'archived';
+                  selectedIds.forEach((id) => {
+                    onUpdatePresetMeta(id, { isArchived: archiveNext });
+                  });
+                  setSelectedIds(new Set());
+                }}
+                title={
+                  visibilityFilter === 'archived'
+                    ? 'Restore selected hidden motions'
+                    : 'Hide selected motions from dropdowns, Story Assets & AI Storyboarder'
+                }
+                className="px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#1F2430] hover:bg-white dark:hover:bg-[#2A3142] disabled:opacity-40 font-bold inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                {visibilityFilter === 'archived' ? <Eye size={11} /> : <EyeOff size={11} />}
+                <span>{visibilityFilter === 'archived' ? 'Restore' : 'Hide'}</span>
               </button>
             </div>
           </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeftRight, Camera, Crop, Image as ImageIcon, Sparkles, Sun } from 'lucide-react';
+import { ArrowLeftRight, Camera, CloudSun, Crop, Image as ImageIcon, Sparkles, Sun } from 'lucide-react';
 import {
   createDefaultStoryCinemaRender,
   type StoryLightItem,
@@ -19,6 +19,7 @@ import {
   STORY_ASPECT_PRESETS,
   STORY_INSTAGRAM_VARIANTS,
   STORY_LOOK_PRESETS,
+  STORY_SKY_MOOD_PRESETS,
   type StoryCameraFramingPreset,
 } from '../storyHelpers';
 import { CompactSliderRow } from './StoryLeftShared';
@@ -26,6 +27,8 @@ import { CompactSliderRow } from './StoryLeftShared';
 export interface StoryLeftLookTabProps {
   sceneState: StorySceneState;
   activeViewportFov: number;
+  isSkyAtmosphereOpen?: boolean;
+  onOpenSkyAtmosphere?: () => void;
   onApplyLookPreset: (presetId: string) => void;
   onUpdateLook: (patch: Partial<StoryLookSettings>) => void;
   onUpdateLight?: (id: string, patch: Partial<StoryLightItem>) => void;
@@ -38,6 +41,8 @@ export interface StoryLeftLookTabProps {
 export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
   sceneState,
   activeViewportFov,
+  isSkyAtmosphereOpen = false,
+  onOpenSkyAtmosphere,
   onApplyLookPreset,
   onUpdateLook,
   onUpdateLight,
@@ -130,6 +135,68 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
         })}
       </div>
     </section>
+
+    {/* Sky & Atmosphere Entry Card -> Opens Right Inspector */}
+    {(() => {
+      const look = sceneState.look;
+      const skyMood =
+        STORY_SKY_MOOD_PRESETS.find((m) => m.id === (look.skyMoodId ?? 'studio')) ??
+        STORY_SKY_MOOD_PRESETS[0];
+      const skyOn = Boolean(look.skyDomeEnabled || sceneState.worldImported);
+      const activeParts: string[] = [];
+      activeParts.push(skyOn ? skyMood.label : 'Studio Sky');
+      if (cinema.depthMistEnabled || look.fogDensity > 0.02) activeParts.push('Mist');
+      if (look.weatherKind && look.weatherKind !== 'none') {
+        activeParts.push(
+          look.weatherKind.charAt(0).toUpperCase() + look.weatherKind.slice(1)
+        );
+      }
+      if (look.godRaysEnabled || cinema.volumetricBeamsEnabled) activeParts.push('Beams');
+
+      return (
+        <section
+          className={`p-3 rounded-xl border-2 space-y-2.5 transition-colors ${
+            isSkyAtmosphereOpen
+              ? 'bg-[#F3C454]/15 border-[#F3C454]'
+              : 'bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-[#365B43]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+              <CloudSun size={13} />
+              <span>Sky &amp; Atmosphere</span>
+            </div>
+            <span className="text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3] truncate">
+              {activeParts.join(' · ')}
+            </span>
+          </div>
+
+          <div
+            className="h-4 w-full rounded-lg border border-[#365B43]"
+            style={{
+              background: skyOn
+                ? `linear-gradient(180deg, ${skyMood.zenithColor} 0%, ${skyMood.midColor} 55%, ${look.skyColor || skyMood.horizonColor} 100%)`
+                : `linear-gradient(120deg, ${look.skyColor || '#0A1F13'}, ${look.fogColor || '#1C3627'})`,
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => onOpenSkyAtmosphere?.()}
+            className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-extrabold flex items-center justify-between ${EMBOSSED_TAB_BASE} ${
+              isSkyAtmosphereOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_GREEN
+            }`}
+          >
+            <span>
+              {isSkyAtmosphereOpen
+                ? 'Editing Sky, Clouds, Mist & Rain'
+                : 'Edit Sky, Clouds, Mist & Rain'}
+            </span>
+            <span>→</span>
+          </button>
+        </section>
+      );
+    })()}
 
     {/* Direct Sunlight & Shadow Controls */}
     <section className="p-3 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
@@ -331,34 +398,15 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
           onChange={(rimLightIntensity) => patchCinema({ rimLightIntensity })}
         />
       </div>
-      <CompactSliderRow
-        label="Fog / Depth"
-        value={sceneState.look.fogDensity}
-        min={0}
-        max={1}
-        step={0.02}
-        onChange={(fogDensity) => onUpdateLook({ fogDensity })}
-      />
     </section>
 
-    {/* Volumetric Sun Shafts, Bloom & Vignette */}
+    {/* Lens Glow & Vignette */}
     <section className="p-3 rounded-xl bg-[#D1E2CE]/65 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
       <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
         <Sparkles size={13} />
-        <span>Atmosphere &amp; Glow</span>
+        <span>Glow &amp; Vignette</span>
       </div>
       <div className="grid grid-cols-2 gap-1.5">
-        <button
-          type="button"
-          onClick={() =>
-            onUpdateLook({ godRaysEnabled: !(sceneState.look.godRaysEnabled ?? false) })
-          }
-          className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-            sceneState.look.godRaysEnabled ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
-          }`}
-        >
-          Sun Shafts: {sceneState.look.godRaysEnabled ? 'On' : 'Off'}
-        </button>
         <button
           type="button"
           onClick={() =>
@@ -370,18 +418,18 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
         >
           Bloom Glow: {sceneState.look.bloomEnabled ? 'On' : 'Off'}
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            onUpdateLook({ vignetteEnabled: !(sceneState.look.vignetteEnabled ?? true) })
+          }
+          className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+            sceneState.look.vignetteEnabled !== false ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+          }`}
+        >
+          Vignette: {sceneState.look.vignetteEnabled !== false ? 'On' : 'Off'}
+        </button>
       </div>
-
-      {sceneState.look.godRaysEnabled && (
-        <CompactSliderRow
-          label="Shaft Intensity"
-          value={sceneState.look.godRaysIntensity ?? 0.85}
-          min={0.1}
-          max={1.5}
-          step={0.05}
-          onChange={(godRaysIntensity) => onUpdateLook({ godRaysIntensity })}
-        />
-      )}
 
       {sceneState.look.bloomEnabled && (
         <CompactSliderRow
@@ -393,18 +441,6 @@ export const StoryLeftLookTab: React.FC<StoryLeftLookTabProps> = ({
           onChange={(bloomIntensity) => onUpdateLook({ bloomIntensity })}
         />
       )}
-
-      <button
-        type="button"
-        onClick={() =>
-          onUpdateLook({ vignetteEnabled: !(sceneState.look.vignetteEnabled ?? true) })
-        }
-        className={`w-full py-1.5 px-2 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-          sceneState.look.vignetteEnabled !== false ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
-        }`}
-      >
-        Cinematic Vignette: {sceneState.look.vignetteEnabled !== false ? 'On' : 'Off'}
-      </button>
     </section>
 
     {/* Camera & Framing */}

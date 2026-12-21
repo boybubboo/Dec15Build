@@ -97,3 +97,20 @@ test('unified category, origin detection, and user mood edits stay synced and pr
   const nativeClip = makePreset('builtin_walk', 'Walk', { sourceType: 'builtin' });
   assert.equal(detectMotionOrigin(nativeClip), 'native');
 });
+
+test('buildCoreMotionPromptCatalog hides archived clips and puts starred clips first', () => {
+  const library = [
+    classifyMotionPresetDeterministically(makePreset('p_reg', 'Casual Walk')),
+    classifyMotionPresetDeterministically(makePreset('p_hidden', 'Archived Walk Test', { isArchived: true })),
+    classifyMotionPresetDeterministically(makePreset('p_star', 'Go-To Happy Walk', { isFavorite: true })),
+  ];
+  const catalog = buildCoreMotionPromptCatalog({}, library);
+  assert.doesNotMatch(catalog, /p_hidden/);
+  assert.match(catalog, /p_star/);
+  assert.match(catalog, /p_reg/);
+  assert.ok(
+    catalog.indexOf('p_star') < catalog.indexOf('p_reg'),
+    'Starred clip should appear before non-starred clip within category'
+  );
+});
+

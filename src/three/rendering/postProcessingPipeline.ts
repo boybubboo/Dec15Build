@@ -83,6 +83,8 @@ export interface CinemaOpticsRenderConfig {
   depthMistEnabled?: boolean;
   depthMistDensity?: number; // 0..1.2
   depthMistColor?: THREE.Color;
+  depthMistNearStart?: number; // 0..18m foreground clear distance
+  depthMistFalloff?: number; // 0.25..2.0 backdrop transition steepness
   filmGrainEnabled?: boolean;
   filmGrainIntensity?: number; // 0..0.22
 }
@@ -316,6 +318,8 @@ export class PostProcessingPipeline {
   private readonly uHalationIntensity = uniform(0.0);
   private readonly uDepthMistDensity = uniform(0.0);
   private readonly uDepthMistColor = uniform(new THREE.Color('#A8C7B8'));
+  private readonly uDepthMistNearStart = uniform(3.2);
+  private readonly uDepthMistFalloff = uniform(1.0);
   private readonly uFilmGrainIntensity = uniform(0.0);
 
   // Reusable zero-GC math scratch vectors
@@ -639,6 +643,8 @@ export class PostProcessingPipeline {
     const uHalationIntensity = this.uHalationIntensity;
     const uDepthMistDensity = this.uDepthMistDensity;
     const uDepthMistColor = this.uDepthMistColor;
+    const uDepthMistNearStart = this.uDepthMistNearStart;
+    const uDepthMistFalloff = this.uDepthMistFalloff;
     const uFilmGrainIntensity = this.uFilmGrainIntensity;
     const uHighlightsWarmth = this.uHighlightsWarmth;
     const uShadowsCoolness = this.uShadowsCoolness;
@@ -946,11 +952,19 @@ export class PostProcessingPipeline {
           uCamProjInv
         );
         const mistDist = clamp(length(mistViewPos), float(0.0), float(90.0));
-        // Protect hero subject in the first ~3.2m so character faces remain contrast-rich
-        const distBeyondHero = max(float(0.0), mistDist.sub(3.2));
-        const mistFactor = float(1.0).sub(exp(distBeyondHero.mul(uDepthMistDensity).mul(-0.048)));
+        // Protect hero subject up to uDepthMistNearStart so foreground faces remain contrast-rich
+        const distBeyondHero = max(float(0.0), mistDist.sub(uDepthMistNearStart));
+        const mistFactor = float(1.0).sub(
+          exp(distBeyondHero.mul(uDepthMistDensity).mul(uDepthMistFalloff).mul(-0.048))
+        );
+        const fadeSpan = max(float(1.2), float(7.5).div(max(float(0.2), uDepthMistFalloff)));
+        const nearFade = smoothstep(
+          max(float(0.0), uDepthMistNearStart.sub(fadeSpan.mul(0.18))),
+          uDepthMistNearStart.add(fadeSpan),
+          mistDist
+        );
         const skySoftCap = select(isSkyPixel, float(0.45), float(0.84));
-        const mistMix = clamp(mistFactor.mul(smoothstep(float(2.4), float(10.5), mistDist)), float(0.0), skySoftCap);
+        const mistMix = clamp(mistFactor.mul(nearFade), float(0.0), skySoftCap);
         const warmMistTone = mix(uDepthMistColor, mix(uSunColor, uDepthMistColor, 0.55), 0.22);
         col.assign(mix(col, warmMistTone, mistMix));
       });
@@ -1839,6 +1853,16 @@ export class PostProcessingPipeline {
         ? THREE.MathUtils.clamp(co?.depthMistDensity ?? 0.35, 0, 1.4)
         : 0.0;
       this.uDepthMistColor.value.copy(co?.depthMistColor ?? this._defaultMistCol);
+      this.uDepthMistNearStart.value = THREE.MathUtils.clamp(
+        co?.depthMistNearStart ?? 3.2,
+        0,
+        18
+      );
+      this.uDepthMistFalloff.value = THREE.MathUtils.clamp(
+        co?.depthMistFalloff ?? 1.0,
+        0.2,
+        2.2
+      );
       this.uFilmGrainIntensity.value = filmGrainOn
         ? THREE.MathUtils.clamp(co?.filmGrainIntensity ?? 0.06, 0, 0.25)
         : 0.0;

@@ -22,6 +22,7 @@ import {
   Sparkles,
   Undo2,
   Unlock,
+  UserPen,
   Video,
   ZoomIn,
   ZoomOut,
@@ -51,6 +52,9 @@ interface StoryToolbarProps {
   worldImported: boolean;
   onToggleWorldImport: () => void;
   onEditWorldFromStory?: () => void;
+  onEditCharacterFromStory?: () => void;
+  selectedCharacterLabel?: string | null;
+  canEditSelectedCharacter?: boolean;
   showGrid: boolean;
   onToggleGrid: () => void;
   showCameraIcons?: boolean;
@@ -175,9 +179,12 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
   worldImported,
   onToggleWorldImport,
   onEditWorldFromStory,
+  onEditCharacterFromStory,
+  selectedCharacterLabel,
+  canEditSelectedCharacter = false,
   showGrid,
   onToggleGrid,
-  showCameraIcons = true,
+  showCameraIcons = false,
   onToggleCameraIcons,
   showLightIcons = true,
   onToggleLightIcons,
@@ -398,6 +405,21 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           </SymbolButton>
         )}
 
+        {onEditCharacterFromStory && (
+          <SymbolButton
+            helpId="characterBridge"
+            label={
+              canEditSelectedCharacter && selectedCharacterLabel
+                ? `Send "${selectedCharacterLabel}" to Character Maker`
+                : 'Select or add a character to edit in Character Maker'
+            }
+            disabled={!canEditSelectedCharacter}
+            onClick={onEditCharacterFromStory}
+          >
+            <UserPen size={14} strokeWidth={2.3} />
+          </SymbolButton>
+        )}
+
         <SymbolButton
           helpId="toggleGrid"
           label={showGrid ? 'Hide Yellow Grid' : 'Show Yellow Grid'}
@@ -411,15 +433,15 @@ export const StoryToolbar: React.FC<StoryToolbarProps> = ({
           <SymbolButton
             helpId="toggleCameraIcons"
             label={
-              showCameraIcons === false
-                ? 'Show Camera Icons in Viewport'
+              !showCameraIcons
+                ? 'Show Selected Camera Icon in Viewport'
                 : 'Hide Camera Icons in Viewport'
             }
-            active={showCameraIcons !== false}
+            active={showCameraIcons === true}
             onClick={onToggleCameraIcons}
           >
-            {showCameraIcons === false ? (
-              <CameraOff size={14} strokeWidth={2.3} className="text-[#F3C454]" />
+            {!showCameraIcons ? (
+              <CameraOff size={14} strokeWidth={2.3} className="opacity-70" />
             ) : (
               <Camera size={14} strokeWidth={2.3} />
             )}

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SculptMeshEntry } from './sculptEngine';
+import { recomputeSmoothSculptNormals, type SculptMeshEntry } from './sculptEngine';
 
 export type VertexSelectTool = 'marquee' | 'lasso';
 
@@ -441,7 +441,7 @@ export function translateWeightedSelection(
 
     if (touched) {
       pos.needsUpdate = true;
-      entry.mesh.geometry.computeVertexNormals();
+      recomputeSmoothSculptNormals(entry.mesh.geometry);
       entry.mesh.geometry.computeBoundingBox();
       entry.mesh.geometry.computeBoundingSphere();
       modified.push(entry.key);

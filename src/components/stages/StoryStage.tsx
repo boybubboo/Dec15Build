@@ -32,6 +32,7 @@ import {
   type StoryAnimationLayer,
   type StoryAnimLayerMask,
   type StoryAttachJoint,
+  type StoryAttachmentKeyframe,
   type StoryBeatMarker,
   type StoryCameraItem,
   type StoryCameraLookCue,
@@ -58,6 +59,7 @@ import {
 } from '../../types/maker';
 import { AudioEngine } from '../../utils/audio/audio';
 import { upgradeDefaultStorySceneWithCharacter } from '../../utils/storage/bundledDefaultCharacter';
+import { resolveStoryItemLinkedAssetId } from '../../utils/storySync';
 import { uid } from '../../utils/terrain';
 import { hasOpenWorldLandMass } from '../../utils/world/worldMap';
 import { StoryLeftPanel } from '../story/StoryLeftPanel';
@@ -155,6 +157,7 @@ import {
   EMPTY_PUPPET_JOINT_POSE,
   estimateDialogueDurationSec,
   evaluateDialoguePerformanceAtSec,
+  evaluateItemAttachmentAtTime,
   formatFrameTimecode,
   getStoryCharacterVoiceKey,
   hasActiveCinemaPostEffects,
@@ -162,6 +165,7 @@ import {
   resolveMotionChainSpans,
   resolveStoryCinemaSettings,
   smoothKeyframesPath,
+  STORY_ATTACH_JOINTS,
   STORY_BACKDROPS,
   STORY_CINEMA_PRESETS,
   STORY_LOOK_PRESETS,
@@ -505,7 +509,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               : it
           ),
         }),
-        { label: 'Edit Spring Bone', coalesceKey: `spring:${chainId}`, coalesceWindowMs: 250 }
+        { label: 'Edit Spring Bone', coalesceKey: `spring:${chainId}`, coalesceWindowMs: 600 }
       );
     },
     [updateStoryScene]
@@ -544,7 +548,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               : it
           ),
         }),
-        { label: 'Move Spring Joint', coalesceKey: `springJoint:${chainId}:${jointIndex}`, coalesceWindowMs: 200 }
+        { label: 'Move Spring Joint', coalesceKey: `springJoint:${chainId}:${jointIndex}`, coalesceWindowMs: 600 }
       );
     },
     [updateStoryScene]
@@ -1074,6 +1078,33 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     return () => window.removeEventListener('keydown', onKey);
   }, [isPreviewMode]);
 
+  const handleStoryUndo = useCallback(() => {
+    if (!store.canUndo) return;
+    viewportActionsRef.current?.clearCameraPoseOverride();
+    setCameraPoseDirty(false);
+    store.undo();
+  }, [store]);
+
+  const handleStoryRedo = useCallback(() => {
+    if (!store.canRedo) return;
+    viewportActionsRef.current?.clearCameraPoseOverride();
+    setCameraPoseDirty(false);
+    store.redo();
+  }, [store]);
+
+  const storyUndoStateRef = useRef({
+    canUndo: store.canUndo,
+    canRedo: store.canRedo,
+    handleStoryUndo,
+    handleStoryRedo,
+  });
+  storyUndoStateRef.current = {
+    canUndo: store.canUndo,
+    canRedo: store.canRedo,
+    handleStoryUndo,
+    handleStoryRedo,
+  };
+
   // Global Story section keyboard Undo / Redo shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y)
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -1088,32 +1119,39 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           target.isContentEditable
         ) {
           const inputType = (target as HTMLInputElement).type;
-          if (tag !== 'INPUT' || (inputType !== 'range' && inputType !== 'checkbox' && inputType !== 'button')) {
+          if (
+            tag !== 'INPUT' ||
+            (inputType !== 'range' &&
+              inputType !== 'checkbox' &&
+              inputType !== 'button' &&
+              inputType !== 'color')
+          ) {
             return;
           }
         }
       }
+      const cur = storyUndoStateRef.current;
       const key = ev.key.toLowerCase();
       if (key === 'z') {
         if (ev.shiftKey) {
-          if (store.canRedo) {
+          if (cur.canRedo) {
             ev.preventDefault();
-            store.redo();
+            cur.handleStoryRedo();
           }
-        } else if (store.canUndo) {
+        } else if (cur.canUndo) {
           ev.preventDefault();
-          store.undo();
+          cur.handleStoryUndo();
         }
       } else if (key === 'y') {
-        if (store.canRedo) {
+        if (cur.canRedo) {
           ev.preventDefault();
-          store.redo();
+          cur.handleStoryRedo();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [store]);
+  }, []);
 
   const stopSpeechPreview = useCallback(() => {
     if (speechTimerRef.current !== null) {
@@ -1164,7 +1202,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   }, []);
 
   const handleApplyLookPreset = useCallback(
-    (presetId: string) => {
+    (presetId: string, recordUndo = true) => {
       const preset = STORY_LOOK_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
       const rad = ((preset.patch.sunAngleDeg ?? 42) * Math.PI) / 180;
@@ -1215,7 +1253,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             ),
           };
         },
-        true
+        recordUndo ? { label: `Apply Look: ${preset.label}` } : false
       );
     },
     [currentLevel, updateStoryScene]
@@ -1751,8 +1789,10 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
         if (desiredCamId && desiredCamId !== activeCameraIdRef.current) {
           activeCameraIdRef.current = desiredCamId;
-          updateStoryScene((prev) =>
-            prev.activeCameraId === desiredCamId ? prev : { ...prev, activeCameraId: desiredCamId! }
+          updateStoryScene(
+            (prev) =>
+              prev.activeCameraId === desiredCamId ? prev : { ...prev, activeCameraId: desiredCamId! },
+            false
           );
         }
       }
@@ -1762,7 +1802,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           (nextNorm < prevNorm && cue.time <= nextNorm);
         if (!crossed) continue;
         if (cue.kind === 'look' && cue.lookPresetId) {
-          handleApplyLookPreset(cue.lookPresetId);
+          handleApplyLookPreset(cue.lookPresetId, false);
         }
       }
 
@@ -2035,10 +2075,38 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const handleUpdateLight = useCallback(
     (id: string, patch: Partial<StoryLightItem>) => {
       updateStoryScene(
-        (prev) => ({
-          ...prev,
-          lights: prev.lights.map((l) => (l.id === id ? { ...l, ...patch } : l)),
-        }),
+        (prev) => {
+          const nextLights = prev.lights.map((l) => (l.id === id ? { ...l, ...patch } : l));
+          const updated = nextLights.find((l) => l.id === id);
+          let nextLook = prev.look;
+          if (
+            updated &&
+            updated.kind === 'directional' &&
+            !updated.isolateToTarget &&
+            (patch.position || patch.target || patch.kind === 'directional')
+          ) {
+            const dx = updated.position[0] - updated.target[0];
+            const dy = updated.position[1] - updated.target[1];
+            const dz = updated.position[2] - updated.target[2];
+            const dist = Math.hypot(dx, dy, dz);
+            if (dist > 0.2) {
+              const azDeg = Math.round(((Math.atan2(dx, dz) * 180) / Math.PI + 360) % 360);
+              const elDeg = Math.round(
+                Math.max(8, Math.min(85, (Math.asin(Math.max(-1, Math.min(1, dy / dist))) * 180) / Math.PI))
+              );
+              nextLook = {
+                ...prev.look,
+                sunAngleDeg: azDeg,
+                sunElevationDeg: elDeg,
+              };
+            }
+          }
+          return {
+            ...prev,
+            look: nextLook,
+            lights: nextLights,
+          };
+        },
         { label: 'Edit Light', coalesceKey: `story:light:${id}` }
       );
     },
@@ -2096,7 +2164,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const handleToggleCameraIcons = useCallback(() => {
     updateStoryScene((prev) => ({
       ...prev,
-      showCameraIcons: prev.showCameraIcons === false ? true : false,
+      showCameraIcons: prev.showCameraIcons === true ? false : true,
     }));
   }, [updateStoryScene]);
 
@@ -2195,33 +2263,53 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [handleUpdateSceneItem]
   );
 
-  const handleAddLight = useCallback(() => {
-    const newId = `light_${uid()}`;
-    const idx = sceneState.lights.length + 1;
-    const newLight: StoryLightItem = {
-      id: newId,
-      name: `Studio Light ${idx}`,
-      kind: 'point',
-      color: '#FFF2C8',
-      intensity: 1.4,
-      softness: 0.55,
-      castShadow: false,
-      position: [2.2, 2.8, 2.4],
-      target: [0, 0.85, 0],
-      visible: true,
-      locked: false,
-    };
-    updateStoryScene(
-      (prev) => ({
-        ...prev,
-        lights: [...prev.lights, newLight],
-      }),
-      true
-    );
-    setSelectedIds([newId]);
-    setModifyContext({ kind: 'light', lightId: newId });
-    setLeftTab('scene');
-  }, [sceneState.lights.length, updateStoryScene]);
+  const handleAddLight = useCallback(
+    (kind: 'directional' | 'point' = 'point') => {
+      const hasCanonicalSun = sceneState.lights.some((l) => l.id === 'light_key_sun');
+      const hasAnySun = sceneState.lights.some((l) => l.kind === 'directional');
+      const isSun = kind === 'directional';
+      const newId = isSun && !hasCanonicalSun ? 'light_key_sun' : `light_${uid()}`;
+      const idx = sceneState.lights.length + 1;
+      const newLight: StoryLightItem = isSun
+        ? {
+            id: newId,
+            name: hasAnySun ? `Sun Light ${idx}` : 'Key Sun Light',
+            kind: 'directional',
+            color: '#FFF5E0',
+            intensity: 1.75,
+            softness: 0.45,
+            castShadow: true,
+            position: [6, 10, 7],
+            target: [0, 0.8, 0],
+            visible: true,
+            locked: false,
+          }
+        : {
+            id: newId,
+            name: `Studio Light ${idx}`,
+            kind: 'point',
+            color: '#FFF2C8',
+            intensity: 1.4,
+            softness: 0.55,
+            castShadow: false,
+            position: [2.2, 2.8, 2.4],
+            target: [0, 0.85, 0],
+            visible: true,
+            locked: false,
+          };
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          lights: isSun ? [newLight, ...prev.lights] : [...prev.lights, newLight],
+        }),
+        { label: isSun ? 'Add Key Sun Light' : 'Add Studio Light' }
+      );
+      setSelectedIds([newId]);
+      setModifyContext({ kind: 'light', lightId: newId });
+      setLeftTab('scene');
+    },
+    [sceneState.lights, updateStoryScene]
+  );
 
   const handleAddCamera = useCallback(() => {
     const pose = viewportActionsRef.current?.getCameraPose();
@@ -2734,7 +2822,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       itemId: string,
       layerId: string,
       nextKeyframes: StorySceneKeyframe[],
-      recordUndo = true
+      undoOpt:
+        | boolean
+        | { recordUndo?: boolean; label?: string; coalesceKey?: string; coalesceWindowMs?: number } = true
     ) => {
       updateStoryScene(
         (prev) => ({
@@ -2748,7 +2838,11 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               : item
           ),
         }),
-        recordUndo ? { label: 'Edit Curves', coalesceKey: `story:curves:${itemId}:${layerId}` } : false
+        typeof undoOpt === 'boolean'
+          ? undoOpt
+            ? { label: 'Edit Curves', coalesceKey: `story:curves:${itemId}:${layerId}` }
+            : false
+          : undoOpt
       );
     },
     [updateStoryScene]
@@ -3956,39 +4050,430 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [updateStoryScene]
   );
 
-  const handleBakePropPhysics = useCallback(
-    (itemId: string) => {
+  const handleKeyAttachObject = useCallback(
+    (
+      itemId: string,
+      parentItemId: string,
+      attachJoint: StoryAttachJoint,
+      fitOverride?: {
+        localPosition?: [number, number, number];
+        localRotationDeg?: [number, number, number];
+        scale?: [number, number, number];
+      }
+    ) => {
+      const tNow = clampNum(Math.round(playheadRef.current * 1000) / 1000, 0, 1);
+      const jointSpec =
+        STORY_ATTACH_JOINTS.find((j) => j.id === attachJoint) ?? STORY_ATTACH_JOINTS[0];
       updateStoryScene(
         (prev) => ({
           ...prev,
           items: prev.items.map((item) => {
             if (item.id !== itemId) return item;
-            const phys = item.propPhysics ?? {
-              mode: 'dynamic',
-              gravityScale: 1.0,
-              bounciness: 0.42,
-              friction: 0.55,
+            const curAtt = evaluateItemAttachmentAtTime(item, tNow);
+            const sameParentJoint =
+              curAtt.parentItemId === parentItemId && curAtt.attachJoint === attachJoint;
+            const defOff: [number, number, number] = jointSpec.defaultOffset
+              ? [jointSpec.defaultOffset[0], jointSpec.defaultOffset[1], jointSpec.defaultOffset[2]]
+              : [0, 0, 0];
+            const curPos: [number, number, number] = curAtt.localPosition
+              ? [curAtt.localPosition[0], curAtt.localPosition[1], curAtt.localPosition[2]]
+              : [item.position[0], item.position[1], item.position[2]];
+            const curRot: [number, number, number] = curAtt.localRotationDeg
+              ? [curAtt.localRotationDeg[0], curAtt.localRotationDeg[1], curAtt.localRotationDeg[2]]
+              : [item.rotationDeg[0], item.rotationDeg[1], item.rotationDeg[2]];
+            const curScale: [number, number, number] = curAtt.scale
+              ? [curAtt.scale[0], curAtt.scale[1], curAtt.scale[2]]
+              : [item.scale[0], item.scale[1], item.scale[2]];
+
+            const localPosition: [number, number, number] =
+              fitOverride?.localPosition ?? (sameParentJoint ? curPos : defOff);
+            const localRotationDeg: [number, number, number] =
+              fitOverride?.localRotationDeg ?? (sameParentJoint ? curRot : [0, 0, 0]);
+            const nextScale: [number, number, number] =
+              fitOverride?.scale ?? (sameParentJoint ? curScale : [item.scale[0], item.scale[1], item.scale[2]]);
+
+            const existingKeys = [...(item.attachmentKeys ?? [])].sort(
+              (a, b) => a.time - b.time
+            );
+            // If statically attached before tNow without keys, preserve initial state at t=0
+            if (existingKeys.length === 0 && tNow > 0.01) {
+              existingKeys.push({
+                id: `att_${uid()}`,
+                time: 0,
+                parentItemId: item.parentItemId ?? null,
+                attachJoint: item.attachJoint ?? 'rightHand',
+                localPosition: item.parentItemId ? [...item.position] : [0, 0, 0],
+                localRotationDeg: item.parentItemId ? [...item.rotationDeg] : [0, 0, 0],
+                scale: [...item.scale],
+              });
+            }
+
+            const nextKey: StoryAttachmentKeyframe = {
+              id: `att_${uid()}`,
+              time: tNow,
+              parentItemId,
+              attachJoint,
+              localPosition: [...localPosition],
+              localRotationDeg: [...localRotationDeg],
+              scale: [...nextScale],
+            };
+
+            const nearIdx = existingKeys.findIndex((k) => Math.abs(k.time - tNow) < 0.015);
+            const nextKeys =
+              nearIdx >= 0
+                ? existingKeys.map((k, idx) =>
+                    idx === nearIdx ? { ...nextKey, id: k.id } : k
+                  )
+                : [...existingKeys, nextKey].sort((a, b) => a.time - b.time);
+
+            return {
+              ...item,
+              parentItemId,
+              attachJoint,
+              position: [...localPosition],
+              rotationDeg: [...localRotationDeg],
+              scale: [...nextScale],
+              attachmentKeys: nextKeys,
+            };
+          }),
+        }),
+        { label: `Attach Object (${jointSpec.shortLabel})` }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleDetachObjectAtPlayhead = useCallback(
+    (itemId: string, opts?: { withPhysicsThrow?: boolean }) => {
+      const tNow = clampNum(Math.round(playheadRef.current * 1000) / 1000, 0, 1);
+      const liveWorld = viewportActionsRef.current?.getItemWorldTransform(itemId) ?? null;
+      const sampleGroundY = (x: number, z: number, y: number): number => {
+        const hit = viewportActionsRef.current?.getSurfaceHeightBelow(x, z, y + 1.5, itemId);
+        return typeof hit === 'number' && Number.isFinite(hit) ? hit : 0;
+      };
+
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const curAtt = evaluateItemAttachmentAtTime(item, tNow);
+            const existingKeys = [...(item.attachmentKeys ?? [])].sort(
+              (a, b) => a.time - b.time
+            );
+
+            // Preserve prior held state at t=0 if user detaches mid-timeline from a static attachment
+            if (existingKeys.length === 0 && curAtt.parentItemId && tNow > 0.01) {
+              const prevPos = curAtt.localPosition ?? item.position;
+              const prevRot = curAtt.localRotationDeg ?? item.rotationDeg;
+              const prevScale = curAtt.scale ?? item.scale;
+              existingKeys.push({
+                id: `att_${uid()}`,
+                time: 0,
+                parentItemId: curAtt.parentItemId,
+                attachJoint: curAtt.attachJoint,
+                localPosition: [prevPos[0], prevPos[1], prevPos[2]],
+                localRotationDeg: [prevRot[0], prevRot[1], prevRot[2]],
+                scale: [prevScale[0], prevScale[1], prevScale[2]],
+              });
+            }
+
+            const detachKey: StoryAttachmentKeyframe = {
+              id: `att_${uid()}`,
+              time: tNow,
+              parentItemId: null,
+              attachJoint: curAtt.attachJoint,
+              localPosition: [0, 0, 0],
+              localRotationDeg: [0, 0, 0],
+              scale: liveWorld ? [...liveWorld.scale] : [...item.scale],
+            };
+
+            const nearIdx = existingKeys.findIndex((k) => Math.abs(k.time - tNow) < 0.015);
+            const nextKeys =
+              tNow <= 0.01 && existingKeys.length <= 1
+                ? []
+                : nearIdx >= 0
+                ? existingKeys.map((k, idx) =>
+                    idx === nearIdx ? { ...detachKey, id: k.id } : k
+                  )
+                : [...existingKeys, detachKey].sort((a, b) => a.time - b.time);
+
+            const worldPos: [number, number, number] = liveWorld
+              ? [...liveWorld.position]
+              : [...item.position];
+            const worldRot: [number, number, number] = liveWorld
+              ? [...liveWorld.rotationDeg]
+              : [...item.rotationDeg];
+            const worldScale: [number, number, number] = liveWorld
+              ? [...liveWorld.scale]
+              : [...item.scale];
+
+            if (opts?.withPhysicsThrow) {
+              const basePhys = item.propPhysics ?? {
+                mode: 'dynamic' as const,
+                gravityScale: 1.0,
+                bounciness: 0.42,
+                friction: 0.52,
+                throwSpeed: 4.8,
+                throwAngleDeg: 32,
+                throwYawDeg: 0,
+                spinRate: 180,
+              };
+              const throwPhys = {
+                ...basePhys,
+                mode: 'dynamic' as const,
+                throwSpeed:
+                  basePhys.throwSpeed !== undefined && basePhys.throwSpeed > 0.05
+                    ? basePhys.throwSpeed
+                    : 4.8,
+                throwAngleDeg:
+                  basePhys.throwAngleDeg !== undefined ? basePhys.throwAngleDeg : 32,
+                spinRate: basePhys.spinRate !== undefined ? basePhys.spinRate : 180,
+              };
+
+              const baked = bakePropPhysicsKeyframes(
+                item,
+                throwPhys,
+                tNow,
+                prev.duration,
+                () => `kf_${uid()}`,
+                {
+                  startPosition: worldPos,
+                  startRotationDeg: worldRot,
+                  startScale: worldScale,
+                  forwardXZ: liveWorld?.forwardXZ,
+                  sampleGroundY,
+                }
+              );
+
+              const preservedBefore = item.keyframes.filter((k) => k.time < tNow - 0.01);
+              return {
+                ...item,
+                parentItemId: nextKeys.length > 0 ? item.parentItemId : null,
+                position: worldPos,
+                rotationDeg: worldRot,
+                scale: worldScale,
+                propPhysics: throwPhys,
+                attachmentKeys: nextKeys,
+                keyframes: [...preservedBefore, ...baked].sort((a, b) => a.time - b.time),
+              };
+            }
+
+            // Standard clean detach: stamp exact world transform keyframe at tNow so there is zero pop
+            const nextKeyframes = upsertKeyframeIntoList(
+              item.keyframes,
+              {
+                position: worldPos,
+                rotationDeg: worldRot,
+                scale: worldScale,
+              },
+              'transform',
+              tNow,
+              0.015
+            );
+
+            return {
+              ...item,
+              parentItemId: nextKeys.length > 0 ? item.parentItemId : null,
+              position: worldPos,
+              rotationDeg: worldRot,
+              scale: worldScale,
+              attachmentKeys: nextKeys,
+              keyframes: nextKeyframes,
+            };
+          }),
+        }),
+        { label: opts?.withPhysicsThrow ? 'Detach & Throw Object' : 'Detach Object' }
+      );
+    },
+    [updateStoryScene, upsertKeyframeIntoList]
+  );
+
+  const handleUpdateAttachmentOffset = useCallback(
+    (
+      itemId: string,
+      patch: {
+        localPosition?: [number, number, number];
+        localRotationDeg?: [number, number, number];
+        scale?: [number, number, number];
+      }
+    ) => {
+      const tNow = playheadRef.current;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const evalAtt = evaluateItemAttachmentAtTime(item, tNow);
+            if (evalAtt.activeKey && item.attachmentKeys && item.attachmentKeys.length > 0) {
+              const targetKeyId = evalAtt.activeKey.id;
+              return {
+                ...item,
+                position: patch.localPosition ?? item.position,
+                rotationDeg: patch.localRotationDeg ?? item.rotationDeg,
+                scale: patch.scale ?? item.scale,
+                attachmentKeys: item.attachmentKeys.map((k) =>
+                  k.id !== targetKeyId
+                    ? k
+                    : {
+                        ...k,
+                        localPosition: patch.localPosition ?? k.localPosition,
+                        localRotationDeg: patch.localRotationDeg ?? k.localRotationDeg,
+                        scale: patch.scale ?? k.scale,
+                      }
+                ),
+              };
+            }
+            return {
+              ...item,
+              position: patch.localPosition ?? item.position,
+              rotationDeg: patch.localRotationDeg ?? item.rotationDeg,
+              scale: patch.scale ?? item.scale,
+            };
+          }),
+        }),
+        false
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleDeleteAttachmentKey = useCallback(
+    (itemId: string, attachKeyId: string) => {
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const remaining = (item.attachmentKeys ?? []).filter((k) => k.id !== attachKeyId);
+            return {
+              ...item,
+              attachmentKeys: remaining,
+              parentItemId: remaining.length === 0 ? null : item.parentItemId,
+            };
+          }),
+        }),
+        { label: 'Delete Attachment Key' }
+      );
+    },
+    [updateStoryScene]
+  );
+
+  const handleKeyItemTransform = useCallback(
+    (itemId: string) => {
+      const tNow = clampNum(Math.round(playheadRef.current * 1000) / 1000, 0, 1);
+      const liveWorld = viewportActionsRef.current?.getItemWorldTransform(itemId) ?? null;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId || item.kind === 'audio') return item;
+            const evalAtt = evaluateItemAttachmentAtTime(item, tNow);
+            if (evalAtt.parentItemId) {
+              // Key the current bone-local placement if currently attached
+              const attPos = evalAtt.localPosition ?? item.position;
+              const attRot = evalAtt.localRotationDeg ?? item.rotationDeg;
+              const attScale = evalAtt.scale ?? item.scale;
+              const nextKey: StoryAttachmentKeyframe = {
+                id: `att_${uid()}`,
+                time: tNow,
+                parentItemId: evalAtt.parentItemId,
+                attachJoint: evalAtt.attachJoint,
+                localPosition: [attPos[0], attPos[1], attPos[2]],
+                localRotationDeg: [attRot[0], attRot[1], attRot[2]],
+                scale: [attScale[0], attScale[1], attScale[2]],
+              };
+              const existing = [...(item.attachmentKeys ?? [])].sort((a, b) => a.time - b.time);
+              const nearIdx = existing.findIndex((k) => Math.abs(k.time - tNow) < 0.015);
+              const nextKeys =
+                nearIdx >= 0
+                  ? existing.map((k, idx) => (idx === nearIdx ? { ...nextKey, id: k.id } : k))
+                  : [...existing, nextKey].sort((a, b) => a.time - b.time);
+              return { ...item, attachmentKeys: nextKeys };
+            }
+            const pos = liveWorld ? liveWorld.position : item.position;
+            const rot = liveWorld ? liveWorld.rotationDeg : item.rotationDeg;
+            const scl = liveWorld ? liveWorld.scale : item.scale;
+            const activeLayer = getActiveTargetLayer(item);
+            return commitLayerPatchToItem(item, activeLayer.id, (layer) => ({
+              ...layer,
+              keyframes: upsertKeyframeIntoList(
+                layer.keyframes,
+                {
+                  position: layer.isBase ? pos : [0, 0, 0],
+                  rotationDeg: layer.isBase ? rot : [0, 0, 0],
+                  scale: layer.isBase ? scl : [1, 1, 1],
+                },
+                'transform',
+                tNow,
+                0.015
+              ),
+            }));
+          }),
+        }),
+        { label: 'Key Object Transform' }
+      );
+    },
+    [updateStoryScene, upsertKeyframeIntoList]
+  );
+
+  const handleBakePropPhysics = useCallback(
+    (itemId: string) => {
+      const tNow = clampNum(Math.round(playheadRef.current * 1000) / 1000, 0, 1);
+      const curItem = sceneState.items.find((i) => i.id === itemId);
+      if (curItem) {
+        const curAtt = evaluateItemAttachmentAtTime(curItem, tNow);
+        if (curAtt.parentItemId) {
+          handleDetachObjectAtPlayhead(itemId, { withPhysicsThrow: true });
+          return;
+        }
+      }
+      const liveWorld = viewportActionsRef.current?.getItemWorldTransform(itemId) ?? null;
+      const sampleGroundY = (x: number, z: number, y: number): number => {
+        const hit = viewportActionsRef.current?.getSurfaceHeightBelow(x, z, y + 1.5, itemId);
+        return typeof hit === 'number' && Number.isFinite(hit) ? hit : 0;
+      };
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          items: prev.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const phys = {
+              mode: 'dynamic' as const,
+              gravityScale: item.propPhysics?.gravityScale ?? 1.0,
+              bounciness: item.propPhysics?.bounciness ?? 0.42,
+              friction: item.propPhysics?.friction ?? 0.55,
+              throwSpeed: item.propPhysics?.throwSpeed ?? 0,
+              throwAngleDeg: item.propPhysics?.throwAngleDeg ?? 25,
+              throwYawDeg: item.propPhysics?.throwYawDeg ?? 0,
+              spinRate: item.propPhysics?.spinRate ?? 90,
             };
             const baked = bakePropPhysicsKeyframes(
               item,
               phys,
-              playheadRef.current,
+              tNow,
               prev.duration,
-              () => `kf_${uid()}`
+              () => `kf_${uid()}`,
+              {
+                startPosition: liveWorld?.position,
+                startRotationDeg: liveWorld?.rotationDeg,
+                startScale: liveWorld?.scale,
+                forwardXZ: liveWorld?.forwardXZ,
+                sampleGroundY,
+              }
             );
-            const preservedBefore = item.keyframes.filter(
-              (k) => k.time < playheadRef.current - 0.01
-            );
+            const preservedBefore = item.keyframes.filter((k) => k.time < tNow - 0.01);
             return {
               ...item,
+              propPhysics: phys,
               keyframes: [...preservedBefore, ...baked].sort((a, b) => a.time - b.time),
             };
           }),
         }),
-        true
+        { label: 'Simulate & Bake Prop Physics' }
       );
     },
-    [updateStoryScene]
+    [handleDetachObjectAtPlayhead, sceneState.items, updateStoryScene]
   );
 
   const handleCollisionTriggered = useCallback(
@@ -5120,7 +5605,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       itemId: string,
       side: 'left' | 'right',
       posePatch: Partial<StoryHandPose>,
-      mirrorToOpposite = false
+      mirrorToOpposite = false,
+      options?: { forceKey?: boolean; ignoreSymmetry?: boolean }
     ) => {
       const tNow = playheadRef.current;
       updateStoryScene(
@@ -5136,15 +5622,39 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               ...prevHands,
               [side]: nextSidePose,
             };
-            if (mirrorToOpposite || item.puppetSymmetry) {
+            if ((mirrorToOpposite || item.puppetSymmetry) && !options?.ignoreSymmetry) {
               const oppSide = side === 'left' ? 'right' : 'left';
               nextHands[oppSide] = { ...nextSidePose };
             }
             return commitLayerPatchToItem(item, activeLayer.id, (layer) => {
               const nextLayer: StoryAnimationLayer = { ...layer, handPoses: nextHands };
-              if (prev.autoKey || isRecording) {
+              if (prev.autoKey || isRecording || options?.forceKey) {
+                let baseKfs = layer.keyframes;
+                // If force-keying a hand grab/release mid-timeline with no prior hand keyframes,
+                // preserve the prior hand pose at t=0 so the hand transitions naturally.
+                if (
+                  options?.forceKey &&
+                  tNow > 0.015 &&
+                  !baseKfs.some((k) => k.handPoses !== undefined)
+                ) {
+                  baseKfs = upsertKeyframeIntoList(
+                    baseKfs,
+                    {
+                      position: layer.isBase ? item.position : [0, 0, 0],
+                      rotationDeg: layer.isBase ? item.rotationDeg : [0, 0, 0],
+                      scale: layer.isBase ? item.scale : [1, 1, 1],
+                      puppetPose: layer.puppetPose,
+                      handPoses: prevHands,
+                      expressionId: layer.expressionId,
+                      visemeId: layer.visemeId,
+                    },
+                    'pose',
+                    0,
+                    0.015
+                  );
+                }
                 nextLayer.keyframes = upsertKeyframeIntoList(
-                  layer.keyframes,
+                  baseKfs,
                   {
                     position: layer.isBase ? item.position : [0, 0, 0],
                     rotationDeg: layer.isBase ? item.rotationDeg : [0, 0, 0],
@@ -5164,7 +5674,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           }),
         }),
         {
-          label: 'Pose Hand',
+          label: options?.forceKey ? 'Wrap Hand Grip' : 'Pose Hand',
           coalesceKey: isRecording ? 'story:liveRecord' : `story:hand:${itemId}:${side}`,
           coalesceWindowMs: isRecording ? 1500 : 600,
         }
@@ -6365,6 +6875,39 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [currentLevel, currentProject, playhead, sceneState, store, updateStoryScene]
   );
 
+  const handleEditCharacterFromStory = useCallback(() => {
+    const targetChar = activeCharacter;
+    if (!targetChar) return;
+    const actor = targetChar.actorTarget;
+    if (actor?.kind === 'monsterBlueprint') {
+      const ent = actor.entityId
+        ? currentLevel?.entities.find((e) => e.id === actor.entityId)
+        : undefined;
+      store.openMonsterMaker({
+        entityId: actor.entityId ?? null,
+        blueprint: ent?.monsterConfig ?? null,
+      });
+      return;
+    }
+    const linkedAssetId = resolveStoryItemLinkedAssetId(
+      targetChar,
+      currentProject,
+      currentLevel
+    );
+    const isBuiltInHero =
+      actor?.kind === 'builtInHero' || actor?.kind === 'standardHumanoid';
+    const entityId =
+      actor && 'entityId' in actor ? (actor.entityId ?? null) : null;
+    store.openCharacterMaker(linkedAssetId ?? undefined, {
+      storyItemId: targetChar.id,
+      itemName: targetChar.name,
+      initialAssetId: linkedAssetId,
+      isBuiltInHero,
+      entityId,
+      defaultPresetId: 'stylizedHumanoid',
+    });
+  }, [activeCharacter, currentLevel, currentProject, store]);
+
   useEffect(() => {
     store.registerStoryWorldBridgeHandler(() =>
       handleEnterWorldFromStory({ ensureMovieSet: false })
@@ -6429,11 +6972,14 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           onEditWorldFromStory={() => {
             handleEnterWorldFromStory({ ensureMovieSet: true });
           }}
+          onEditCharacterFromStory={handleEditCharacterFromStory}
+          selectedCharacterLabel={activeCharacter?.name ?? null}
+          canEditSelectedCharacter={Boolean(activeCharacter)}
           showGrid={sceneState.showGrid}
           onToggleGrid={() =>
             updateStoryScene((prev) => ({ ...prev, showGrid: !prev.showGrid }))
           }
-          showCameraIcons={sceneState.showCameraIcons !== false}
+          showCameraIcons={sceneState.showCameraIcons === true}
           onToggleCameraIcons={handleToggleCameraIcons}
           showLightIcons={sceneState.showLightIcons !== false}
           onToggleLightIcons={handleToggleLightIcons}
@@ -6445,8 +6991,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           canRedo={store.canRedo}
           undoLabel={store.undoLabel}
           redoLabel={store.redoLabel}
-          onUndo={store.undo}
-          onRedo={store.redo}
+          onUndo={handleStoryUndo}
+          onRedo={handleStoryRedo}
           onOpenAiDirector={() => requestOpenContextualAiModal('story')}
           isRenderPanelOpen={modifyContext?.kind === 'renderSettings'}
           cinemaActive={hasActiveCinemaPostEffects(resolveStoryCinemaSettings(sceneState.look))}
@@ -6743,6 +7289,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onCloseSpringBonesSection={handleExitSpringBoneEdit}
               isPickingMixSlotB={isPickingMixSlotB}
               onPickAnimForMixSlotB={handlePickAnimForMixSlotB}
+              onOpenSkyAtmosphere={() => setModifyContext({ kind: 'skyAtmosphere' })}
             />
           )}
 
@@ -7330,6 +7877,11 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onResetTimelineChipShape={handleResetTimelineChipShape}
               onSplitTimelineChip={handleSplitTimelineChip}
               onDeleteTimelineChip={handleDeleteTimelineChip}
+              onKeyAttachObject={handleKeyAttachObject}
+              onDetachObjectAtPlayhead={handleDetachObjectAtPlayhead}
+              onUpdateAttachmentOffset={handleUpdateAttachmentOffset}
+              onDeleteAttachmentKey={handleDeleteAttachmentKey}
+              onKeyItemTransform={handleKeyItemTransform}
               onBakePropPhysics={handleBakePropPhysics}
               onSmoothItemPath={handleSmoothItemPath}
               onUpdateMotionStep={handleUpdateMotionStep}
@@ -7424,6 +7976,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               }}
               onUpdateLook={handleUpdateLook}
               onApplyCinemaPreset={handleApplyCinemaPreset}
+              onOpenCinemaRender={() => setModifyContext({ kind: 'renderSettings' })}
               onOpenFullVisualBrowser={() => setShowFullMotionBrowser(true)}
               renderExportSettings={renderExportSettings}
               stillPreview={stillPreview}
@@ -7522,8 +8075,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             canRedo={store.canRedo}
             undoLabel={store.undoLabel}
             redoLabel={store.redoLabel}
-            onUndo={store.undo}
-            onRedo={store.redo}
+            onUndo={handleStoryUndo}
+            onRedo={handleStoryRedo}
             onTogglePlay={() => {
               stopAudioScrubGrain();
               setIsPreviewingStoryboardShot(false);

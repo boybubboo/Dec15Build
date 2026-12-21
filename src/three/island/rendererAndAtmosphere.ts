@@ -1596,6 +1596,29 @@ const skyFbmCloudTsl = Fn(([pIn]: [any]) => {
   return v;
 });
 
+const skyCellPuffTsl = Fn(([pIn]: [any]) => {
+  const ip = floor(pIn);
+  const fp = fract(pIn);
+  const maxLobe = float(0.0).toVar();
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      const off = vec2(ox, oy);
+      const cellId = ip.add(off);
+      const rx = skyHash21Tsl(cellId.add(vec2(17.1, 31.7)));
+      const ry = skyHash21Tsl(cellId.add(vec2(59.3, 11.9)));
+      const rSize = skyHash21Tsl(cellId.add(vec2(91.7, 43.1)));
+      const center = off.add(vec2(0.18, 0.18)).add(vec2(rx, ry).mul(0.64));
+      const diff = fp.sub(center);
+      const stretch = mix(float(0.75), float(1.38), rSize);
+      const dist = length(vec2(diff.x.div(stretch), diff.y.mul(1.12)));
+      const rad = mix(float(0.26), float(0.52), rSize);
+      const lobe = float(1.0).sub(smoothstep(rad.mul(0.18), rad, dist));
+      maxLobe.assign(max(maxLobe, lobe));
+    }
+  }
+  return maxLobe;
+});
+
 export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
   const domeR = 2400 * radiusScale;
   if (!scene.userData.__makerSkyDome && !scene.getObjectByName('maker-skydome')) {
@@ -1603,6 +1626,9 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
     const uZenith = uniform(new THREE.Color('#34466E'));
     const uMidSky = uniform(new THREE.Color('#A66E64'));
     const uHorizon = uniform(new THREE.Color('#D88E5A'));
+    const uHorizonBand = uniform(0.34);
+    const uHorizonContrast = uniform(1.0);
+    const uSkyVignette = uniform(0.0);
     const uSunDir = uniform(new THREE.Vector3(0.6, 0.28, 0.45).normalize());
     const uSunColor = uniform(new THREE.Color('#FFA95C'));
     const uSunVisible = uniform(1.0);
@@ -1624,9 +1650,15 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
     const uCloudDensity = uniform(0.58);
     const uCloudOpacity = uniform(0.88);
     const uCloudSoftness = uniform(0.68);
+    const uCloudSeparation = uniform(0.0);
+    const uCloudEdgeDetail = uniform(0.65);
     const uCloudHeightNorm = uniform(0.25);
     const uCloudScale = uniform(1.0);
     const uCloudColor = uniform(new THREE.Color('#F5EDE4'));
+    const uCloudTopLight = uniform(1.05);
+    const uCloudShadowColor = uniform(new THREE.Color('#7C92B0'));
+    const uCloudShadowOverride = uniform(0.0);
+    const uCloudShadowDepth = uniform(0.55);
     const uStormFactor = uniform(0.0);
     const uLightningFlash = uniform(0.0);
     const uTime = uniform(0);
@@ -1643,10 +1675,22 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
     skyMat.colorNode = Fn(() => {
       const dir = normalize(positionLocal);
       const elev = clamp(dir.y, 0.0, 1.0);
-      const lowerT = smoothstep(0.0, 0.34, elev);
-      const upperT = smoothstep(0.24, 0.95, elev);
+      const lowerBand = clamp(uHorizonBand, 0.1, 0.92);
+      const lowerT = smoothstep(0.0, lowerBand, elev);
+      const upperT = smoothstep(lowerBand.mul(0.72), 0.96, elev);
       const col = mix(uHorizon, uMidSky, lowerT).toVar();
       col.assign(mix(col, uZenith, pow(upperT, 0.85)));
+
+      // Sky Dome upper vignette & horizon contrast shaping
+      const skyLum = dot(col, vec3(0.299, 0.587, 0.114));
+      col.assign(
+        max(
+          vec3(0.0),
+          mix(vec3(skyLum), col, clamp(uHorizonContrast, 0.55, 1.65))
+        )
+      );
+      const skyVigMask = smoothstep(0.06, 0.88, elev).mul(clamp(uSkyVignette, 0.0, 1.0)).mul(0.68);
+      col.mulAssign(float(1.0).sub(skyVigMask));
 
       const sunDirN = normalize(uSunDir);
       const sunDot = max(0.0, dot(dir, sunDirN));
@@ -1666,7 +1710,10 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
         .sub(exp(opticalAirMass.mul(-0.22)))
         .mul(float(1.0).sub(elev));
       const rayleighTint = mix(uHorizon, uSunColor, float(0.28).add(uWarmGlow.mul(0.32)));
-      col.assign(mix(col, rayleighTint, clamp(rayleighHorizonLift.mul(0.45), 0.0, 0.55)));
+      const contrastDamp = clamp(float(1.85).sub(uHorizonContrast), 0.15, 1.35);
+      col.assign(
+        mix(col, rayleighTint, clamp(rayleighHorizonLift.mul(0.45).mul(contrastDamp), 0.0, 0.55))
+      );
 
       const g = float(0.78);
       const g2 = g.mul(g);
@@ -1786,22 +1833,40 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
         col.addAssign(auroraCol.mul(auroraField).mul(uAuroraIntensity).mul(0.95));
       });
 
-      // High-Res Volumetric Sky Cloud Strata with Softness, Opacity, Height & Storm Thunderheads
+      // High-Res Volumetric Sky Cloud Strata with Separated Cloud Masses, Edge Detail, Softness, Top/Bottom Lighting & Horizon Contrast
       If(
-        uCloudDensity.greaterThan(0.01).and(uCloudOpacity.greaterThan(0.01)).and(dir.y.greaterThan(0.008)),
+        uCloudDensity.greaterThan(0.01).and(uCloudOpacity.greaterThan(0.01)).and(dir.y.greaterThan(0.004)),
         () => {
           const heightProj = mix(float(0.11), float(0.28), uCloudHeightNorm);
           const uvScale = float(1.42).div(max(0.45, uCloudScale));
           const skyUV = vec2(dir.x, dir.z).div(dir.y.add(heightProj)).mul(uvScale);
           const drift = vec2(uTime.mul(0.024), uTime.mul(0.011));
+          const edgeDetail = clamp(uCloudEdgeDetail, 0.0, 1.0);
+          const sepAmt = clamp(uCloudSeparation, 0.0, 1.0);
 
-          // Domain warp for silky, organic cloud edges (single warp + 3-oct FBM + wisp + sun shadow = ~5.5x faster)
+          // Domain warp scales cleanly with softness + edge detail (low edgeDetail -> smooth sculpted Pixar billows)
           const warpN = skyValueNoiseTsl(skyUV.mul(1.5).add(drift.mul(0.8)));
-          const warpedUV = skyUV.add(vec2(warpN.sub(0.5), warpN.mul(0.7).sub(0.35)).mul(mix(0.18, 0.48, uCloudSoftness)));
+          const warpStrength = mix(0.05, 0.46, uCloudSoftness).mul(mix(0.22, 1.0, edgeDetail));
+          const warpedUV = skyUV.add(vec2(warpN.sub(0.5), warpN.mul(0.7).sub(0.35)).mul(warpStrength));
 
           const n1 = skyFbmCloudTsl(warpedUV.add(drift));
-          const n2 = skyValueNoiseTsl(warpedUV.mul(2.25).sub(drift.mul(1.38)));
-          const rawCloud = n1.mul(0.72).add(n2.mul(0.28)).toVar();
+          const n2 = skyValueNoiseTsl(warpedUV.mul(2.35).sub(drift.mul(1.38)));
+          const noiseCombo = n1.mul(0.72).add(n2.mul(0.28));
+
+          // Separated individual cloud islands using 2-tier cellular billows masked cleanly from open sky
+          const cellPrimary = skyCellPuffTsl(warpedUV.mul(0.56).add(drift.mul(0.82)));
+          const cellBumps = skyCellPuffTsl(
+            warpedUV.mul(1.16).add(vec2(3.7, 1.9)).add(drift.mul(0.92))
+          );
+          const puffBody = clamp(
+            cellPrimary.mul(0.78).add(cellPrimary.mul(cellBumps).mul(0.46)),
+            0.0,
+            1.0
+          );
+          const detailMod = mix(float(0.9), noiseCombo.mul(1.34), mix(0.16, 0.96, edgeDetail));
+          const isolatedCloud = clamp(puffBody.mul(detailMod), 0.0, 1.0);
+
+          const rawCloud = mix(noiseCombo, isolatedCloud, sepAmt).toVar();
           const sunOffset = vec2(sunDirN.x, sunDirN.z).mul(0.16);
           const opticalThickness = float(0.45).toVar();
 
@@ -1816,24 +1881,45 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
             );
           });
 
-          const threshold = mix(0.82, 0.25, uCloudDensity);
-          const featherSpan = mix(0.08, 0.44, uCloudSoftness);
+          // Vertical top-to-bottom illumination within each cloud mass (radial UV toward zenith vs horizon)
+          const radialDir = normalize(skyUV.add(vec2(0.0001, 0.0001)));
+          const upUV = warpedUV.sub(radialDir.mul(0.1)).add(drift);
+          const upNoise = skyValueNoiseTsl(upUV);
+          const upMaskVal = mix(
+            upNoise,
+            skyCellPuffTsl(upUV.mul(0.56)).mul(mix(float(0.9), upNoise.mul(1.25), edgeDetail)),
+            sepAmt
+          );
+          const topSlope = clamp(rawCloud.sub(upMaskVal).mul(2.35).add(0.56), 0.0, 1.0);
+
+          const threshold = mix(mix(0.82, 0.25, uCloudDensity), mix(0.72, 0.14, uCloudDensity), sepAmt);
+          const featherSpan = mix(0.035, 0.44, uCloudSoftness);
           const cloudMask = smoothstep(threshold, threshold.add(featherSpan), rawCloud);
-          const horizonFade = smoothstep(0.008, 0.21, dir.y);
+          const contrastT = clamp(uHorizonContrast.sub(0.5).div(1.5), 0.0, 1.0);
+          const horizonEnd = mix(0.22, 0.06, contrastT);
+          const horizonFade = smoothstep(0.004, horizonEnd, dir.y);
           const alpha = cloudMask
             .mul(horizonFade)
-            .mul(float(0.34).add(uCloudDensity.mul(0.58)))
+            .mul(mix(float(0.34).add(uCloudDensity.mul(0.58)), float(0.88), sepAmt.mul(0.65)))
             .mul(uCloudOpacity);
 
           const beer = exp(opticalThickness.mul(mix(-2.15, -3.45, uStormFactor)));
           const powder = float(1.0).sub(exp(cloudMask.mul(-2.8)));
-          const litEnergy = clamp(beer.mul(float(0.45).add(powder.mul(0.75))).add(0.22), 0.12, 1.15);
+          const baseEnergy = clamp(beer.mul(float(0.45).add(powder.mul(0.75))).add(0.18), 0.08, 1.18);
+          const shadowCurve = clamp(uCloudShadowDepth, 0.0, 1.5);
+          const litEnergy = clamp(
+            mix(baseEnergy, topSlope, 0.56).sub(float(1.0).sub(topSlope).mul(shadowCurve.mul(0.42))),
+            0.0,
+            1.25
+          );
 
-          const clearShadow = mix(uCloudColor.mul(0.56), uMidSky.mul(0.76), 0.42);
+          const defaultShadow = mix(uCloudColor.mul(0.56), uMidSky.mul(0.76), 0.42);
+          const customShadow = mix(defaultShadow, uCloudShadowColor, clamp(uCloudShadowOverride, 0.0, 1.0));
+          const deepenedShadow = customShadow.mul(clamp(float(1.22).sub(shadowCurve.mul(0.38)), 0.35, 1.15));
           const stormShadow = vec3(0.11, 0.14, 0.21);
-          const shadowCol = mix(clearShadow, stormShadow, uStormFactor.mul(0.85));
+          const shadowCol = mix(deepenedShadow, stormShadow, uStormFactor.mul(0.85));
 
-          const clearTop = uCloudColor.mul(1.08);
+          const clearTop = uCloudColor.mul(clamp(uCloudTopLight, 0.35, 1.9)).mul(1.08);
           const stormTop = mix(uCloudColor.mul(0.68), vec3(0.36, 0.42, 0.52), 0.65);
           const topCol = mix(clearTop, stormTop, uStormFactor.mul(0.78));
 
@@ -1852,11 +1938,13 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
             .mul(float(0.32).add(uWarmGlow.mul(0.35)))
             .mul(float(1.0).sub(uStormFactor.mul(0.65)));
           const litCloud = mix(bodyCloud, uSunColor.mul(1.28), clamp(silverRim, 0.0, 0.88));
-          const distBlend = mix(litCloud, uHorizon, float(1.0).sub(horizonFade).mul(0.52));
-          col.assign(mix(col, distBlend, clamp(alpha, 0.0, 0.94)));
+          const distWash = float(1.0).sub(horizonFade).mul(mix(0.56, 0.08, contrastT));
+          const distBlend = mix(litCloud, uHorizon, distWash);
+          col.assign(mix(col, distBlend, clamp(alpha, 0.0, 0.96)));
 
-          // Layered moving clouds: Secondary mid-altitude stratocumulus deck drifting at parallax speed & angle
-          If(dir.y.greaterThan(0.03).and(uStormFactor.lessThan(0.92)), () => {
+          // Layered moving clouds: Secondary mid-altitude stratocumulus & cirrus fade smoothly when user requests crisp separated cloud masses
+          const strataMask = float(1.0).sub(sepAmt);
+          If(dir.y.greaterThan(0.03).and(uStormFactor.lessThan(0.92)).and(strataMask.greaterThan(0.02)), () => {
             const midDeckUV = vec2(dir.x, dir.z)
               .div(dir.y.add(heightProj.mul(1.42)))
               .mul(uvScale.mul(1.36))
@@ -1869,18 +1957,26 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
               mix(uCloudColor.mul(1.04), uSunColor, 0.18),
               smoothstep(0.32, 0.78, midNoise)
             );
-            col.assign(mix(col, midDeckCol, clamp(midMask.mul(midFade).mul(uCloudOpacity).mul(0.54), 0.0, 0.78)));
+            col.assign(
+              mix(
+                col,
+                midDeckCol,
+                clamp(midMask.mul(midFade).mul(uCloudOpacity).mul(0.54).mul(strataMask), 0.0, 0.78)
+              )
+            );
           });
 
           // High-altitude feathery cirrus wisps above cumulus & stratocumulus layers
-          If(dir.y.greaterThan(0.08).and(uStormFactor.lessThan(0.75)), () => {
+          If(dir.y.greaterThan(0.08).and(uStormFactor.lessThan(0.75)).and(strataMask.greaterThan(0.02)), () => {
             const cirrusUV = vec2(dir.x, dir.z).div(dir.y.add(0.45)).mul(2.15).add(vec2(drift.x.mul(0.48), drift.y.mul(0.28)));
             const shearUV = vec2(cirrusUV.x.mul(0.52).add(cirrusUV.y.mul(0.85)), cirrusUV.y.mul(2.85).sub(cirrusUV.x.mul(1.15)));
             const cNoise = skyValueNoiseTsl(shearUV);
             const cStreak = smoothstep(0.52, 0.86, cNoise);
             const cFade = smoothstep(0.08, 0.34, dir.y).mul(float(1.0).sub(uStormFactor));
             const cirrusCol = mix(uCloudColor, uSunColor, 0.25);
-            col.assign(mix(col, cirrusCol, cStreak.mul(cFade).mul(uCloudOpacity).mul(0.34)));
+            col.assign(
+              mix(col, cirrusCol, cStreak.mul(cFade).mul(uCloudOpacity).mul(0.34).mul(strataMask))
+            );
           });
         }
       );
@@ -1899,6 +1995,9 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
       uZenith,
       uMidSky,
       uHorizon,
+      uHorizonBand,
+      uHorizonContrast,
+      uSkyVignette,
       uSunDir,
       uSunColor,
       uSunVisible,
@@ -1920,9 +2019,15 @@ export function ensureSkyDome(scene: THREE.Scene, radiusScale = 1.0) {
       uCloudDensity,
       uCloudOpacity,
       uCloudSoftness,
+      uCloudSeparation,
+      uCloudEdgeDetail,
       uCloudHeightNorm,
       uCloudScale,
       uCloudColor,
+      uCloudTopLight,
+      uCloudShadowColor,
+      uCloudShadowOverride,
+      uCloudShadowDepth,
       uStormFactor,
       uLightningFlash,
       uTime,

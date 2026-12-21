@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Sun,
   Trash2,
   Unlock,
   User,
@@ -69,7 +70,7 @@ export interface StoryLeftSceneTabProps {
     parentItemId: string | null,
     attachJoint?: StoryAttachJoint
   ) => void;
-  onAddLight: () => void;
+  onAddLight: (kind?: 'directional' | 'point') => void;
   onAddLightShaft?: () => void;
   onAddCamera: () => void;
   onSwitchToCamera: (camId: string) => void;
@@ -635,9 +636,20 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                   )}
                 </button>
               )}
+              {!lights.some((l) => l.kind === 'directional') && (
+                <button
+                  type="button"
+                  onClick={() => onAddLight('directional')}
+                  className="px-1.5 py-0.5 rounded-md text-[10px] font-black inline-flex items-center gap-0.5 bg-[#F3C454] text-[#171C18] border border-[#171C18] hover:brightness-105"
+                  title="Add a directional Key Sun Light back into the scene"
+                >
+                  <Sun size={10} />
+                  <span>+ Sun</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onAddLight}
+                onClick={() => onAddLight('point')}
                 className="text-[11px] font-extrabold text-[#1D7F4F] dark:text-[#F3C454] hover:underline"
               >
                 + Light
@@ -660,8 +672,12 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                 l.id,
                 'light',
                 l.name,
-                `${l.kind === 'directional' ? 'Directional' : 'Point'} · ${l.intensity.toFixed(1)}`,
-                <Lightbulb size={14} />,
+                `${l.kind === 'directional' ? 'Sun (Directional)' : 'Point'} · ${l.intensity.toFixed(1)}`,
+                l.kind === 'directional' ? (
+                  <Sun size={14} className="text-[#F3C454]" />
+                ) : (
+                  <Lightbulb size={14} />
+                ),
                 l.visible,
                 Boolean(l.locked),
                 {
@@ -711,30 +727,30 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                   type="button"
                   onClick={onToggleShowCameraIcons}
                   title={
-                    sceneState.showCameraIcons === false
-                      ? 'Show camera icons in viewport'
+                    sceneState.showCameraIcons !== true
+                      ? 'Show selected camera icon in viewport'
                       : 'Hide camera icons in viewport'
                   }
                   aria-label={
-                    sceneState.showCameraIcons === false
-                      ? 'Show camera icons in viewport'
+                    sceneState.showCameraIcons !== true
+                      ? 'Show selected camera icon in viewport'
                       : 'Hide camera icons in viewport'
                   }
                   className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 border transition-colors ${
-                    sceneState.showCameraIcons === false
+                    sceneState.showCameraIcons === true
                       ? 'bg-[#15251B] text-[#F3C454] border-[#F3C454]'
-                      : 'bg-[#D1E2CE] dark:bg-[#15251B] text-slate-700 dark:text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
+                      : 'bg-[#D1E2CE] dark:bg-[#15251B] text-slate-600 dark:text-[#9CB0A3] border-[#365B43] hover:border-[#F3C454] hover:text-slate-900 dark:hover:text-[#DCE8DC]'
                   }`}
                 >
-                  {sceneState.showCameraIcons === false ? (
+                  {sceneState.showCameraIcons !== true ? (
                     <>
-                      <EyeOff size={11} className="text-[#F3C454]" />
-                      <span>Cameras Hidden</span>
+                      <EyeOff size={11} className="opacity-75" />
+                      <span>Icons Off</span>
                     </>
                   ) : (
                     <>
-                      <Eye size={11} />
-                      <span>Hide Cameras</span>
+                      <Eye size={11} className="text-[#F3C454]" />
+                      <span>Icons On</span>
                     </>
                   )}
                 </button>
@@ -805,7 +821,7 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                 cam.name,
                 cameraShotStatus.get(cam.id) ?? 'Not keyed yet',
                 <Camera size={14} />,
-                cam.visible !== false && sceneState.showCameraIcons !== false,
+                cam.visible !== false && sceneState.showCameraIcons === true,
                 Boolean(cam.locked),
                 {
                   canDelete: cameras.length > 1,

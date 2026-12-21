@@ -33,6 +33,7 @@ import {
 import {
   clampNum,
   formatFrameTimecode,
+  resolveMotionChainSpans,
   STORY_LOOK_PRESETS,
 } from '../storyHelpers';
 import {
@@ -78,8 +79,28 @@ export const StoryRightMotionClipSection: React.FC<StoryRightMotionClipSectionPr
   const step = item?.motionChain?.find((s) => s.id === stepId);
   if (!item || !step) return null;
   const dur = Math.max(1, sceneState.duration);
-  const startNorm = step.startTime ?? 0;
-  const spanNorm = step.durationNorm ?? 0.25;
+  const spans = resolveMotionChainSpans(item.motionChain ?? []);
+  const curSpan = spans.find((s) => s.step.id === step.id);
+  const startNorm = curSpan?.startTime ?? step.startTime ?? 0;
+  const spanNorm = curSpan?.durationNorm ?? step.durationNorm ?? 0.25;
+  const isOverlay =
+    step.bodyMask === 'upperBody' ||
+    step.bodyMask === 'armsOnly' ||
+    step.bodyMask === 'headFace';
+  const prevBaseSpan = !isOverlay
+    ? spans
+        .filter((s) => {
+          const m = s.step.bodyMask ?? 'fullBody';
+          return (
+            s.step.id !== step.id &&
+            (m === 'fullBody' || m === 'legsOnly') &&
+            s.startTime < startNorm
+          );
+        })
+        .sort((a, b) => a.startTime - b.startTime)
+        .pop()
+    : undefined;
+
   return (
     <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
       <div className="text-xs font-extrabold text-slate-900 dark:text-white">
@@ -120,11 +141,91 @@ export const StoryRightMotionClipSection: React.FC<StoryRightMotionClipSectionPr
           })
         }
       />
+      <div className="pt-1 border-t border-[#365B43]/40 space-y-1.5">
+        <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-[#9CB0A3]">
+          <span>Transition Blend Pace</span>
+          <span className="font-mono tabular-nums text-emerald-900 dark:text-[#F3C454]">
+            {step.blendIn.toFixed(2)}s
+          </span>
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {[
+            { label: 'Quick', sec: 0.15 },
+            { label: 'Natural', sec: 0.35 },
+            { label: 'Slow', sec: 0.8 },
+            { label: 'Dreamy', sec: 1.5 },
+          ].map((p) => {
+            const active = Math.abs(step.blendIn - p.sec) < 0.03;
+            return (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => onUpdateMotionStep(item.id, step.id, { blendIn: p.sec })}
+                title={`Set Blend In transition to ${p.sec.toFixed(2)}s`}
+                className={`py-1 px-1 rounded text-[9px] font-extrabold whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                  active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                }`}
+              >
+                {p.label}
+              </button>
+            );
+          })}
+        </div>
+        {prevBaseSpan && (
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const touchStart = clampNum(
+                  prevBaseSpan.startTime + prevBaseSpan.durationNorm,
+                  0,
+                  1 - spanNorm
+                );
+                onUpdateMotionStep(item.id, step.id, {
+                  startTime: touchStart,
+                  blendIn: Math.max(0.35, step.blendIn),
+                });
+              }}
+              title="Align clip start cleanly against previous clip's end"
+              className={`py-1 px-1.5 rounded-lg text-[9px] font-extrabold whitespace-nowrap ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+            >
+              Touch Previous
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const overlapDurSec = clampNum(
+                  Math.max(0.35, step.blendIn),
+                  0.2,
+                  Math.min(
+                    2.5,
+                    spanNorm * dur * 0.75,
+                    prevBaseSpan.durationNorm * dur * 0.75
+                  )
+                );
+                const overlapStart = clampNum(
+                  prevBaseSpan.startTime + prevBaseSpan.durationNorm - overlapDurSec / dur,
+                  0,
+                  1 - spanNorm
+                );
+                onUpdateMotionStep(item.id, step.id, {
+                  startTime: overlapStart,
+                  blendIn: Math.round(overlapDurSec * 20) / 20,
+                });
+              }}
+              title="Overlap onto previous clip's tail and crossfade smoothly across the overlap"
+              className={`py-1 px-1.5 rounded-lg text-[9px] font-extrabold whitespace-nowrap ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+            >
+              Crossfade Overlap
+            </button>
+          </div>
+        )}
+      </div>
       <SliderNumericPair
         label="Blend In"
         value={step.blendIn}
         min={0}
-        max={1}
+        max={2.5}
         step={0.05}
         unit="s"
         onChange={(blendIn) => onUpdateMotionStep(item.id, step.id, { blendIn })}
@@ -133,7 +234,7 @@ export const StoryRightMotionClipSection: React.FC<StoryRightMotionClipSectionPr
         label="Blend Out"
         value={step.blendOut}
         min={0}
-        max={1}
+        max={2.5}
         step={0.05}
         unit="s"
         onChange={(blendOut) => onUpdateMotionStep(item.id, step.id, { blendOut })}

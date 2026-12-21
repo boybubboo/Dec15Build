@@ -503,3 +503,55 @@ test('selects and compiles distinct extra Mixamo walk variants (Happy Walk vs Sa
   assert.ok(walkSteps.some((s) => s.presetId === 'mixamo_sad_walk' && s.label === 'Sad Walk'));
 });
 
+test('storyboarder skips archived clips and prefers starred go-to takes on equal matches', () => {
+  const { scene } = makeTestScene();
+  const extraLibrary = [
+    {
+      id: 'mixamo_sad_archived',
+      name: 'Sad Walk',
+      slot: 'walk' as const,
+      duration: 1.5,
+      loop: true,
+      easing: 'linear' as const,
+      keyframes: [{ id: 'sa_kf0', time: 0, bones: {} }],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      sourceType: 'mixamo' as const,
+      isArchived: true,
+    },
+    {
+      id: 'mixamo_happy_plain',
+      name: 'Happy Walk',
+      slot: 'walk' as const,
+      duration: 1.2,
+      loop: true,
+      easing: 'linear' as const,
+      keyframes: [{ id: 'hp_kf0', time: 0, bones: {} }],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      sourceType: 'mixamo' as const,
+    },
+    {
+      id: 'mixamo_happy_star',
+      name: 'Happy Walk',
+      slot: 'walk' as const,
+      duration: 1.2,
+      loop: true,
+      easing: 'linear' as const,
+      keyframes: [{ id: 'hs_kf0', time: 0, bones: {} }],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      sourceType: 'mixamo' as const,
+      isFavorite: true,
+    },
+  ];
+
+  const script = [
+    'Nigel walks happily forward towards camera 6 steps.',
+    'Nigel walks away slowly looking sad and defeated 6 steps.',
+  ].join('\n');
+
+  const shots = buildHeuristicStoryboard(script, scene, {}, extraLibrary);
+  assert.equal(shots.length, 2);
+  assert.equal(shots[0].customMotionPresetId, 'mixamo_happy_star');
+  assert.notEqual(shots[1].customMotionPresetId, 'mixamo_sad_archived');
+});
+
+

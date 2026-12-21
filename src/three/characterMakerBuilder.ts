@@ -4784,7 +4784,8 @@ export function buildCharacterRigAndMesh(
     evaluator,
     evalBellyPatchMask,
     ext.detailMaterials.coat,
-    ext.detailMaterials.spikes
+    ext.detailMaterials.spikes,
+    doc.wardrobe
   );
 
   // 5. Surface-Mounted Facial Features (Parented to Head Bone)

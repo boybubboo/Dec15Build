@@ -25,7 +25,14 @@ import type {
   CustomClipSlot,
 } from '../../../types/maker';
 
-export type InspectorTab = 'body' | 'limbs' | 'coat' | 'extras' | 'eyes' | 'paint';
+export type InspectorTab =
+  | 'body'
+  | 'limbs'
+  | 'coat'
+  | 'extras'
+  | 'eyes'
+  | 'paint'
+  | 'meshSculpt';
 export type PreviewAnimMode = 'rest' | CustomClipSlot;
 export type CameraPreset = 'fullBody' | 'face' | 'side' | 'back';
 

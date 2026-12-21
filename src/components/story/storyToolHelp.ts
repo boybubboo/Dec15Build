@@ -20,6 +20,7 @@ export type StoryHelpId =
   | 'cameraSwitcher'
   | 'worldBridge'
   | 'hideWorld'
+  | 'characterBridge'
   | 'toggleGrid'
   | 'toggleCameraIcons'
   | 'toggleLightIcons'
@@ -227,6 +228,14 @@ export const STORY_TOOL_HELP: Record<StoryHelpId, ToolHelpEntry> = {
     tip: 'Click the green globe icon anytime to bring your world set right back.',
     accent: 'sky',
   },
+  characterBridge: {
+    title: 'Edit in Character Maker',
+    tag: 'Character Link',
+    summary:
+      'Sends the selected Story character straight into Character Maker so you can sculpt body, face, hair, coat, or paint — then sync it right back.',
+    tip: 'Your character stays linked, keeping Story position, keyframes, and animation clips intact whenever you save or sync back.',
+    accent: 'gold',
+  },
   toggleGrid: {
     title: 'Toggle Floor Grid',
     tag: 'Viewport Display',
@@ -237,8 +246,8 @@ export const STORY_TOOL_HELP: Record<StoryHelpId, ToolHelpEntry> = {
   toggleCameraIcons: {
     title: 'Toggle Camera Icons',
     tag: 'Viewport Display',
-    summary: 'Shows or hides floating 3D camera markers inside the viewport without deleting or disabling any cameras.',
-    tip: 'Great for clearing visual clutter during lighting or facial animation passes.',
+    summary: 'Shows the 3D camera marker for your selected camera only (off by default) without affecting any camera views.',
+    tip: 'Select a camera in the Scene tab when toggled on to reposition its 3D gizmo directly.',
     accent: 'sky',
   },
   toggleLightIcons: {

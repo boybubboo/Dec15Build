@@ -48,7 +48,9 @@ interface StoryCurveEditorProps {
     itemId: string,
     layerId: string,
     nextKeyframes: StorySceneKeyframe[],
-    recordUndo?: boolean
+    undoOpt?:
+      | boolean
+      | { recordUndo?: boolean; label?: string; coalesceKey?: string; coalesceWindowMs?: number }
   ) => void;
 }
 
@@ -117,6 +119,7 @@ export const StoryCurveEditor: React.FC<StoryCurveEditorProps> = ({
         yMin: number;
         yMax: number;
         moved: boolean;
+        dragSessionKey: string;
       }
     | {
         mode: 'tangent';
@@ -130,6 +133,7 @@ export const StoryCurveEditor: React.FC<StoryCurveEditorProps> = ({
         yMin: number;
         yMax: number;
         moved: boolean;
+        dragSessionKey: string;
       }
     | null
   >(null);
@@ -584,7 +588,12 @@ export const StoryCurveEditor: React.FC<StoryCurveEditorProps> = ({
                     })
                     .sort((a, b) => a.time - b.time);
 
-                  onUpdateLayerKeyframes(targetItem.id, activeLayer.id, nextKfs, false);
+                  onUpdateLayerKeyframes(targetItem.id, activeLayer.id, nextKfs, {
+                    recordUndo: true,
+                    label: 'Move Curve Keyframe',
+                    coalesceKey: drag.dragSessionKey,
+                    coalesceWindowMs: 60000,
+                  });
                   onScrub(nextTime);
                 } else if (drag.mode === 'tangent') {
                   drag.moved = true;
@@ -621,7 +630,12 @@ export const StoryCurveEditor: React.FC<StoryCurveEditorProps> = ({
                     };
                   });
 
-                  onUpdateLayerKeyframes(targetItem.id, activeLayer.id, nextKfs, false);
+                  onUpdateLayerKeyframes(targetItem.id, activeLayer.id, nextKfs, {
+                    recordUndo: true,
+                    label: 'Edit Curve Tangent',
+                    coalesceKey: drag.dragSessionKey,
+                    coalesceWindowMs: 60000,
+                  });
                 }
               }}
               onPointerUp={(e) => {
@@ -630,14 +644,6 @@ export const StoryCurveEditor: React.FC<StoryCurveEditorProps> = ({
                   e.currentTarget.releasePointerCapture(e.pointerId);
                 }
                 if (drag && (drag.mode === 'keyframe' || drag.mode === 'tangent')) {
-                  if (drag.moved && targetItem && activeLayer) {
-                    onUpdateLayerKeyframes(
-                      targetItem.id,
-                      activeLayer.id,
-                      activeLayer.keyframes,
-                      true
-                    );
-                  }
                   setManualYRange(null);
                 }
                 dragRef.current = null;
@@ -825,6 +831,7 @@ export const StoryCurveEditor: React.FC<StoryCurveEditorProps> = ({
                                     yMin: yRange.min,
                                     yMax: yRange.max,
                                     moved: false,
+                                    dragSessionKey: `story:curveTangent:${targetItem?.id ?? ''}:${activeLayer?.id ?? ''}:${selectedKf.id}:in:${Date.now()}`,
                                   };
                                 }}
                               />
@@ -879,6 +886,7 @@ export const StoryCurveEditor: React.FC<StoryCurveEditorProps> = ({
                                     yMin: yRange.min,
                                     yMax: yRange.max,
                                     moved: false,
+                                    dragSessionKey: `story:curveTangent:${targetItem?.id ?? ''}:${activeLayer?.id ?? ''}:${selectedKf.id}:out:${Date.now()}`,
                                   };
                                 }}
                               />
@@ -927,6 +935,7 @@ export const StoryCurveEditor: React.FC<StoryCurveEditorProps> = ({
                             yMin: yRange.min,
                             yMax: yRange.max,
                             moved: false,
+                            dragSessionKey: `story:curveKf:${targetItem?.id ?? ''}:${activeLayer?.id ?? ''}:${kf.id}:${Date.now()}`,
                           };
                         }}
                       >

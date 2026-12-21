@@ -320,19 +320,27 @@ export function computeAutoTravelOffsetAtTime(params: {
 
   const defaultSpan = 1 / baseSteps.length;
   let cursor = 0;
+  const resolvedBaseSteps = baseSteps
+    .map((step) => {
+      const startNorm =
+        typeof step.startTime === 'number'
+          ? clampVal(step.startTime, 0, 0.96)
+          : clampVal(cursor, 0, 0.96);
+      const durNorm =
+        typeof step.durationNorm === 'number'
+          ? clampVal(step.durationNorm, 0.04, 1 - startNorm)
+          : clampVal(defaultSpan, 0.04, 1 - startNorm);
+      const endNorm = clampVal(startNorm + durNorm, startNorm + 0.01, 1);
+      cursor = endNorm;
+      return { step, startNorm, durNorm, endNorm };
+    })
+    .sort((a, b) => a.startNorm - b.startNorm);
+
   let totalX = 0;
   let totalZ = 0;
 
-  for (let i = 0; i < baseSteps.length; i++) {
-    const step: StoryMotionChainStep = baseSteps[i];
-    const startNorm =
-      typeof step.startTime === 'number' ? clampVal(step.startTime, 0, 0.96) : clampVal(cursor, 0, 0.96);
-    const durNorm =
-      typeof step.durationNorm === 'number'
-        ? clampVal(step.durationNorm, 0.04, 1 - startNorm)
-        : clampVal(defaultSpan, 0.04, 1 - startNorm);
-    const endNorm = clampVal(startNorm + durNorm, startNorm + 0.01, 1);
-    cursor = endNorm;
+  for (let i = 0; i < resolvedBaseSteps.length; i++) {
+    const { step, startNorm, endNorm } = resolvedBaseSteps[i];
 
     if (!isLocomotionSlot(step.slot)) continue;
     if (step.holdPose) continue;

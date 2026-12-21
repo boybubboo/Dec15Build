@@ -625,11 +625,12 @@ function findBestCustomPresetForBeat(
   let bestOverlay: { id: string; score: number } | null = null;
 
   for (const rawPreset of customMotionLibrary) {
-    if (!rawPreset || (rawPreset.keyframes?.length ?? 0) === 0) continue;
+    if (!rawPreset || rawPreset.isArchived || (rawPreset.keyframes?.length ?? 0) === 0) continue;
     const preset = rawPreset.aiActionRole
       ? rawPreset
       : classifyMotionPresetDeterministically(rawPreset);
-    const sc = scoreExtraPresetForBeat(beatText, emotion, preset);
+    const sc =
+      scoreExtraPresetForBeat(beatText, emotion, preset) + (preset.isFavorite ? 2 : 0);
 
     const role = preset.aiActionRole ?? 'other';
     const baseCompatible = isBaseLoco

@@ -247,12 +247,34 @@ export const StoryRightFaceStudio: React.FC<StoryRightFaceStudioProps> = ({
     const expPreset = STORY_EXPRESSION_PRESETS.find((e) => e.id === activeExpressionId);
     const moodDef = MOOD_PRESETS.find((m) => m.id === (expPreset?.moodId ?? 'neutral'));
     const savedOverride = customExpressionOverrides?.[activeExpressionId] ?? {};
-    return {
+    const base = {
       ...DEFAULT_FACE,
       ...(moodDef?.face ?? {}),
       ...savedOverride,
     };
-  }, [activeExpressionId, customExpressionOverrides]);
+    const defFace = sceneItem.defaultFaceParams;
+    return {
+      ...base,
+      upperLidOpen:
+        defFace?.upperLidOpen !== undefined
+          ? clampNum(
+              (base.upperLidOpen ?? DEFAULT_FACE.upperLidOpen) +
+                (defFace.upperLidOpen - DEFAULT_FACE.upperLidOpen),
+              0,
+              1.5
+            )
+          : base.upperLidOpen,
+      lowerLidOpen:
+        defFace?.lowerLidOpen !== undefined
+          ? clampNum(
+              (base.lowerLidOpen ?? DEFAULT_FACE.lowerLidOpen) +
+                (defFace.lowerLidOpen - DEFAULT_FACE.lowerLidOpen),
+              0,
+              1.5
+            )
+          : base.lowerLidOpen,
+    };
+  }, [activeExpressionId, customExpressionOverrides, sceneItem.defaultFaceParams]);
 
   const effectiveFace = useMemo<Required<FaceParams>>(
     () => ({

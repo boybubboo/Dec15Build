@@ -215,6 +215,7 @@ export interface CustomAssetMeta {
   /** Parametric clothing/wardrobe tailoring recipe authored via Object Maker */
   garmentConfig?: GarmentTailoringSpec;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface BushSphereGroupSpec {

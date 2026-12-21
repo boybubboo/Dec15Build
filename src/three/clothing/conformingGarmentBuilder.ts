@@ -1810,24 +1810,46 @@ function buildConformingPants(
   const waistOffset = THREE.MathUtils.lerp(0.0085, 0.0175, fitNorm) * body.charScale;
   const legEaseOffset = THREE.MathUtils.lerp(0.009, 0.029, fitNorm) * body.charScale;
 
-  const armHeadBones = makeBoneSet(body, [
+  const armHeadTailBones = makeBoneSet(body, [
     'LeftUpperArm', 'LeftLowerArm', 'LeftHand',
     'RightUpperArm', 'RightLowerArm', 'RightHand',
     'Head', 'Neck', 'Chest',
+    'Tail1', 'Tail2', 'Tail3', 'Tail4',
   ]);
+
+  const tailP = body.boneBindPos.get('Tail1');
+  const useTailCutout = Boolean(tailP && spec.tailCutout !== false);
+  const tailCutRx = 0.062 * body.charScale;
+  const tailCutRy = 0.056 * body.charScale;
+
+  const isSkirt = spec.kind === 'skirt';
+  const skirtFlareNorm = isSkirt ? THREE.MathUtils.clamp((spec.hemFlare ?? 0.65) + 0.25, 0.2, 1.35) : 0;
+  const skirtWaveAmp = isSkirt ? THREE.MathUtils.clamp(spec.drapeWave ?? 0.6, 0, 1) : 0;
+
+  const constraints: Array<(v: ClippedVertex) => number> = [
+    (v) => waistY - v.py,         // constraint 0: waist top
+    (v) => v.py - pantsHemY,      // constraint 1: leg cuff hem
+    (v) => 0.35 - getBoneWeightForClipped(v, armHeadTailBones),
+  ];
+
+  // Animal-aware Tail Opening Cutout: carves a clean elliptical hole on the back pelvis around Tail1
+  if (useTailCutout && tailP) {
+    constraints.push((v) => {
+      if (v.pz > hipsP.z - 0.01 * body.charScale) return 1.0; // front pelvis untouched
+      const dx = (v.px - tailP.x) / tailCutRx;
+      const dy = (v.py - tailP.y) / tailCutRy;
+      return Math.hypot(dx, dy) - 1.0;
+    });
+  }
 
   const { triangles, boundaryEdges } = clipBodyTrianglesByConstraints(
     body,
     (vi) => {
       const py = body.positions[vi * 3 + 1];
       if (py > waistY + 0.06 * body.charScale || py < pantsHemY - 0.06 * body.charScale) return false;
-      return getBoneWeightForVertex(body, vi, armHeadBones) < 0.35;
+      return getBoneWeightForVertex(body, vi, armHeadTailBones) < 0.35;
     },
-    [
-      (v) => waistY - v.py,         // constraint 0: waist top
-      (v) => v.py - pantsHemY,      // constraint 1: leg cuff hem
-      (v) => 0.35 - getBoneWeightForClipped(v, armHeadBones),
-    ]
+    constraints
   );
 
   const legSpan = Math.max(0.15 * body.charScale, waistY - pantsHemY);
@@ -1837,11 +1859,35 @@ function buildConformingPants(
     const taperMult = downT > 0.45 ? THREE.MathUtils.lerp(1.0, 1.0 - taperNorm * 0.32, (downT - 0.45) / 0.55) : 1.0;
     let d = THREE.MathUtils.lerp(waistOffset, legEaseOffset * taperMult, THREE.MathUtils.smoothstep(downT, 0.08, 0.42));
 
-    // Gently prevent inner-thigh vertices from crossing the X=0 midline when loose
-    if (Math.abs(v.px) < 0.06 * body.charScale && v.py < hipsP.y - 0.02 * body.charScale) {
-      const inwardSign = Math.sign(v.px) * v.nx;
-      if (inwardSign < -0.25) {
-        d = Math.min(d, Math.max(0.0085 * body.charScale, Math.abs(v.px) * 0.65));
+    let extraX = 0;
+    let extraZ = 0;
+    if (isSkirt) {
+      // Skirt silhouette: smoothly flare outward around pelvis center with gentle radial pleats
+      const skirtEase = THREE.MathUtils.smoothstep(downT, 0.14, 0.96);
+      const relX = v.px;
+      const relZ = v.pz - hipsP.z;
+      const rad = Math.hypot(relX, relZ);
+      const ang = Math.atan2(relZ, relX);
+      const pleat = Math.sin(ang * 10) * 0.008 * skirtWaveAmp * skirtEase * body.charScale;
+      const flareDist = (0.068 * skirtFlareNorm * skirtEase * body.charScale) + pleat;
+      if (rad > 1e-4) {
+        extraX = (relX / rad) * flareDist;
+        extraZ = (relZ / rad) * flareDist;
+      }
+      // Prevent inner-thigh normals from collapsing inward on skirts
+      if (Math.abs(v.px) < 0.07 * body.charScale && v.py < hipsP.y) {
+        const inwardSign = Math.sign(v.px) * v.nx;
+        if (inwardSign < -0.15) {
+          d = Math.min(d, 0.007 * body.charScale);
+        }
+      }
+    } else {
+      // Gently prevent inner-thigh vertices from crossing the X=0 midline when loose
+      if (Math.abs(v.px) < 0.06 * body.charScale && v.py < hipsP.y - 0.02 * body.charScale) {
+        const inwardSign = Math.sign(v.px) * v.nx;
+        if (inwardSign < -0.25) {
+          d = Math.min(d, Math.max(0.0085 * body.charScale, Math.abs(v.px) * 0.65));
+        }
       }
     }
 
@@ -1850,7 +1896,7 @@ function buildConformingPants(
       d = Math.max(d, layerCtx.sockOuterOffset + 0.0055 * body.charScale);
     }
 
-    return new THREE.Vector3(v.px + v.nx * d, v.py + v.ny * d, v.pz + v.nz * d);
+    return new THREE.Vector3(v.px + v.nx * d + extraX, v.py + v.ny * d, v.pz + v.nz * d + extraZ);
   };
 
   const minClear = Math.max(0.0075 * body.charScale, waistOffset * 0.82);
@@ -3116,19 +3162,25 @@ function buildConformingHat(
 
   const fitNorm = THREE.MathUtils.clamp((spec.bodyFit + 0.25) / 1.25, 0, 1);
   const brimWidthT = THREE.MathUtils.clamp(spec.hatBrimWidth, 0.1, 1.2);
-  const openingScale = THREE.MathUtils.clamp(spec.hatOpeningScale ?? 1.0, 0.55, 1.35);
+  const earClearance = THREE.MathUtils.clamp(spec.hatEarClearance ?? 0, 0, 1);
+  const openingScale =
+    THREE.MathUtils.clamp(spec.hatOpeningScale ?? 1.0, 0.55, 1.35) * (1.0 - earClearance * 0.14);
   const crownWidthScale = THREE.MathUtils.clamp(spec.hatCrownWidth ?? 1.0, 0.55, 1.55);
   const crownHeightScale = THREE.MathUtils.clamp(spec.hatCrownHeight ?? 1.0, 0.45, 1.85);
-  const sitHeightOffset = THREE.MathUtils.clamp(spec.hatSitHeight ?? 0, -0.07, 0.09) * body.charScale;
+  const sitHeightOffset =
+    (THREE.MathUtils.clamp(spec.hatSitHeight ?? 0, -0.07, 0.09) + earClearance * 0.068) * body.charScale;
   const yawRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(spec.hatYawDeg ?? 0, -180, 180));
-  const pitchRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(spec.hatPitchDeg ?? 0, -45, 45));
+  const pitchRad =
+    THREE.MathUtils.degToRad(THREE.MathUtils.clamp(spec.hatPitchDeg ?? 0, -45, 45)) - earClearance * 0.12;
   const rollRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(spec.hatRollDeg ?? 0, -45, 45));
 
   const radialMargin = THREE.MathUtils.lerp(0.012, 0.028, fitNorm) * body.charScale;
   const isBaseballCap = spec.kind === 'baseballCap';
+  const isWizardHat = spec.kind === 'wizardHat';
+  const isCrown = spec.kind === 'thinCrown' || spec.kind === 'thickCrown';
 
   // Seat hatband cleanly above forehead/eyebrows (~66% up skull; cap sits slightly lower ~63%)
-  const baseSeatY = minY + headH * (isBaseballCap ? 0.63 : 0.66);
+  const baseSeatY = minY + headH * (isBaseballCap ? 0.63 : isCrown ? 0.72 : 0.66);
   const hatSeatY = baseSeatY + sitHeightOffset;
 
   // Sample exact skull polar contour at baseSeatY & mid-crown
@@ -3409,6 +3461,169 @@ function buildConformingHat(
     group.add(btnMesh);
     totalVerts += btnGeo.attributes.position.count;
     totalTris += (btnGeo.index ? btnGeo.index.count : btnGeo.attributes.position.count) / 3;
+  } else if (isCrown) {
+    // ── ROYAL CIRCLET / CROWN: Sculpted golden headband with curved triangular prongs & gem accents ──
+    const crownPos: number[] = [];
+    const crownIdx: number[] = [];
+    const ringStride = bins + 1;
+    const bandHeight = Math.max(0.036 * body.charScale, crownH * 0.42);
+    const prongPeak = bandHeight * 1.48;
+    const prongs = 6;
+    const thickness = 0.0085 * body.charScale;
+
+    for (let layer = 0; layer < 2; layer++) {
+      const rOff = layer === 0 ? 0 : thickness;
+      for (let row = 0; row < 2; row++) {
+        for (let i = 0; i <= bins; i++) {
+          const b = i % bins;
+          const ang = (b / bins) * Math.PI * 2;
+          const r = (getSeatR(b) * THREE.MathUtils.lerp(0.96, 1.03, row) + rOff) * crownWidthScale;
+          const prongWave = Math.pow(Math.max(0, Math.cos((ang - Math.PI * 0.5) * prongs * 0.5)), 2.2);
+          const y = hatSeatY + (row === 0 ? 0 : bandHeight * 0.55 + prongPeak * prongWave);
+          crownPos.push(headCx + Math.cos(ang) * r, y, headCz + Math.sin(ang) * r);
+        }
+      }
+    }
+    const innerBot = 0;
+    const innerTop = ringStride;
+    const outerBot = ringStride * 2;
+    const outerTop = ringStride * 3;
+    for (let i = 0; i < bins; i++) {
+      // Outer face
+      crownIdx.push(outerBot + i, outerTop + i, outerBot + i + 1, outerBot + i + 1, outerTop + i, outerTop + i + 1);
+      // Inner face
+      crownIdx.push(innerBot + i, innerBot + i + 1, innerTop + i, innerBot + i + 1, innerTop + i + 1, innerTop + i);
+      // Top rim
+      crownIdx.push(outerTop + i, innerTop + i, outerTop + i + 1, outerTop + i + 1, innerTop + i, innerTop + i + 1);
+      // Bottom rim
+      crownIdx.push(innerBot + i, outerBot + i, innerBot + i + 1, innerBot + i + 1, outerBot + i, outerBot + i + 1);
+    }
+
+    const crownGeo = new THREE.BufferGeometry();
+    crownGeo.setAttribute('position', new THREE.Float32BufferAttribute(crownPos, 3));
+    crownGeo.setIndex(crownIdx);
+    applyHatPoseToGeo(crownGeo);
+    assignSingleBoneSkinWeights(crownGeo, headBoneIdx);
+
+    const crownMesh = createBoundSkinnedMesh(crownGeo, primMat, body.skeleton, body.bindMatrix, 'ConformingCrown');
+    group.add(crownMesh);
+    totalVerts += crownGeo.attributes.position.count;
+    totalTris += crownIdx.length / 3;
+
+    // Front jewel gem cabochon
+    const frontR = (getSeatR(Math.round(bins * 0.25)) + thickness + 0.003 * body.charScale) * crownWidthScale;
+    const gemGeo = new THREE.OctahedronGeometry(0.014 * body.charScale, 1);
+    gemGeo.scale(0.85, 1.15, 0.55);
+    gemGeo.translate(headCx, hatSeatY + bandHeight * 0.45, headCz + frontR);
+    applyHatPoseToGeo(gemGeo);
+    assignSingleBoneSkinWeights(gemGeo, headBoneIdx);
+    const gemMesh = createBoundSkinnedMesh(gemGeo, bandMat, body.skeleton, body.bindMatrix, 'ConformingCrownGem');
+    group.add(gemMesh);
+    totalVerts += gemGeo.attributes.position.count;
+    totalTris += (gemGeo.index ? gemGeo.index.count : gemGeo.attributes.position.count) / 3;
+  } else if (isWizardHat) {
+    // ── WIZARD HAT: Wide undulating felt brim + tall softly bent organic spire cone + ribbon band ──
+    const brimExtent = THREE.MathUtils.lerp(0.065, 0.165, brimWidthT) * body.charScale;
+    const spireH = Math.max(0.24 * body.charScale, crownH * 2.55);
+    const waveAmt = THREE.MathUtils.clamp(spec.drapeWave ?? 0.55, 0, 1);
+    const hatPos: number[] = [];
+    const hatIdx: number[] = [];
+
+    const stations = [
+      { yFrac: -0.04, mode: 'brimOut' as const, rScale: 1.0, bendX: 0, bendZ: 0 },
+      { yFrac: -0.01, mode: 'brimMid' as const, rScale: 1.0, bendX: 0, bendZ: 0 },
+      { yFrac: 0.0, mode: 'cone' as const, rScale: 1.01, bendX: 0, bendZ: 0 },
+      { yFrac: 0.24, mode: 'cone' as const, rScale: 0.78, bendX: 0.008, bendZ: -0.012 },
+      { yFrac: 0.52, mode: 'cone' as const, rScale: 0.52, bendX: 0.024, bendZ: -0.036 },
+      { yFrac: 0.78, mode: 'cone' as const, rScale: 0.26, bendX: 0.048, bendZ: -0.068 },
+      { yFrac: 1.0, mode: 'cone' as const, rScale: 0.04, bendX: 0.082, bendZ: -0.105 },
+    ];
+
+    const ringStride = bins + 1;
+    for (let s = 0; s < stations.length; s++) {
+      const st = stations[s];
+      for (let i = 0; i <= bins; i++) {
+        const b = i % bins;
+        const ang = (b / bins) * Math.PI * 2;
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        const baseR = getSeatR(b);
+        let r: number;
+        if (st.mode === 'brimOut') {
+          r = baseR + brimExtent;
+        } else if (st.mode === 'brimMid') {
+          r = baseR + brimExtent * 0.48;
+        } else {
+          r = Math.max(0.006 * body.charScale, baseR * st.rScale * THREE.MathUtils.lerp(1.0, crownWidthScale, st.yFrac));
+        }
+        let y = hatSeatY + st.yFrac * spireH;
+        if (st.mode === 'brimOut' || st.mode === 'brimMid') {
+          const factor = st.mode === 'brimOut' ? 1.0 : 0.45;
+          y += (Math.sin(ang * 3 + 0.5) * 0.015 + Math.cos(ang * 2) * 0.01) * waveAmt * body.charScale * factor;
+        }
+        const bx = st.bendX * body.charScale * (0.65 + waveAmt * 0.7);
+        const bz = st.bendZ * body.charScale * (0.65 + waveAmt * 0.7);
+        hatPos.push(headCx + bx + cosA * r, y, headCz + bz + sinA * r);
+      }
+    }
+    for (let s = 0; s < stations.length - 1; s++) {
+      for (let i = 0; i < bins; i++) {
+        const a = s * ringStride + i;
+        const b = a + 1;
+        const c = (s + 1) * ringStride + i;
+        const d = c + 1;
+        hatIdx.push(a, c, b, b, c, d);
+      }
+    }
+    const tipIdx = hatPos.length / 3;
+    const tipBendMult = 0.65 + waveAmt * 0.7;
+    hatPos.push(
+      headCx + 0.092 * body.charScale * tipBendMult,
+      hatSeatY + spireH + 0.008 * body.charScale,
+      headCz - 0.118 * body.charScale * tipBendMult
+    );
+    const lastRing = (stations.length - 1) * ringStride;
+    for (let i = 0; i < bins; i++) {
+      hatIdx.push(tipIdx, lastRing + i + 1, lastRing + i);
+    }
+
+    const wizGeo = new THREE.BufferGeometry();
+    wizGeo.setAttribute('position', new THREE.Float32BufferAttribute(hatPos, 3));
+    wizGeo.setIndex(hatIdx);
+    applyHatPoseToGeo(wizGeo);
+    assignSingleBoneSkinWeights(wizGeo, headBoneIdx);
+
+    const wizMesh = createBoundSkinnedMesh(wizGeo, primMat, body.skeleton, body.bindMatrix, 'ConformingWizardHat');
+    group.add(wizMesh);
+    totalVerts += wizGeo.attributes.position.count;
+    totalTris += hatIdx.length / 3;
+
+    // Wizard hat contrasting gold/ribbon band
+    const bandPos: number[] = [];
+    const bandIdx: number[] = [];
+    const bandH = 0.032 * body.charScale;
+    for (let i = 0; i <= bins; i++) {
+      const b = i % bins;
+      const ang = (b / bins) * Math.PI * 2;
+      const r0 = getSeatR(b) * 1.018 + 0.004 * body.charScale;
+      const r1 = getSeatR(b) * 0.96 + 0.004 * body.charScale;
+      bandPos.push(headCx + Math.cos(ang) * r0, hatSeatY + 0.002 * body.charScale, headCz + Math.sin(ang) * r0);
+      bandPos.push(headCx + Math.cos(ang) * r1, hatSeatY + bandH, headCz + Math.sin(ang) * r1);
+    }
+    for (let i = 0; i < bins; i++) {
+      const a = i * 2;
+      const b = (i + 1) * 2;
+      bandIdx.push(a, a + 1, b, b, a + 1, b + 1);
+    }
+    const bandGeo = new THREE.BufferGeometry();
+    bandGeo.setAttribute('position', new THREE.Float32BufferAttribute(bandPos, 3));
+    bandGeo.setIndex(bandIdx);
+    applyHatPoseToGeo(bandGeo);
+    assignSingleBoneSkinWeights(bandGeo, headBoneIdx);
+    const bandMesh = createBoundSkinnedMesh(bandGeo, bandMat, body.skeleton, body.bindMatrix, 'ConformingWizardBand');
+    group.add(bandMesh);
+    totalVerts += bandGeo.attributes.position.count;
+    totalTris += bandIdx.length / 3;
   } else {
     // ── WIDE-BRIM / FEDORA HAT: Shrinkable head opening, scalable crown width & height, 3-axis tilt/spin ──
     const brimExtent = THREE.MathUtils.lerp(0.045, 0.135, brimWidthT) * body.charScale;
@@ -3578,6 +3793,176 @@ function buildConformingHat(
 }
 
 // ============================================================================
+// 9. DRAPED CAPE (Curved Shoulder-to-Hem Mantle with Collar Clasp & Folds)
+// ============================================================================
+function buildConformingCape(
+  body: BodySurfaceData,
+  spec: GarmentTailoringSpec,
+  layerCtx: { hasShirt: boolean; shirtChestOffset: number }
+): { group: THREE.Group; diag: GarmentSlotDiagnostics } {
+  const group = new THREE.Group();
+  group.name = 'ConformingGarment_Cape';
+
+  const primMat = createConformingMaterial(spec.primaryColor, spec.materialKind, { doubleSide: true });
+  const trimMat = createConformingMaterial(spec.secondaryColor, 'gold', { roughnessDelta: -0.05 });
+
+  const neckP = body.boneBindPos.get('Neck') ?? new THREE.Vector3(0, 1.38 * body.charScale, 0);
+  const chestP = body.boneBindPos.get('Chest') ?? new THREE.Vector3(0, 1.24 * body.charScale, 0);
+  const spineP = body.boneBindPos.get('Spine') ?? new THREE.Vector3(0, 1.06 * body.charScale, 0);
+  const hipsP = body.boneBindPos.get('Hips') ?? new THREE.Vector3(0, 0.92 * body.charScale, 0);
+  const lSh = body.boneBindPos.get('LeftUpperArm') ?? new THREE.Vector3(0.18 * body.charScale, 1.32 * body.charScale, 0);
+  const rSh = body.boneBindPos.get('RightUpperArm') ?? new THREE.Vector3(-0.18 * body.charScale, 1.32 * body.charScale, 0);
+  const lAnkle = body.boneBindPos.get('LeftFoot') ?? new THREE.Vector3(0.1 * body.charScale, 0.1 * body.charScale, 0);
+  const tailP = body.boneBindPos.get('Tail1');
+
+  const chestBoneIdx = body.boneIndexByName.get('Chest') ?? body.boneIndexByName.get('Spine') ?? 0;
+  const spineBoneIdx = body.boneIndexByName.get('Spine') ?? chestBoneIdx;
+  const hipsBoneIdx = body.boneIndexByName.get('Hips') ?? spineBoneIdx;
+
+  // Measure backmost torso surface Z at given height so the cape always clears back & shirt cleanly!
+  const sampleBackSurfaceZ = (y: number, halfW: number): number => {
+    let minZ = Infinity;
+    const pos = body.positions;
+    const tolY = 0.055 * body.charScale;
+    const tailBones = makeBoneSet(body, ['Tail1', 'Tail2', 'Tail3', 'Tail4']);
+    for (let i = 0; i < body.vertexCount; i++) {
+      const py = pos[i * 3 + 1];
+      if (Math.abs(py - y) > tolY) continue;
+      if (Math.abs(pos[i * 3]) > halfW) continue;
+      if (getBoneWeightForVertex(body, i, tailBones) > 0.35) continue;
+      const pz = pos[i * 3 + 2];
+      if (pz < minZ) minZ = pz;
+    }
+    return Number.isFinite(minZ) ? minZ : chestP.z - 0.11 * body.charScale;
+  };
+
+  const shoulderHalfW = Math.max(0.14 * body.charScale, (Math.abs(lSh.x) + Math.abs(rSh.x)) * 0.56);
+  const shirtPad = layerCtx.hasShirt ? Math.max(0.014 * body.charScale, layerCtx.shirtChestOffset + 0.008 * body.charScale) : 0.016 * body.charScale;
+  const topY = THREE.MathUtils.lerp(lSh.y, neckP.y, 0.45);
+  const maxDropY = lAnkle.y + 0.12 * body.charScale;
+  const minDropY = hipsP.y - 0.04 * body.charScale;
+  const lenT = THREE.MathUtils.clamp(spec.hemLength ?? 0.9, 0.15, 1.25);
+  const bottomY = THREE.MathUtils.lerp(minDropY, maxDropY, THREE.MathUtils.clamp(lenT, 0, 1));
+  const waveAmp = THREE.MathUtils.clamp(spec.drapeWave ?? 0.65, 0, 1);
+  const flareAmt = THREE.MathUtils.clamp(spec.hemFlare ?? 0.55, 0, 1.2);
+
+  const cols = 18;
+  const rows = 14;
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const skinIndices: number[] = [];
+  const skinWeights: number[] = [];
+
+  const backTopZ = sampleBackSurfaceZ(topY, shoulderHalfW) - shirtPad;
+  const backHipZ = sampleBackSurfaceZ(hipsP.y, shoulderHalfW * 0.9) - shirtPad - (tailP ? 0.042 * body.charScale : 0.018 * body.charScale);
+
+  for (let r = 0; r <= rows; r++) {
+    const v = r / rows; // 0 = shoulders, 1 = bottom hem
+    const y = THREE.MathUtils.lerp(topY, bottomY, v);
+    const widthCurve = THREE.MathUtils.lerp(shoulderHalfW * 0.96, shoulderHalfW * (1.35 + flareAmt * 0.65), Math.pow(v, 0.85));
+    const baseZ = THREE.MathUtils.lerp(backTopZ, backHipZ - (0.075 + flareAmt * 0.065) * body.charScale, Math.pow(v, 0.92));
+
+    // Smoothly blend skin weights from Chest (top) -> Spine (mid) -> Hips (lower)
+    const wChest = Math.max(0, 1 - v * 1.5);
+    const wHips = THREE.MathUtils.smoothstep(v, 0.32, 0.92);
+    const wSpine = Math.max(0, 1 - wChest - wHips);
+    const wSum = wChest + wSpine + wHips || 1;
+
+    for (let c = 0; c <= cols; c++) {
+      const u = (c / cols) * 2 - 1; // -1 (right) .. +1 (left)
+      // Wrap gently around shoulders near the top, then open into a sweeping back drape
+      const shoulderWrap = (1 - THREE.MathUtils.smoothstep(v, 0, 0.35)) * (u * u) * 0.078 * body.charScale;
+      const arcCurveZ = (u * u) * (0.042 + 0.032 * v) * body.charScale;
+      const pleatZ = Math.sin(u * Math.PI * 3.0) * 0.018 * waveAmp * Math.pow(v, 1.15) * body.charScale;
+      const x = u * widthCurve;
+      const z = baseZ + shoulderWrap + arcCurveZ + pleatZ;
+      // Gently lift outer hem corners for classic cape silhouette
+      const hemCornerLift = Math.pow(Math.abs(u), 2.2) * 0.025 * v * body.charScale;
+
+      positions.push(x, y + hemCornerLift, z);
+      skinIndices.push(chestBoneIdx, spineBoneIdx, hipsBoneIdx, 0);
+      skinWeights.push(wChest / wSum, wSpine / wSum, wHips / wSum, 0);
+    }
+  }
+
+  const stride = cols + 1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = r * stride + c;
+      const b = a + 1;
+      const d = (r + 1) * stride + c;
+      const e = d + 1;
+      indices.push(a, d, b, b, d, e);
+    }
+  }
+
+  const capeGeo = new THREE.BufferGeometry();
+  capeGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  capeGeo.setIndex(indices);
+  capeGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  capeGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+  capeGeo.computeVertexNormals();
+
+  const capeMesh = createBoundSkinnedMesh(capeGeo, primMat, body.skeleton, body.bindMatrix, 'ConformingCapeCloth');
+  group.add(capeMesh);
+  let totalVerts = capeGeo.attributes.position.count;
+  let totalTris = indices.length / 3;
+
+  // Front collar strap & golden clasp discs connecting the cape across upper chest
+  const frontChestZ = (() => {
+    let maxZ = -Infinity;
+    const pos = body.positions;
+    const yCheck = THREE.MathUtils.lerp(chestP.y, neckP.y, 0.58);
+    for (let i = 0; i < body.vertexCount; i++) {
+      if (Math.abs(pos[i * 3 + 1] - yCheck) > 0.04 * body.charScale) continue;
+      if (Math.abs(pos[i * 3]) > 0.08 * body.charScale) continue;
+      if (pos[i * 3 + 2] > maxZ) maxZ = pos[i * 3 + 2];
+    }
+    return Number.isFinite(maxZ) ? maxZ : chestP.z + 0.1 * body.charScale;
+  })();
+
+  const claspY = THREE.MathUtils.lerp(chestP.y, neckP.y, 0.52);
+  const claspZ = frontChestZ + shirtPad + 0.008 * body.charScale;
+  const strapCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-shoulderHalfW * 0.72, topY + 0.006 * body.charScale, backTopZ + 0.055 * body.charScale),
+    new THREE.Vector3(-shoulderHalfW * 0.36, claspY + 0.012 * body.charScale, claspZ),
+    new THREE.Vector3(0, claspY - 0.006 * body.charScale, claspZ + 0.006 * body.charScale),
+    new THREE.Vector3(shoulderHalfW * 0.36, claspY + 0.012 * body.charScale, claspZ),
+    new THREE.Vector3(shoulderHalfW * 0.72, topY + 0.006 * body.charScale, backTopZ + 0.055 * body.charScale),
+  ]);
+  const strapGeo = new THREE.TubeGeometry(strapCurve, 18, 0.0085 * body.charScale, 7, false);
+  assignSingleBoneSkinWeights(strapGeo, chestBoneIdx);
+  const strapMesh = createBoundSkinnedMesh(strapGeo, trimMat, body.skeleton, body.bindMatrix, 'ConformingCapeStrap');
+  group.add(strapMesh);
+  totalVerts += strapGeo.attributes.position.count;
+  totalTris += (strapGeo.index ? strapGeo.index.count : strapGeo.attributes.position.count) / 3;
+
+  for (const side of [-1, 1]) {
+    const discGeo = new THREE.CylinderGeometry(0.018 * body.charScale, 0.018 * body.charScale, 0.007 * body.charScale, 12);
+    discGeo.rotateX(Math.PI * 0.5);
+    discGeo.translate(side * shoulderHalfW * 0.36, claspY + 0.012 * body.charScale, claspZ + 0.004 * body.charScale);
+    assignSingleBoneSkinWeights(discGeo, chestBoneIdx);
+    const discMesh = createBoundSkinnedMesh(discGeo, trimMat, body.skeleton, body.bindMatrix, `ConformingCapeClasp_${side > 0 ? 'L' : 'R'}`);
+    group.add(discMesh);
+    totalVerts += discGeo.attributes.position.count;
+    totalTris += (discGeo.index ? discGeo.index.count : discGeo.attributes.position.count) / 3;
+  }
+
+  tagAsWardrobe(group, 'back', spec.kind);
+  return {
+    group,
+    diag: {
+      slot: 'back',
+      kind: spec.kind,
+      vertexCount: totalVerts,
+      triangleCount: totalTris,
+      minSignedClearance: shirtPad,
+      pushedVertices: 0,
+    },
+  };
+}
+
+// ============================================================================
 // MASTER CONFORMING WARDROBE MOUNTER & RECONFORM ENTRY POINT
 // ============================================================================
 
@@ -3640,6 +4025,7 @@ export function mountCharacterMakerWardrobe(
     const shoesSpec = resolveEntrySpec(wardrobe.footwear);
     const beltSpec = resolveEntrySpec(wardrobe.belt);
     const scarfSpec = resolveEntrySpec(wardrobe.neck);
+    const backSpec = resolveEntrySpec(wardrobe.back);
     const hatSpec = resolveEntrySpec(wardrobe.head);
 
     // Layer 1a: Gloves (5-finger sculpted hand shell mounted on handRoot siblings)
@@ -3713,6 +4099,16 @@ export function mountCharacterMakerWardrobe(
     // Layer 4c: Scarf
     if (scarfSpec) {
       const built = buildConformingScarf(body, scarfSpec, {
+        hasShirt: Boolean(shirtSpec),
+        shirtChestOffset,
+      });
+      group.add(built.group);
+      diagnostics.push(built.diag);
+    }
+
+    // Layer 4d: Draped Cape / Back
+    if (backSpec) {
+      const built = buildConformingCape(body, backSpec, {
         hasShirt: Boolean(shirtSpec),
         shirtChestOffset,
       });

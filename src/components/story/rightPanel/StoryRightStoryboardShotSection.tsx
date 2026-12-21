@@ -809,60 +809,68 @@ export const StoryRightStoryboardShotSection: React.FC<
                       />
                     </div>
 
-                    {((customMotionLibrary && customMotionLibrary.length > 0) ||
-                      onOpenFullVisualBrowser) && (
-                      <div className="flex items-end gap-1.5">
-                        {customMotionLibrary && customMotionLibrary.length > 0 && (
-                          <label className="flex-1 min-w-0 space-y-0.5 text-[9px] font-bold">
-                            <span className="text-slate-600 dark:text-[#9CB0A3]">
-                              Library Clip Variant ({customMotionLibrary.length})
-                            </span>
-                            <select
-                              value={cap.customMotionPresetId ?? ''}
-                              onChange={(e) => {
-                                const clipId = e.target.value || undefined;
-                                const picked = clipId
-                                  ? customMotionLibrary.find((m) => m.id === clipId)
-                                  : undefined;
-                                updateCapsule(cap.id, {
-                                  customMotionPresetId: clipId,
-                                  ...(picked && picked.duration > 0.25
-                                    ? { durationSec: Number(Math.min(12, Math.max(0.4, picked.duration)).toFixed(2)) }
-                                    : {}),
-                                }, Boolean(picked));
-                              }}
-                              className="w-full px-1.5 py-1 rounded bg-[#F3F8F1] dark:bg-[#0B1710] border border-[#365B43] text-[10px] font-bold truncate"
+                    {(() => {
+                      const selectableClips = (customMotionLibrary ?? [])
+                        .filter((clip) => !clip.isArchived || clip.id === cap.customMotionPresetId)
+                        .sort(
+                          (a, b) => Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite))
+                        );
+                      if (selectableClips.length === 0 && !onOpenFullVisualBrowser) return null;
+                      return (
+                        <div className="flex items-end gap-1.5">
+                          {selectableClips.length > 0 && (
+                            <label className="flex-1 min-w-0 space-y-0.5 text-[9px] font-bold">
+                              <span className="text-slate-600 dark:text-[#9CB0A3]">
+                                Library Clip Variant ({selectableClips.length})
+                              </span>
+                              <select
+                                value={cap.customMotionPresetId ?? ''}
+                                onChange={(e) => {
+                                  const clipId = e.target.value || undefined;
+                                  const picked = clipId
+                                    ? selectableClips.find((m) => m.id === clipId)
+                                    : undefined;
+                                  updateCapsule(cap.id, {
+                                    customMotionPresetId: clipId,
+                                    ...(picked && picked.duration > 0.25
+                                      ? { durationSec: Number(Math.min(12, Math.max(0.4, picked.duration)).toFixed(2)) }
+                                      : {}),
+                                  }, Boolean(picked));
+                                }}
+                                className="w-full px-1.5 py-1 rounded bg-[#F3F8F1] dark:bg-[#0B1710] border border-[#365B43] text-[10px] font-bold truncate"
+                              >
+                                <option value="">
+                                  Auto / Procedural ({STORY_MOTION_PRESETS.find((m) => m.id === cap.motionPresetId)?.label ?? cap.motionPresetId})
+                                </option>
+                                {selectableClips.map((clip) => {
+                                  const moodStr =
+                                    clip.aiMood && clip.aiMood !== 'neutral'
+                                      ? ` · ${clip.aiMood}`
+                                      : '';
+                                  const roleStr = clip.aiActionRole ?? clip.slot;
+                                  return (
+                                    <option key={clip.id} value={clip.id}>
+                                      {clip.isFavorite ? '★ ' : ''}
+                                      {clip.name} ({roleStr}{moodStr} · {clip.duration.toFixed(1)}s)
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </label>
+                          )}
+                          {onOpenFullVisualBrowser && (
+                            <button
+                              type="button"
+                              onClick={onOpenFullVisualBrowser}
+                              title="Open Full Visual Motion Library & Sorter"
+                              className="px-2 py-1 rounded bg-[#0B1710] border border-[#365B43] text-[10px] font-bold text-[#9CB0A3] hover:text-white whitespace-nowrap shrink-0"
                             >
-                              <option value="">
-                                Auto / Procedural ({STORY_MOTION_PRESETS.find((m) => m.id === cap.motionPresetId)?.label ?? cap.motionPresetId})
-                              </option>
-                              {customMotionLibrary.map((clip) => {
-                                const moodStr =
-                                  clip.aiMood && clip.aiMood !== 'neutral'
-                                    ? ` · ${clip.aiMood}`
-                                    : '';
-                                const roleStr = clip.aiActionRole ?? clip.slot;
-                                return (
-                                  <option key={clip.id} value={clip.id}>
-                                    {clip.name} ({roleStr}{moodStr} · {clip.duration.toFixed(1)}s)
-                                  </option>
-                                );
-                              })}
-                            </select>
-                          </label>
-                        )}
-                        {onOpenFullVisualBrowser && (
-                          <button
-                            type="button"
-                            onClick={onOpenFullVisualBrowser}
-                            title="Open Full Visual Motion Library & Sorter"
-                            className="px-2 py-1 rounded bg-[#0B1710] border border-[#365B43] text-[10px] font-bold text-[#9CB0A3] hover:text-white whitespace-nowrap shrink-0"
-                          >
-                            Browse
-                          </button>
-                        )}
-                      </div>
-                    )}
+                              Browse
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {capLoco ? (
                       <div className="space-y-2">

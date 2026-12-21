@@ -125,6 +125,10 @@ export interface GarmentTailoringSpec {
   drapeWave: number;
   /** 0.2..1.0 strap thickness for aprons, sandals & packs */
   strapWidth: number;
+  /** Optional animal-aware tail opening cutout for pants/bottoms (default true when character has a tail) */
+  tailCutout?: boolean;
+  /** Optional ear clearance / perched tilt room for hats on big-eared animals (0..1) */
+  hatEarClearance?: number;
 }
 
 export interface WardrobeSlotEntry {

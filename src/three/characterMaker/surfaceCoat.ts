@@ -8,7 +8,12 @@ import type {
   CharacterMaterialFinish,
   CharacterSurfaceCoatConfig,
 } from '../../types/maker';
-import { evaluateFurDensityMultiplierAt } from '../rendering/furDensityPainter';
+import type { CharacterWardrobe } from '../../types/clothing';
+import {
+  evaluateFurDensityMultiplierAt,
+  evaluateFurGroomAt,
+  type FurGroomEvalResult,
+} from '../rendering/furDensityPainter';
 import type { ExtraFurHostGeo, ResolvedCharacterExtras } from './types';
 import { applyDetailMaterialSpec, createClayMaterial } from './materials';
 
@@ -304,7 +309,8 @@ export function buildSurfaceCoatAndSpikes(
   sdfEvaluator?: SdfFieldEvaluator,
   bellyPatchEval?: (x: number, y: number, z: number, nz?: number) => number,
   coatMatSpec?: CharacterDetailMaterialSpec,
-  spikesMatSpec?: CharacterDetailMaterialSpec
+  spikesMatSpec?: CharacterDetailMaterialSpec,
+  wardrobe?: CharacterWardrobe | null
 ): void {
   const wantCoat = coat.mode !== 'none' && coat.intensity > 0.05;
   const wantSpikes = spikes.enabled;
@@ -723,6 +729,39 @@ export function buildSurfaceCoatAndSpikes(
 
     const densityStrokes = coat.furDensityStrokes;
     const hasDensityMap = Array.isArray(densityStrokes) && densityStrokes.length > 0;
+    const hasGroomExtras =
+      hasDensityMap &&
+      densityStrokes!.some(
+        (s) => s.kind === 'comb' || s.kind === 'length' || s.kind === 'color'
+      );
+    const groomEval: FurGroomEvalResult = {
+      densityDelta: 0,
+      densityMultiplier: 1,
+      lengthDelta: 0,
+      lengthMultiplier: 1,
+      combDirX: 0,
+      combDirY: 0,
+      combDirZ: 0,
+      combWeight: 0,
+      colorR: 1,
+      colorG: 1,
+      colorB: 1,
+      colorWeight: 0,
+    };
+    const groomCombVec = new THREE.Vector3();
+    const groomColorTmp = new THREE.Color();
+
+    // Animal-aware fur-tucking under worn clothing so fur never pokes raggedly through outfits
+    const autoTuckClothes =
+      !isFeathers &&
+      coat.autoTuckUnderClothing !== false &&
+      Boolean(wardrobe && Object.values(wardrobe).some(Boolean));
+    const hasTopWear = autoTuckClothes && Boolean(wardrobe?.top);
+    const hasBottomWear = autoTuckClothes && Boolean(wardrobe?.bottom);
+    const hasGlovesWear = autoTuckClothes && Boolean(wardrobe?.gloves);
+    const hasFootWear = autoTuckClothes && Boolean(wardrobe?.socks || wardrobe?.footwear);
+    const hasHatWear = autoTuckClothes && Boolean(wardrobe?.head);
+
     let bodyPaintedDens: Float32Array | null = null;
     if (hasDensityMap) {
       bodyPaintedDens = new Float32Array(vCount);
@@ -1337,6 +1376,69 @@ export function buildSurfaceCoatAndSpikes(
             flowDir.set(0, -1, 0);
           }
 
+          // Evaluate painted 3D Fur Grooming (Comb flow direction, Length puff/trim, Color markings)
+          let groomLenMult = 1.0;
+          let groomLiftMult = 1.0;
+          let groomHasColor = false;
+          if (hasGroomExtras) {
+            evaluateFurGroomAt(samplePos.x, samplePos.y, samplePos.z, densityStrokes, groomEval);
+            if (groomEval.combWeight > 0.01) {
+              groomCombVec.set(groomEval.combDirX, groomEval.combDirY, groomEval.combDirZ);
+              const nDotC = sampleNorm.dot(groomCombVec);
+              groomCombVec.addScaledVector(sampleNorm, -nDotC);
+              if (groomCombVec.lengthSq() > 1e-5) {
+                groomCombVec.normalize();
+                flowDir.lerp(groomCombVec, Math.min(0.94, groomEval.combWeight * 0.92)).normalize();
+              }
+            }
+            groomLenMult = groomEval.lengthMultiplier;
+            if (groomEval.lengthDelta > 0.04) {
+              groomLiftMult = 1.0 + Math.min(0.48, groomEval.lengthDelta * 0.36);
+            } else if (groomEval.lengthDelta < -0.04) {
+              groomLiftMult = THREE.MathUtils.clamp(1.0 + groomEval.lengthDelta * 0.55, 0.32, 1.0);
+            }
+            if (groomEval.colorWeight > 0.01) {
+              groomHasColor = true;
+              groomColorTmp.setRGB(groomEval.colorR, groomEval.colorG, groomEval.colorB);
+            }
+          }
+
+          // Animal-aware fur-tuck under worn clothing (smoothly shortens & hugs fur under covered garments)
+          let clothTuck = 0;
+          if (autoTuckClothes && !tri.isOuterEar && sampleTailWeight < 0.32) {
+            if (
+              hasTopWear &&
+              (domBoneName === 'Chest' ||
+                domBoneName === 'Spine' ||
+                domBoneName === 'LeftUpperArm' ||
+                domBoneName === 'RightUpperArm')
+            ) {
+              clothTuck = Math.max(clothTuck, 0.86);
+            }
+            if (
+              hasBottomWear &&
+              (domBoneName === 'Hips' ||
+                domBoneName === 'LeftUpperLeg' ||
+                domBoneName === 'RightUpperLeg' ||
+                domBoneName === 'LeftLowerLeg' ||
+                domBoneName === 'RightLowerLeg')
+            ) {
+              clothTuck = Math.max(clothTuck, 0.86);
+            }
+            if (hasGlovesWear && (domBoneName === 'LeftHand' || domBoneName === 'RightHand')) {
+              clothTuck = Math.max(clothTuck, 0.9);
+            }
+            if (hasFootWear && (domBoneName === 'LeftFoot' || domBoneName === 'RightFoot')) {
+              clothTuck = Math.max(clothTuck, 0.9);
+            }
+            if (hasHatWear && domBoneName === 'Head' && samplePos.y > headCenterY + 0.052) {
+              clothTuck = Math.max(
+                clothTuck,
+                THREE.MathUtils.smoothstep(samplePos.y, headCenterY + 0.052, headCenterY + 0.095) * 0.85
+              );
+            }
+          }
+
           // Clumping / lock grouping: nearby strands share a subtle coherent wave azimuth
           // Attenuate wave parting on narrow limbs & center throat so fur never parts open into bare stripes
           const centerThroatHold = sampleNeckWeight > 0.2 && Math.abs(samplePos.x) < 0.055 ? 0.55 : 1.0;
@@ -1358,19 +1460,31 @@ export function buildSurfaceCoatAndSpikes(
             : THREE.MathUtils.lerp(1.0, 0.28, Math.min(1.0, sampleLimbWeight * 1.15 + sampleUpperArmWeight * 0.28)) *
               THREE.MathUtils.lerp(1.0, 0.32, shoulderRimT) *
               THREE.MathUtils.lerp(1.0, 0.58, Math.min(1.0, sampleNeckWeight * 1.4));
-          const normalLift = (isFeathers
-            ? THREE.MathUtils.lerp(0.06, 0.32, Math.pow(firmness, 1.25))
-            : THREE.MathUtils.lerp(0.10, 0.64, Math.pow(firmness, 1.25))) * contourHugAtten;
+          const clothLiftScale = clothTuck > 0 ? THREE.MathUtils.lerp(1.0, 0.24, clothTuck) : 1.0;
+          const normalLift =
+            (isFeathers
+              ? THREE.MathUtils.lerp(0.06, 0.32, Math.pow(firmness, 1.25))
+              : THREE.MathUtils.lerp(0.10, 0.64, Math.pow(firmness, 1.25))) *
+            contourHugAtten *
+            groomLiftMult *
+            clothLiftScale;
           const gravityDroop = THREE.MathUtils.lerp(0.24, -0.05, firmness);
-          const archMult = THREE.MathUtils.lerp(0.22, 0.92, firmness) * contourHugAtten;
+          const archMult =
+            THREE.MathUtils.lerp(0.22, 0.92, firmness) *
+            contourHugAtten *
+            groomLiftMult *
+            clothLiftScale;
 
           const activeLenMult = isBellySample
             ? torsoLenScale * (coat.bellyFurLength ?? 1.0)
             : tri.lenMult;
+          const clothLenScale = clothTuck > 0 ? THREE.MathUtils.lerp(1.0, 0.22, clothTuck) : 1.0;
           let tuftLen =
             masterLen *
             activeLenMult *
             facialDetailLenScale *
+            groomLenMult *
+            clothLenScale *
             (0.84 + h3 * 0.34) *
             (isClumped && h2 > 0.6 ? 1.12 : 1.0);
           let overlapTrimLift = 1.0;
@@ -1470,9 +1584,12 @@ export function buildSurfaceCoatAndSpikes(
               : tri.muzzleWeight > 0.35
                 ? muzzleTipCol
                 : coatTipCol;
+          if (groomHasColor) {
+            sampleCol.lerp(groomColorTmp, groomEval.colorWeight);
+          }
           rootCol.copy(sampleCol).multiplyScalar(0.88);
-          midCol.copy(sampleCol).lerp(activeTipCol, tipBlend * 0.36);
-          tipColFinal.copy(sampleCol).lerp(activeTipCol, tipBlend);
+          midCol.copy(sampleCol).lerp(groomHasColor ? groomColorTmp : activeTipCol, tipBlend * 0.36);
+          tipColFinal.copy(sampleCol).lerp(groomHasColor ? groomColorTmp : activeTipCol, tipBlend);
 
           const splayFactor =
             THREE.MathUtils.lerp(1.05, 0.36, clumpiness) *
@@ -1606,9 +1723,12 @@ export function buildSurfaceCoatAndSpikes(
                   : tri.muzzleWeight > 0.35
                     ? muzzleTipCol
                     : coatTipCol;
+              if (groomHasColor) {
+                bladeColSample.lerp(groomColorTmp, groomEval.colorWeight);
+              }
               rootCol.copy(bladeColSample).multiplyScalar(0.90);
-              midCol.copy(bladeColSample).lerp(bladeTipCol, tipBlend * 0.36);
-              tipColFinal.copy(bladeColSample).lerp(bladeTipCol, tipBlend);
+              midCol.copy(bladeColSample).lerp(groomHasColor ? groomColorTmp : bladeTipCol, tipBlend * 0.36);
+              tipColFinal.copy(bladeColSample).lerp(groomHasColor ? groomColorTmp : bladeTipCol, tipBlend);
               rootOffX *= THREE.MathUtils.lerp(1.0, 0.35, furSpread / 1.5);
             } else {
               isBladeBellyCur = isBellySample;

@@ -24,24 +24,26 @@ export type DressCategoryId =
   | 'feet'
   | 'head'
   | 'neck'
-  | 'waist';
+  | 'waist'
+  | 'back';
 
 export interface DressCategoryDef {
   id: DressCategoryId;
   label: string;
   slots: GarmentSlot[];
-  /** Curated proof-of-concept primary items shown in the Character Maker DRESS panel */
+  /** Curated primary items shown in the Character Maker DRESS panel */
   featuredKinds: GarmentKind[];
 }
 
 export const CHARACTER_MAKER_DRESS_CATEGORIES: DressCategoryDef[] = [
-  { id: 'tops', label: 'Tops', slots: ['top'], featuredKinds: ['tshirt'] },
-  { id: 'bottoms', label: 'Bottoms', slots: ['bottom'], featuredKinds: ['pants'] },
-  { id: 'hands', label: 'Hands', slots: ['gloves'], featuredKinds: ['leatherGloves'] },
-  { id: 'feet', label: 'Feet', slots: ['socks', 'footwear'], featuredKinds: ['socks', 'shoes'] },
-  { id: 'head', label: 'Head', slots: ['head'], featuredKinds: ['baseballCap', 'wideBrimHat'] },
+  { id: 'tops', label: 'Tops', slots: ['top'], featuredKinds: ['tshirt', 'longSleeveShirt', 'vest', 'jacket', 'tunic', 'dress'] },
+  { id: 'bottoms', label: 'Bottoms', slots: ['bottom'], featuredKinds: ['pants', 'shorts', 'skirt'] },
+  { id: 'hands', label: 'Hands', slots: ['gloves'], featuredKinds: ['leatherGloves', 'gardenGloves'] },
+  { id: 'feet', label: 'Feet', slots: ['socks', 'footwear'], featuredKinds: ['socks', 'shoes', 'boots', 'sandals'] },
+  { id: 'head', label: 'Head', slots: ['head'], featuredKinds: ['baseballCap', 'wideBrimHat', 'fedora', 'wizardHat', 'thinCrown'] },
   { id: 'neck', label: 'Neck', slots: ['neck'], featuredKinds: ['scarf'] },
   { id: 'waist', label: 'Waist', slots: ['belt'], featuredKinds: ['belt'] },
+  { id: 'back', label: 'Cape', slots: ['back'], featuredKinds: ['drapedCape'] },
 ];
 
 export interface GarmentControlCapabilities {
@@ -137,6 +139,8 @@ const BASE_TAILORING: Omit<GarmentTailoringSpec, 'kind' | 'slot' | 'materialKind
   visorOpen: 0.15,
   drapeWave: 0.55,
   strapWidth: 0.5,
+  tailCutout: true,
+  hatEarClearance: 0,
 };
 
 function spec(
@@ -578,7 +582,7 @@ export const CLOTHING_LIBRARY_CATALOG: ClothingPresetMeta[] = [
     defaults: spec('shorts', 'bottom', 'cotton', '#B45309', '#78350F', '#FDE68A', {
       legFit: 0.28,
       legTaper: 0.05,
-      hemLength: 0.55,
+      hemLength: 0.28,
       hasPockets: true,
     }),
   },

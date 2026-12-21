@@ -6,7 +6,6 @@ import {
   EyeOff,
   FlipHorizontal2,
   Footprints,
-  Link2,
   Lock,
   MessageSquare,
   Move,
@@ -19,7 +18,6 @@ import {
   Sparkles,
   Trash2,
   Unlock,
-  Zap,
 } from 'lucide-react';
 import {
   createDefaultLivingLife,
@@ -29,10 +27,8 @@ import {
   type StoryCollisionTriggerRule,
   type StoryHandPose,
   type StoryLivingLifeSettings,
-  type StoryMaterialFinish,
   type StoryPbrChannelPreview,
   type StoryPbrMaterialSlot,
-  type StoryPropPhysicsSettings,
   type StoryPuppetPartId,
   type StorySceneItem,
   type StorySceneState,
@@ -49,7 +45,6 @@ import {
   clampNum,
   DEFAULT_HAND_POSE,
   estimateDialogueDurationSec,
-  STORY_ATTACH_JOINTS,
   STORY_EXPRESSION_PRESETS,
 } from '../storyHelpers';
 import { getActiveTargetLayer } from '../storyLayerCurveHelpers';
@@ -57,10 +52,10 @@ import {
   normalizeStoryHandGripValue,
   StoryHandGripControllerCard,
 } from './StoryHandGripControllerCard';
+import { StoryRightObjectSection } from './StoryRightObjectSection';
 import {
   MOTION_SLOTS,
   SliderNumericPair,
-  TEXTURE_FINISHES,
   Vec3Inputs,
 } from './StoryRightShared';
 import { StoryRightTexturePanel } from './StoryRightTexturePanel';
@@ -68,12 +63,35 @@ import { StoryRightTexturePanel } from './StoryRightTexturePanel';
 interface StoryRightSceneItemSectionProps {
   sceneState: StorySceneState;
   sceneItem: StorySceneItem;
+  playhead?: number;
   characters: StorySceneItem[];
   nonAudioTargets: StorySceneItem[];
   audioClips: AudioClipMeta[];
   smoothStrength: number;
   onChangeSmoothStrength: (next: number) => void;
   onUpdateSceneItem: (id: string, patch: Partial<StorySceneItem>) => void;
+  onKeyAttachObject?: (
+    itemId: string,
+    parentItemId: string,
+    attachJoint: StoryAttachJoint,
+    fitOverride?: {
+      localPosition?: [number, number, number];
+      localRotationDeg?: [number, number, number];
+      scale?: [number, number, number];
+    }
+  ) => void;
+  onDetachObjectAtPlayhead?: (itemId: string, opts?: { withPhysicsThrow?: boolean }) => void;
+  onUpdateAttachmentOffset?: (
+    itemId: string,
+    patch: {
+      localPosition?: [number, number, number];
+      localRotationDeg?: [number, number, number];
+      scale?: [number, number, number];
+    }
+  ) => void;
+  onDeleteAttachmentKey?: (itemId: string, attachKeyId: string) => void;
+  onKeyItemTransform?: (itemId: string) => void;
+  onJumpToTime?: (tNorm: number) => void;
   onSelectCharacterExpression?: (charId: string, expressionId: string) => void;
   onResetFaceToNeutral?: (charId: string) => void;
   onSelectPuppetPart: (part: StoryPuppetPartId) => void;
@@ -81,7 +99,8 @@ interface StoryRightSceneItemSectionProps {
     charId: string,
     side: 'left' | 'right',
     pose: Partial<StoryHandPose>,
-    mirrorOpposite?: boolean
+    mirrorOpposite?: boolean,
+    options?: { forceKey?: boolean; ignoreSymmetry?: boolean }
   ) => void;
   onBakePropPhysics: (itemId: string) => void;
   onSmoothItemPath: (itemId: string, strength: number) => void;
@@ -97,12 +116,19 @@ interface StoryRightSceneItemSectionProps {
 export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProps> = ({
   sceneState,
   sceneItem,
+  playhead = 0,
   characters,
   nonAudioTargets,
   audioClips,
   smoothStrength,
   onChangeSmoothStrength,
   onUpdateSceneItem,
+  onKeyAttachObject,
+  onDetachObjectAtPlayhead,
+  onUpdateAttachmentOffset,
+  onDeleteAttachmentKey,
+  onKeyItemTransform,
+  onJumpToTime,
   onSelectCharacterExpression,
   onResetFaceToNeutral,
   onSelectPuppetPart,
@@ -163,6 +189,28 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
           inspectItemPbrChannels={inspectItemPbrChannels}
           inspectItemPbrMaterials={inspectItemPbrMaterials}
           onUpdateSceneItem={onUpdateSceneItem}
+        />
+      ) : sceneItem.kind === 'object' ? (
+        <StoryRightObjectSection
+          sceneState={sceneState}
+          sceneItem={sceneItem}
+          playhead={playhead}
+          characters={characters}
+          nonAudioTargets={nonAudioTargets}
+          audioClips={audioClips}
+          smoothStrength={smoothStrength}
+          onChangeSmoothStrength={onChangeSmoothStrength}
+          onUpdateSceneItem={onUpdateSceneItem}
+          onKeyAttachObject={onKeyAttachObject}
+          onDetachObjectAtPlayhead={onDetachObjectAtPlayhead}
+          onUpdateAttachmentOffset={onUpdateAttachmentOffset}
+          onDeleteAttachmentKey={onDeleteAttachmentKey}
+          onKeyItemTransform={onKeyItemTransform}
+          onJumpToTime={onJumpToTime}
+          onUpdateHandPose={onUpdateHandPose}
+          onBakePropPhysics={onBakePropPhysics}
+          onSmoothItemPath={onSmoothItemPath}
+          onDropItemToSurface={onDropItemToSurface}
         />
       ) : (
         <>
@@ -370,207 +418,6 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
         );
       })()}
 
-      {/* Prop Parenting ("Attach To") + Material Overrides */}
-      {sceneItem.kind === 'object' && (
-        <>
-          <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-              <Link2 size={12} />
-              <span>Attach To Parent</span>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <label className="space-y-1 text-[10px] font-bold">
-                <span className="text-slate-600 dark:text-[#9CB0A3]">Target Character</span>
-                <select
-                  value={sceneItem.parentItemId ?? ''}
-                  onChange={(e) => {
-                    const nextParent = e.target.value || null;
-                    onUpdateSceneItem(sceneItem.id, {
-                      parentItemId: nextParent,
-                      attachJoint: nextParent ? sceneItem.attachJoint ?? 'rightHand' : undefined,
-                      position: nextParent ? [0, 0, 0] : sceneItem.position,
-                    });
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
-                >
-                  <option value="">World Root</option>
-                  {characters.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="space-y-1 text-[10px] font-bold">
-                <span className="text-slate-600 dark:text-[#9CB0A3]">Bone / Joint</span>
-                <select
-                  disabled={!sceneItem.parentItemId}
-                  value={sceneItem.attachJoint ?? 'rightHand'}
-                  onChange={(e) =>
-                    onUpdateSceneItem(sceneItem.id, {
-                      attachJoint: e.target.value as StoryAttachJoint,
-                    })
-                  }
-                  className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none disabled:opacity-45"
-                >
-                  {STORY_ATTACH_JOINTS.map((j) => (
-                    <option key={j.id} value={j.id}>
-                      {j.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          </div>
-
-          <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-              <Palette size={12} />
-              <span>Material &amp; Surface</span>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
-                Tint Color
-              </span>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="color"
-                  value={sceneItem.styleTint ?? '#F3C454'}
-                  onChange={(e) =>
-                    onUpdateSceneItem(sceneItem.id, { styleTint: e.target.value })
-                  }
-                  className="w-7 h-7 rounded cursor-pointer border border-[#365B43] bg-transparent p-0"
-                />
-                <span className="text-[10px] font-mono tabular-nums text-slate-600 dark:text-[#9CB0A3]">
-                  {(sceneItem.styleTint ?? 'Default').toUpperCase()}
-                </span>
-                {sceneItem.styleTint && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateSceneItem(sceneItem.id, { styleTint: undefined })
-                    }
-                    className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#15251B] border border-[#365B43] text-[#9CB0A3] hover:text-white"
-                  >
-                    Reset
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <SliderNumericPair
-              label="Roughness / Matte"
-              value={sceneItem.roughness ?? 0.65}
-              min={0.05}
-              max={1}
-              step={0.05}
-              onChange={(roughness) => onUpdateSceneItem(sceneItem.id, { roughness })}
-            />
-
-            <label className="block space-y-1 text-[10px] font-bold">
-              <span className="text-slate-600 dark:text-[#9CB0A3]">Texture Finish</span>
-              <select
-                value={sceneItem.textureStyle ?? 'default'}
-                onChange={(e) =>
-                  onUpdateSceneItem(sceneItem.id, {
-                    textureStyle: e.target.value as StoryMaterialFinish,
-                  })
-                }
-                className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
-              >
-                {TEXTURE_FINISHES.map((tex) => (
-                  <option key={tex.id} value={tex.id}>
-                    {tex.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          {/* Prop Physics (Static vs Dynamic + Bake to Keyframes) */}
-          {(() => {
-            const phys: StoryPropPhysicsSettings = sceneItem.propPhysics ?? {
-              mode: 'static',
-              gravityScale: 1.0,
-              bounciness: 0.42,
-              friction: 0.55,
-            };
-            const isDynamic = phys.mode === 'dynamic';
-            const updatePhys = (patch: Partial<StoryPropPhysicsSettings>) =>
-              onUpdateSceneItem(sceneItem.id, { propPhysics: { ...phys, ...patch } });
-            return (
-              <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-                    <Zap size={12} />
-                    <span>Prop Physics</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1">
-                    <button
-                      type="button"
-                      onClick={() => updatePhys({ mode: 'static' })}
-                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-                        !isDynamic ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                      }`}
-                    >
-                      Static
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updatePhys({ mode: 'dynamic' })}
-                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-                        isDynamic ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                      }`}
-                    >
-                      Dynamic
-                    </button>
-                  </div>
-                </div>
-
-                {isDynamic && (
-                  <div className="space-y-2">
-                    <SliderNumericPair
-                      label="Gravity Scale"
-                      value={phys.gravityScale}
-                      min={0.1}
-                      max={3}
-                      step={0.05}
-                      unit="x"
-                      onChange={(gravityScale) => updatePhys({ gravityScale })}
-                    />
-                    <SliderNumericPair
-                      label="Bounciness"
-                      value={phys.bounciness}
-                      min={0}
-                      max={0.92}
-                      step={0.02}
-                      onChange={(bounciness) => updatePhys({ bounciness })}
-                    />
-                    <SliderNumericPair
-                      label="Friction"
-                      value={phys.friction}
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      onChange={(friction) => updatePhys({ friction })}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => onBakePropPhysics(sceneItem.id)}
-                      className={`w-full py-1.5 rounded-xl text-[11px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
-                    >
-                      <Sparkles size={12} />
-                      <span>Bake to Keyframes</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-        </>
-      )}
-
       {/* Character Motion & Appearance */}
       {sceneItem.kind === 'character' && (
         <>
@@ -676,6 +523,100 @@ export const StoryRightSceneItemSection: React.FC<StoryRightSceneItemSectionProp
                 <span>Pose Rig</span>
               </button>
             </div>
+
+            {/* Default Resting Eyelids (Upper & Lower) */}
+            {(() => {
+              const defFace = sceneItem.defaultFaceParams ?? {};
+              const upperLid = defFace.upperLidOpen ?? 1;
+              const lowerLid = defFace.lowerLidOpen ?? 1;
+              const isCustomized =
+                Math.abs(upperLid - 1) > 0.01 || Math.abs(lowerLid - 1) > 0.01;
+              const updateDefaultLids = (patch: {
+                upperLidOpen?: number;
+                lowerLidOpen?: number;
+              }) => {
+                const nextDefault = {
+                  ...(sceneItem.defaultFaceParams ?? {}),
+                  ...patch,
+                };
+                // Clear any unkeyed eyelid override on item.faceParams so the default slider updates live immediately
+                const nextFaceParams = sceneItem.faceParams
+                  ? { ...sceneItem.faceParams }
+                  : undefined;
+                if (nextFaceParams) {
+                  if ('upperLidOpen' in patch) delete nextFaceParams.upperLidOpen;
+                  if ('lowerLidOpen' in patch) delete nextFaceParams.lowerLidOpen;
+                }
+                onUpdateSceneItem(sceneItem.id, {
+                  defaultFaceParams: nextDefault,
+                  ...(nextFaceParams
+                    ? {
+                        faceParams:
+                          Object.keys(nextFaceParams).length > 0
+                            ? nextFaceParams
+                            : undefined,
+                      }
+                    : {}),
+                });
+              };
+              return (
+                <div className="pt-2 border-t border-[#365B43]/50 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                      Default Eyelids
+                    </span>
+                    {isCustomized && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextDefault = { ...(sceneItem.defaultFaceParams ?? {}) };
+                          delete nextDefault.upperLidOpen;
+                          delete nextDefault.lowerLidOpen;
+                          onUpdateSceneItem(sceneItem.id, {
+                            defaultFaceParams:
+                              Object.keys(nextDefault).length > 0
+                                ? nextDefault
+                                : undefined,
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3] hover:text-[#F3C454]"
+                        title="Reset resting eyelids back to default (1.00)"
+                      >
+                        <RotateCcw size={10} />
+                        <span>Reset</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <SliderNumericPair
+                      label="Upper Eyelid"
+                      value={upperLid}
+                      min={0}
+                      max={1.5}
+                      step={0.02}
+                      onChange={(val) =>
+                        updateDefaultLids({ upperLidOpen: Number(val.toFixed(2)) })
+                      }
+                    />
+                    <SliderNumericPair
+                      label="Lower Eyelid"
+                      value={lowerLid}
+                      min={0}
+                      max={1.5}
+                      step={0.02}
+                      onChange={(val) =>
+                        updateDefaultLids({ lowerLidOpen: Number(val.toFixed(2)) })
+                      }
+                    />
+                    <div className="flex items-center justify-between text-[9px] font-semibold text-slate-500 dark:text-[#7E9988]">
+                      <span>0.0 Closed / Raised</span>
+                      <span>1.0 Neutral</span>
+                      <span>1.5 Wide</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {onUpdateHandPose && (() => {

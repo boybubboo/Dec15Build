@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Camera,
+  ChevronDown,
   Eye,
   EyeOff,
   Lightbulb,
   Lock,
+  Sun,
   Unlock,
   Video,
 } from 'lucide-react';
@@ -41,6 +43,28 @@ const LIGHT_ORBIT_PRESETS: Array<{
   { label: 'Top Hair', azimuth: 0, elevation: 75 },
 ];
 
+const SUN_TIME_OF_DAY_PRESETS: Array<{
+  label: string;
+  azimuth: number;
+  elevation: number;
+  color: string;
+  intensity: number;
+}> = [
+  { label: 'Morning', azimuth: 65, elevation: 24, color: '#FFE7BA', intensity: 1.55 },
+  { label: 'Noon', azimuth: 35, elevation: 74, color: '#FFFBF0', intensity: 2.0 },
+  { label: 'Golden Hr', azimuth: 248, elevation: 18, color: '#FFCA7A', intensity: 1.75 },
+  { label: 'Sunset', azimuth: 268, elevation: 10, color: '#FF8E52', intensity: 1.4 },
+];
+
+const SUN_COLOR_SWATCHES: Array<{ hex: string; label: string }> = [
+  { hex: '#FFF9EE', label: 'Daylight' },
+  { hex: '#FFEFC8', label: 'Warm Sun' },
+  { hex: '#FFCB7D', label: 'Golden' },
+  { hex: '#FF8F54', label: 'Sunset' },
+  { hex: '#D8E8FF', label: 'Overcast' },
+  { hex: '#9DC2FF', label: 'Moonlight' },
+];
+
 export const StoryRightLightSection: React.FC<StoryRightLightSectionProps> = ({
   sceneLight,
   characterItems,
@@ -52,11 +76,51 @@ export const StoryRightLightSection: React.FC<StoryRightLightSectionProps> = ({
   const isAssigned = Boolean(assignedId);
   const isIsolated = Boolean(isAssigned && sceneLight.isolateToTarget);
   const isSolo = soloLightId === sceneLight.id;
+  const [charLinkOpenForSun, setCharLinkOpenForSun] = useState(false);
+  const [sunCoordsOpen, setSunCoordsOpen] = useState(false);
+
+  const isSun = sceneLight.kind === 'directional';
+  const showCharLinkBody = !isSun || isAssigned || charLinkOpenForSun;
+  const assignedCharName = assignedId
+    ? characterItems.find((c) => c.id === assignedId)?.name ?? 'Character'
+    : 'Everyone';
+  const dx = sceneLight.position[0] - sceneLight.target[0];
+  const dy = sceneLight.position[1] - sceneLight.target[1];
+  const dz = sceneLight.position[2] - sceneLight.target[2];
+  const sunDist = Math.max(4, Math.hypot(dx, dy, dz));
+  const sunAzimuthDeg = Math.round(((Math.atan2(dx, dz) * 180) / Math.PI + 360) % 360);
+  const sunElevationDeg = Math.round(
+    Math.max(8, Math.min(85, (Math.asin(Math.max(-1, Math.min(1, dy / sunDist))) * 180) / Math.PI))
+  );
+
+  const setSunDirection = (
+    nextAzDeg: number,
+    nextElDeg: number,
+    extraPatch?: Partial<StoryLightItem>
+  ) => {
+    const azRad = (nextAzDeg * Math.PI) / 180;
+    const elRad = (Math.max(8, Math.min(85, nextElDeg)) * Math.PI) / 180;
+    const dist = Math.max(8, Math.min(24, sunDist));
+    const horiz = Math.cos(elRad) * dist;
+    const t = sceneLight.target ?? [0, 0.8, 0];
+    onUpdateLight(sceneLight.id, {
+      position: [
+        Number((t[0] + Math.sin(azRad) * horiz).toFixed(2)),
+        Number((t[1] + Math.sin(elRad) * dist).toFixed(2)),
+        Number((t[2] + Math.cos(azRad) * horiz).toFixed(2)),
+      ],
+      ...(extraPatch ?? {}),
+    });
+  };
 
   return (
     <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
       <div className="flex items-center gap-1.5">
-        <Lightbulb size={13} className="text-[#F3C454] shrink-0" />
+        {isSun ? (
+          <Sun size={14} className="text-[#F3C454] shrink-0" />
+        ) : (
+          <Lightbulb size={13} className="text-[#F3C454] shrink-0" />
+        )}
         <input
           type="text"
           value={sceneLight.name}
@@ -133,22 +197,141 @@ export const StoryRightLightSection: React.FC<StoryRightLightSectionProps> = ({
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
-          Light Color
+      {/* Light Type Switcher: Sun (Directional) vs Point Light */}
+      <div className="space-y-1">
+        <span className="text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3]">
+          Light Type
         </span>
-        <div className="flex items-center gap-1.5">
-          <input
-            type="color"
-            value={sceneLight.color}
-            onChange={(e) => onUpdateLight(sceneLight.id, { color: e.target.value })}
-            className="w-7 h-7 rounded cursor-pointer border border-[#365B43] bg-transparent p-0"
-          />
-          <span className="text-[11px] font-mono tabular-nums font-bold text-[#8B5E00] dark:text-[#F3C454]">
-            {sceneLight.color.toUpperCase()}
-          </span>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (isSun) return;
+              const liftPos: [number, number, number] =
+                sceneLight.position[1] < 4 ? [6, 10, 7] : sceneLight.position;
+              const isGenericName = /^Studio Light \d+$/i.test(sceneLight.name.trim());
+              onUpdateLight(sceneLight.id, {
+                kind: 'directional',
+                castShadow: !isIsolated,
+                position: liftPos,
+                ...(isGenericName ? { name: 'Key Sun Light' } : {}),
+              });
+            }}
+            className={`py-1.5 px-2 rounded-lg text-[10.5px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${
+              isSun ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+            }`}
+          >
+            <Sun size={11} />
+            <span>Sun (Directional)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!isSun) return;
+              onUpdateLight(sceneLight.id, {
+                kind: 'point',
+              });
+            }}
+            className={`py-1.5 px-2 rounded-lg text-[10.5px] font-black inline-flex items-center justify-center gap-1.5 ${EMBOSSED_TAB_BASE} ${
+              !isSun ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+            }`}
+          >
+            <Lightbulb size={11} />
+            <span>Point Light</span>
+          </button>
         </div>
       </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-slate-700 dark:text-[#DCE8DC]">
+            {isSun ? 'Sun Color' : 'Light Color'}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="color"
+              value={sceneLight.color}
+              onChange={(e) => onUpdateLight(sceneLight.id, { color: e.target.value })}
+              className="w-7 h-7 rounded cursor-pointer border border-[#365B43] bg-transparent p-0"
+            />
+            <span className="text-[11px] font-mono tabular-nums font-bold text-[#8B5E00] dark:text-[#F3C454]">
+              {sceneLight.color.toUpperCase()}
+            </span>
+          </div>
+        </div>
+        {isSun && (
+          <div className="grid grid-cols-6 gap-1">
+            {SUN_COLOR_SWATCHES.map((sw) => {
+              const active = sceneLight.color.toUpperCase() === sw.hex.toUpperCase();
+              return (
+                <button
+                  key={sw.hex}
+                  type="button"
+                  onClick={() => onUpdateLight(sceneLight.id, { color: sw.hex })}
+                  title={`${sw.label} (${sw.hex})`}
+                  className={`h-5 rounded-md border transition-transform hover:scale-105 ${
+                    active
+                      ? 'border-[#F3C454] ring-1 ring-[#F3C454]'
+                      : 'border-[#365B43]'
+                  }`}
+                  style={{ backgroundColor: sw.hex }}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {!isAssigned && isSun && (
+        <div className="p-2 rounded-lg bg-[#C4D9C1]/70 dark:bg-[#132319] border border-[#365B43] space-y-2">
+          <div className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+            Sun Time &amp; Direction
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {SUN_TIME_OF_DAY_PRESETS.map((p) => {
+              const isClose =
+                Math.abs(sunElevationDeg - p.elevation) <= 4 &&
+                sceneLight.color.toUpperCase() === p.color.toUpperCase();
+              return (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() =>
+                    setSunDirection(p.azimuth, p.elevation, {
+                      color: p.color,
+                      intensity: p.intensity,
+                    })
+                  }
+                  title={`${p.label}: Angle ${p.azimuth}°, Elevation ${p.elevation}°`}
+                  className={`py-1 px-1 rounded-md text-[9.5px] font-extrabold whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                    isClose ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+          <SliderNumericPair
+            label="Sun Angle"
+            value={sunAzimuthDeg}
+            min={0}
+            max={360}
+            step={1}
+            unit="°"
+            onChange={(az) => setSunDirection(az, sunElevationDeg)}
+          />
+          <SliderNumericPair
+            label="Sun Elevation"
+            value={sunElevationDeg}
+            min={8}
+            max={85}
+            step={1}
+            unit="°"
+            onChange={(el) => setSunDirection(sunAzimuthDeg, el)}
+          />
+        </div>
+      )}
 
       <SliderNumericPair
         label="Intensity"
@@ -198,145 +381,200 @@ export const StoryRightLightSection: React.FC<StoryRightLightSectionProps> = ({
       </button>
 
       <div className="p-2 rounded-lg bg-[#C4D9C1]/70 dark:bg-[#132319] border border-[#365B43] space-y-2">
-        <div className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
-          Character Link &amp; Isolation
-        </div>
-
-        <label className="block space-y-1 text-[10px] font-bold">
-          <span className="text-slate-600 dark:text-[#9CB0A3]">Assign to Character</span>
-          <select
-            value={assignedId ?? ''}
-            onChange={(e) => {
-              const nextId = e.target.value || null;
-              if (!nextId) {
-                onUpdateLight(sceneLight.id, {
-                  assignedItemId: null,
-                  isolateToTarget: false,
-                });
-              } else {
-                onUpdateLight(sceneLight.id, {
-                  assignedItemId: nextId,
-                  orbitAzimuthDeg: sceneLight.orbitAzimuthDeg ?? 145,
-                  orbitElevationDeg: sceneLight.orbitElevationDeg ?? 30,
-                  orbitDistance: sceneLight.orbitDistance ?? 3.4,
-                  falloffDistance: sceneLight.falloffDistance ?? 8,
-                });
-              }
-            }}
-            className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
+        {isSun && !isAssigned ? (
+          <button
+            type="button"
+            onClick={() => setCharLinkOpenForSun((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left"
           >
-            <option value="">Scene (Everyone)</option>
-            {characterItems.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        </label>
+            <span className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+              Character Link &amp; Isolation
+            </span>
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3]">
+              <span>{assignedCharName}</span>
+              <ChevronDown
+                size={12}
+                className={`transition-transform ${showCharLinkBody ? 'rotate-180' : ''}`}
+              />
+            </span>
+          </button>
+        ) : (
+          <div className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+            Character Link &amp; Isolation
+          </div>
+        )}
 
-        {isAssigned && (
+        {showCharLinkBody && (
           <>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateLight(sceneLight.id, { isolateToTarget: true })
-                }
-                className={`py-1.5 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-                  isIsolated ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                }`}
-              >
-                Only This Character
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateLight(sceneLight.id, { isolateToTarget: false })
-                }
-                className={`py-1.5 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
-                  !isIsolated ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
-                }`}
-              >
-                Allow Falloff
-              </button>
-            </div>
-
-            {isIsolated && (
-              <p className="text-[10px] leading-snug text-emerald-900/80 dark:text-[#9CB0A3]">
-                Only affects this character—no spill or shadows on others.
-              </p>
-            )}
-
-            <div className="grid grid-cols-2 gap-1">
-              {LIGHT_ORBIT_PRESETS.map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() =>
+            <label className="block space-y-1 text-[10px] font-bold">
+              <span className="text-slate-600 dark:text-[#9CB0A3]">Assign to Character</span>
+              <select
+                value={assignedId ?? ''}
+                onChange={(e) => {
+                  const nextId = e.target.value || null;
+                  if (!nextId) {
                     onUpdateLight(sceneLight.id, {
-                      orbitAzimuthDeg: preset.azimuth,
-                      orbitElevationDeg: preset.elevation,
-                    })
+                      assignedItemId: null,
+                      isolateToTarget: false,
+                    });
+                  } else {
+                    onUpdateLight(sceneLight.id, {
+                      assignedItemId: nextId,
+                      orbitAzimuthDeg: sceneLight.orbitAzimuthDeg ?? 145,
+                      orbitElevationDeg: sceneLight.orbitElevationDeg ?? 30,
+                      orbitDistance: sceneLight.orbitDistance ?? 3.4,
+                      falloffDistance: sceneLight.falloffDistance ?? 8,
+                    });
                   }
-                  className={`py-1 rounded text-[10px] font-bold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
+                }}
+                className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold focus:outline-none"
+              >
+                <option value="">Scene (Everyone)</option>
+                {characterItems.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-            <SliderNumericPair
-              label="Orbit Angle"
-              value={sceneLight.orbitAzimuthDeg ?? 145}
-              min={0}
-              max={360}
-              step={1}
-              unit="°"
-              onChange={(orbitAzimuthDeg) =>
-                onUpdateLight(sceneLight.id, { orbitAzimuthDeg })
-              }
-            />
+            {isAssigned && (
+              <>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateLight(sceneLight.id, { isolateToTarget: true })
+                    }
+                    className={`py-1.5 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                      isIsolated ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                    }`}
+                  >
+                    Only This Character
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateLight(sceneLight.id, { isolateToTarget: false })
+                    }
+                    className={`py-1.5 rounded-lg text-[10px] font-extrabold ${EMBOSSED_TAB_BASE} ${
+                      !isIsolated ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
+                    }`}
+                  >
+                    Allow Falloff
+                  </button>
+                </div>
 
-            <SliderNumericPair
-              label="Height"
-              value={sceneLight.orbitElevationDeg ?? 30}
-              min={-25}
-              max={85}
-              step={1}
-              unit="°"
-              onChange={(orbitElevationDeg) =>
-                onUpdateLight(sceneLight.id, { orbitElevationDeg })
-              }
-            />
+                {isIsolated && (
+                  <p className="text-[10px] leading-snug text-emerald-900/80 dark:text-[#9CB0A3]">
+                    Only affects this character—no spill or shadows on others.
+                  </p>
+                )}
 
-            <SliderNumericPair
-              label="Distance"
-              value={sceneLight.orbitDistance ?? 3.4}
-              min={0.8}
-              max={18}
-              step={0.1}
-              unit="m"
-              onChange={(orbitDistance) =>
-                onUpdateLight(sceneLight.id, { orbitDistance })
-              }
-            />
+                <div className="grid grid-cols-2 gap-1">
+                  {LIGHT_ORBIT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        onUpdateLight(sceneLight.id, {
+                          orbitAzimuthDeg: preset.azimuth,
+                          orbitElevationDeg: preset.elevation,
+                        })
+                      }
+                      className={`py-1 rounded text-[10px] font-bold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <SliderNumericPair
+                  label="Orbit Angle"
+                  value={sceneLight.orbitAzimuthDeg ?? 145}
+                  min={0}
+                  max={360}
+                  step={1}
+                  unit="°"
+                  onChange={(orbitAzimuthDeg) =>
+                    onUpdateLight(sceneLight.id, { orbitAzimuthDeg })
+                  }
+                />
+
+                <SliderNumericPair
+                  label="Height"
+                  value={sceneLight.orbitElevationDeg ?? 30}
+                  min={-25}
+                  max={85}
+                  step={1}
+                  unit="°"
+                  onChange={(orbitElevationDeg) =>
+                    onUpdateLight(sceneLight.id, { orbitElevationDeg })
+                  }
+                />
+
+                <SliderNumericPair
+                  label="Distance"
+                  value={sceneLight.orbitDistance ?? 3.4}
+                  min={0.8}
+                  max={18}
+                  step={0.1}
+                  unit="m"
+                  onChange={(orbitDistance) =>
+                    onUpdateLight(sceneLight.id, { orbitDistance })
+                  }
+                />
+              </>
+            )}
           </>
         )}
       </div>
 
-      {!isAssigned && (
-        <Vec3Inputs
-          label="Position"
-          value={sceneLight.position}
-          step={0.25}
-          onSnapToGround={() =>
-            onUpdateLight(sceneLight.id, {
-              position: [sceneLight.position[0], 0.5, sceneLight.position[2]],
-            })
-          }
-          onChange={(position) => onUpdateLight(sceneLight.id, { position })}
-        />
-      )}
+      {!isAssigned &&
+        (isSun ? (
+          <div className="p-2 rounded-lg bg-[#C4D9C1]/70 dark:bg-[#132319] border border-[#365B43] space-y-2">
+            <button
+              type="button"
+              onClick={() => setSunCoordsOpen((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 text-left"
+            >
+              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
+                Coordinates (X / Y / Z)
+              </span>
+              <ChevronDown
+                size={12}
+                className={`text-slate-600 dark:text-[#9CB0A3] transition-transform ${
+                  sunCoordsOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {sunCoordsOpen && (
+              <Vec3Inputs
+                label="Position"
+                value={sceneLight.position}
+                step={0.25}
+                onSnapToGround={() =>
+                  onUpdateLight(sceneLight.id, {
+                    position: [sceneLight.position[0], 0.5, sceneLight.position[2]],
+                  })
+                }
+                onChange={(position) => onUpdateLight(sceneLight.id, { position })}
+              />
+            )}
+          </div>
+        ) : (
+          <Vec3Inputs
+            label="Position"
+            value={sceneLight.position}
+            step={0.25}
+            onSnapToGround={() =>
+              onUpdateLight(sceneLight.id, {
+                position: [sceneLight.position[0], 0.5, sceneLight.position[2]],
+              })
+            }
+            onChange={(position) => onUpdateLight(sceneLight.id, { position })}
+          />
+        ))}
     </div>
   );
 };

@@ -8,7 +8,27 @@ import {
   OrbitControls,
 } from 'three/addons/controls/OrbitControls.js';
 import { attachCursorMagnify } from '../../three/cursorMagnify';
-import { applySculptDataToObject } from '../../three/sculpt/sculptEngine';
+import {
+  cloneSculptAssetData,
+  exportSculptedGroupToGlb,
+} from '../../three/sculpt/sculptEngine';
+import {
+  CharacterSculptSession,
+  type CharacterSculptPartInfo,
+  type CharacterSculptShadingMode,
+  type CharacterSculptToolId,
+} from '../../three/sculpt/characterSculptSession';
+import {
+  CharacterSculptInspector,
+  type SculptInteractionTool,
+  type SculptLockedViewId,
+} from './characterMaker/CharacterSculptInspector';
+import {
+  createEmptySculptAssetData,
+  hasSculptEdits,
+  type SculptAssetData,
+  type SculptWorkMode,
+} from '../../types/sculpt';
 import {
   Bone,
   Camera,
@@ -23,6 +43,7 @@ import {
   Paintbrush,
   Plus,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Save,
   SlidersHorizontal,
@@ -44,8 +65,10 @@ import {
   sanitizeCharacterMakerResult,
 } from '../../ai/aiAppliers';
 import type {
+  CharacterMakerStoryContext,
   MakerStore,
 } from '../../store/useMakerStore';
+import { doesStorySceneContainCustomAsset } from '../../utils/storySync';
 import {
   applyHumanoidStyleToDoc,
   buildAndExportCharacterDocToGlb,
@@ -90,6 +113,14 @@ import {
   ProceduralRigController,
 } from '../../three/animation/proceduralRigAnimator';
 import {
+  getCachedAssetSync,
+  instantiateCustomModel,
+  loadCustomAssetToCache,
+  regenerateCustomAssetThumbnail,
+  type CustomModelInstance,
+} from '../../three/rendering/gltfAssetManager';
+import { getAssetBlob } from '../../utils/vaults/assetVault';
+import {
   isWebGPUFallbackAdapter,
 } from '../../three/rendering/webglUtils';
 import {
@@ -108,6 +139,12 @@ import {
   MakerFurDensityPaintSession,
   type FurDensityBrushSettings,
 } from '../../three/rendering/furDensityPainter';
+import {
+  FACE_SCULPT_GROUPS,
+  FaceSculptHandleSession,
+  type FaceSculptActiveFeedback,
+  type FaceSculptGroupId,
+} from '../../three/characterMaker/faceSculptHandles';
 import {
   VertexPaintInspector,
 } from './VertexPaintInspector';
@@ -131,6 +168,7 @@ import type {
   CharacterFurDensityStamp,
   CharacterTailStyle,
   CustomAssetMeta,
+  CustomClipSlot,
   VertexPaintStroke,
 } from '../../types/maker';
 import { InspectorTab, PreviewAnimMode, CameraPreset, BODY_PART_ITEMS, ANIM_OPTIONS } from './characterMaker/constants';
@@ -152,23 +190,86 @@ import {
 export interface CharacterMakerModalProps {
   store: MakerStore;
   initialAssetId?: string | null;
+  storyContext?: CharacterMakerStoryContext | null;
   onClose: () => void;
 }
+
+interface CharacterHistoryEntry {
+  doc: CharacterMakerDoc;
+  paintStrokes: VertexPaintStroke[];
+  sculptData: SculptAssetData | null;
+  textureSettings: CreatureTextureSettings;
+  textureDirty: boolean;
+  charName: string;
+  coalesceKey?: string;
+  recordedAtMs?: number;
+}
+
+const MAX_CHAR_MAKER_HISTORY = 40;
 
 export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
   store,
   initialAssetId = null,
+  storyContext = null,
   onClose,
 }) => {
   const [editingAssetId, setEditingAssetId] = useState<string | null>(initialAssetId);
-  const [charName, setCharName] = useState<string>('Stylized Humanoid');
+  const editingAsset = useMemo(
+    () => (editingAssetId ? store.customAssets.find((a) => a.id === editingAssetId) ?? null : null),
+    [editingAssetId, store.customAssets]
+  );
+  const isImportedGlbMode = Boolean(editingAsset && !editingAsset.characterRecipe);
+  const [charName, setCharName] = useState<string>(storyContext?.itemName || 'Stylized Humanoid');
   const [doc, setDoc] = useState<CharacterMakerDoc>(() => createCharacterPresetDoc('stylizedHumanoid'));
   const [showingSketchModal, setShowingSketchModal] = useState<boolean>(false);
-  const [undoStack, setUndoStack] = useState<CharacterMakerDoc[]>([]);
-  const [redoStack, setRedoStack] = useState<CharacterMakerDoc[]>([]);
+  const [undoStack, setUndoStack] = useState<CharacterHistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<CharacterHistoryEntry[]>([]);
+  const docRef = useRef<CharacterMakerDoc>(doc);
+  docRef.current = doc;
+  const charNameRef = useRef<string>(charName);
+  charNameRef.current = charName;
+  const undoStackRef = useRef<CharacterHistoryEntry[]>([]);
+  const redoStackRef = useRef<CharacterHistoryEntry[]>([]);
+  const gestureSeqRef = useRef(0);
+  const activeSliderKeyRef = useRef<string | null>(null);
+  const faceDragKeyRef = useRef<string | null>(null);
 
   const [activePart, setActivePart] = useState<CharacterBodyPartKey>('upperLeg');
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('body');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() => {
+    if (initialAssetId) {
+      const found = store.customAssets.find((a) => a.id === initialAssetId);
+      if (found && !found.characterRecipe) return 'meshSculpt';
+    }
+    return 'body';
+  });
+  const [sculptData, setSculptData] = useState<SculptAssetData | null>(() => {
+    if (initialAssetId) {
+      const found = store.customAssets.find((a) => a.id === initialAssetId);
+      if (found?.sculptData) return cloneSculptAssetData(found.sculptData);
+    }
+    return null;
+  });
+  const sculptDataRef = useRef<SculptAssetData | null>(sculptData);
+  sculptDataRef.current = sculptData;
+  const [sculptInteractionTool, setSculptInteractionTool] = useState<SculptInteractionTool>('sculpt');
+  const [sculptWorkMode, setSculptWorkMode] = useState<SculptWorkMode>('silhouette');
+  const [sculptActiveTool, setSculptActiveTool] = useState<CharacterSculptToolId>('grab');
+  const [sculptBrushSize, setSculptBrushSize] = useState(0.16);
+  const [sculptBrushStrength, setSculptBrushStrength] = useState(0.55);
+  const [sculptMirrorX, setSculptMirrorX] = useState(true);
+  const [sculptInvertBrush, setSculptInvertBrush] = useState(false);
+  const [sculptShowVertices, setSculptShowVertices] = useState(false);
+  const [sculptShadingMode, setSculptShadingMode] = useState<CharacterSculptShadingMode>('shaded');
+  const [sculptClayPreview, setSculptClayPreview] = useState(false);
+  const [sculptSoftFalloff, setSculptSoftFalloff] = useState(0.16);
+  const [sculptSelectionCount, setSculptSelectionCount] = useState(0);
+  const [sculptPartList, setSculptPartList] = useState<CharacterSculptPartInfo[]>([]);
+  const [sculptDetailPartKey, setSculptDetailPartKey] = useState('');
+  const [sculptDetailActive, setSculptDetailActive] = useState(false);
+  const [sculptDetailTriCount, setSculptDetailTriCount] = useState(0);
+  const [sculptSubdivLevel, setSculptSubdivLevel] = useState<1 | 2>(1);
+  const [sculptLockedView, setSculptLockedView] = useState<SculptLockedViewId | null>(null);
+  const sculptOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const customHairPresets = useCustomHairPresets();
   const [hairEditSide, setHairEditSide] = useState<'both' | 'left' | 'right'>('both');
   const [facialHairSubTab, setFacialHairSubTab] = useState<'mustache' | 'beard' | 'sideburns' | 'stubble'>('mustache');
@@ -230,7 +331,12 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     radius: 0.13,
     strength: 0.58,
     mirrorX: true,
+    color: '#FFF8EB',
   });
+  const [faceSculptPinsActive, setFaceSculptPinsActive] = useState(false);
+  const [faceSculptFeedback, setFaceSculptFeedback] = useState<FaceSculptActiveFeedback | null>(null);
+  const [faceSculptGroupFilter, setFaceSculptGroupFilter] = useState<FaceSculptGroupId | null>(null);
+  const [hoveredLegendGroup, setHoveredLegendGroup] = useState<FaceSculptGroupId | null>(null);
 
   const isFurCoatMode = Boolean(
     doc.surfaceCoat?.mode &&
@@ -252,7 +358,10 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
   const [showLoadMenu, setShowLoadMenu] = useState(false);
   const [showActionsMenu, setShowActionsMenu] = useState(false);
   const [showViewPopover, setShowViewPopover] = useState(false);
+  const [showPosePopover, setShowPosePopover] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [dirtySinceSync, setDirtySinceSync] = useState(false);
+  const [autoSyncStory, setAutoSyncStory] = useState<boolean>(() => Boolean(storyContext));
   const [toast, setToast] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [, setMeshStats] = useState<{ verts: number; tris: number; bones: number }>({
@@ -276,76 +385,272 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     [store.customAssets]
   );
 
+  const captureHistoryEntry = useCallback((): CharacterHistoryEntry => {
+    return {
+      doc: JSON.parse(JSON.stringify(docRef.current)) as CharacterMakerDoc,
+      paintStrokes: JSON.parse(JSON.stringify(paintStrokesRef.current)) as VertexPaintStroke[],
+      sculptData: cloneSculptAssetData(sculptDataRef.current),
+      textureSettings: { ...textureSettingsRef.current },
+      textureDirty: textureDirtyRef.current,
+      charName: charNameRef.current,
+    };
+  }, []);
+
+  const clearHistory = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setUndoStack([]);
+    setRedoStack([]);
+    setPaintRedoStack([]);
+    setDensityRedoStack([]);
+  }, []);
+
+  const recordPreChangeSnapshot = useCallback(
+    (
+      prevEntry: CharacterHistoryEntry,
+      coalesceKey?: string,
+      coalesceWindowMs = 300
+    ) => {
+      const now = Date.now();
+      const prevUndo = undoStackRef.current;
+      const top = prevUndo[prevUndo.length - 1];
+      const nextUndo =
+        coalesceKey &&
+        top &&
+        top.coalesceKey === coalesceKey &&
+        typeof top.recordedAtMs === 'number' &&
+        now - top.recordedAtMs <= coalesceWindowMs
+          ? [...prevUndo.slice(0, -1), { ...top, recordedAtMs: now }]
+          : [
+              ...prevUndo.slice(-(MAX_CHAR_MAKER_HISTORY - 1)),
+              { ...prevEntry, coalesceKey, recordedAtMs: now },
+            ];
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = [];
+      setUndoStack(nextUndo);
+      setRedoStack([]);
+      setDirtySinceSync(true);
+    },
+    []
+  );
+
+  const restoreHistoryEntry = useCallback((entry: CharacterHistoryEntry) => {
+    const nextDoc = JSON.parse(JSON.stringify(entry.doc)) as CharacterMakerDoc;
+    const nextPaint = JSON.parse(JSON.stringify(entry.paintStrokes)) as VertexPaintStroke[];
+    const nextSculpt = cloneSculptAssetData(entry.sculptData);
+    const nextTex = { ...entry.textureSettings };
+    const wasDirty = textureDirtyRef.current;
+    docRef.current = nextDoc;
+    paintStrokesRef.current = nextPaint;
+    sculptDataRef.current = nextSculpt;
+    textureSettingsRef.current = nextTex;
+    textureDirtyRef.current = entry.textureDirty;
+    charNameRef.current = entry.charName;
+    setDoc(nextDoc);
+    setPaintStrokes(nextPaint);
+    setSculptData(nextSculpt);
+    setTextureSettings(nextTex);
+    setCharName(entry.charName);
+    studioRef.current?.sculptSession.syncSculptData(nextSculpt, studioRef.current?.renderer);
+    if (wasDirty && !entry.textureDirty) {
+      lastBuiltStructureKeyRef.current = null;
+    }
+    setDirtySinceSync(true);
+  }, []);
+
   const loadExistingCharacter = useCallback(
     (asset: CustomAssetMeta) => {
       setEditingAssetId(asset.id);
+      charNameRef.current = asset.name;
       setCharName(asset.name);
-      setUndoStack([]);
-      setRedoStack([]);
+      clearHistory();
+      setDirtySinceSync(false);
       setShowLoadMenu(false);
       setHairEditSide('both');
       setMustacheEditSide('both');
       setEyeEditSide('both');
       setEyebrowEditSide('both');
       setMouthEditSide('both');
+      lastBuiltStructureKeyRef.current = null;
+      const nextSculpt = asset.sculptData ? cloneSculptAssetData(asset.sculptData) : null;
+      sculptDataRef.current = nextSculpt;
+      setSculptData(nextSculpt);
+      setSculptDetailActive(false);
+      setSculptSelectionCount(0);
+      setSculptLockedView(null);
       if (asset.characterRecipe) {
         const cloned = JSON.parse(JSON.stringify(asset.characterRecipe)) as CharacterMakerDoc;
+        docRef.current = cloned;
         setDoc(cloned);
         const loadedStrokes = asset.vertexPaintStrokes ?? cloned.vertexPaintStrokes ?? [];
-        setPaintStrokes(JSON.parse(JSON.stringify(loadedStrokes)) as VertexPaintStroke[]);
-        setPaintRedoStack([]);
+        const clonedStrokes = JSON.parse(JSON.stringify(loadedStrokes)) as VertexPaintStroke[];
+        paintStrokesRef.current = clonedStrokes;
+        setPaintStrokes(clonedStrokes);
         flashToast(`Loaded "${asset.name}" into Character Maker`);
       } else {
-        setPaintStrokes(
-          asset.vertexPaintStrokes ? (JSON.parse(JSON.stringify(asset.vertexPaintStrokes)) as VertexPaintStroke[]) : []
-        );
-        setPaintRedoStack([]);
-        flashToast(`"${asset.name}" is an imported GLB — save creates a new Character Maker rig`);
+        const clonedStrokes = asset.vertexPaintStrokes
+          ? (JSON.parse(JSON.stringify(asset.vertexPaintStrokes)) as VertexPaintStroke[])
+          : [];
+        paintStrokesRef.current = clonedStrokes;
+        setPaintStrokes(clonedStrokes);
+        setFaceSculptPinsActive(false);
+        setDensityPaintActive(false);
+        setInspectorTab('meshSculpt');
+        flashToast(`Loaded "${asset.name}" (Imported 3D Rig)`);
       }
     },
-    [flashToast]
+    [clearHistory, flashToast]
   );
 
   useEffect(() => {
-    if (!initialAssetId) return;
+    if (storyContext) {
+      setAutoSyncStory(true);
+    }
+    if (!initialAssetId) {
+      if (storyContext) {
+        const seededDoc = createCharacterPresetDoc(
+          storyContext.defaultPresetId ?? 'stylizedHumanoid'
+        );
+        charNameRef.current = storyContext.itemName;
+        setCharName(storyContext.itemName);
+        docRef.current = seededDoc;
+        setDoc(seededDoc);
+        paintStrokesRef.current = [];
+        setPaintStrokes([]);
+        sculptDataRef.current = null;
+        setSculptData(null);
+        clearHistory();
+        setDirtySinceSync(false);
+        flashToast(`Editing "${storyContext.itemName}" from Story`);
+      }
+      return;
+    }
     const found = store.customAssets.find((a) => a.id === initialAssetId);
     if (found) {
       loadExistingCharacter(found);
     }
-  }, [initialAssetId]);
+  }, [initialAssetId, storyContext]);
+
+  const applyDocChange = useCallback(
+    (
+      updater: (prev: CharacterMakerDoc) => CharacterMakerDoc,
+      historyOpt:
+        | boolean
+        | { recordHistory?: boolean; coalesceKey?: string; coalesceWindowMs?: number } = false
+    ) => {
+      const prevDoc = docRef.current;
+      const nextDoc = updater(prevDoc);
+      if (nextDoc === prevDoc) return;
+
+      const explicitDiscrete = historyOpt === true;
+      const objOpt = typeof historyOpt === 'object' ? historyOpt : null;
+      const shouldRecord = objOpt ? objOpt.recordHistory !== false : true;
+
+      if (shouldRecord) {
+        let coalesceKey = objOpt?.coalesceKey;
+        let coalesceWindowMs = objOpt?.coalesceWindowMs ?? 300;
+        if (!explicitDiscrete && !coalesceKey) {
+          if (faceDragKeyRef.current) {
+            coalesceKey = faceDragKeyRef.current;
+            coalesceWindowMs = 60000;
+          } else if (activeSliderKeyRef.current) {
+            coalesceKey = activeSliderKeyRef.current;
+            coalesceWindowMs = 60000;
+          } else {
+            coalesceKey = 'doc:continuous';
+            coalesceWindowMs = 250;
+          }
+        }
+        recordPreChangeSnapshot(captureHistoryEntry(), coalesceKey, coalesceWindowMs);
+      }
+
+      docRef.current = nextDoc;
+      setDoc(nextDoc);
+      setDirtySinceSync(true);
+    },
+    [captureHistoryEntry, recordPreChangeSnapshot]
+  );
 
   const updateDoc = useCallback(
     (updater: (prev: CharacterMakerDoc) => CharacterMakerDoc, recordHistory = false) => {
-      setDoc((prev) => {
-        if (recordHistory) {
-          setUndoStack((h) => [...h.slice(-24), JSON.parse(JSON.stringify(prev)) as CharacterMakerDoc]);
-          setRedoStack([]);
-        }
-        return updater(prev);
-      });
+      applyDocChange(updater, recordHistory ? true : false);
     },
-    []
+    [applyDocChange]
   );
 
-  const handleUndo = () => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setRedoStack((r) => [JSON.parse(JSON.stringify(doc)) as CharacterMakerDoc, ...r.slice(0, 24)]);
-      setDoc(last);
-      return prev.slice(0, -1);
-    });
-  };
+  const applyPaintStrokesChange = useCallback(
+    (
+      updater: (prev: VertexPaintStroke[]) => VertexPaintStroke[],
+      recordHistory = true
+    ) => {
+      const prevStrokes = paintStrokesRef.current;
+      const nextStrokes = updater(prevStrokes);
+      if (nextStrokes === prevStrokes) return;
+      if (recordHistory) {
+        recordPreChangeSnapshot(captureHistoryEntry());
+      }
+      paintStrokesRef.current = nextStrokes;
+      setPaintStrokes(nextStrokes);
+      setDirtySinceSync(true);
+    },
+    [captureHistoryEntry, recordPreChangeSnapshot]
+  );
 
-  const handleRedo = () => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const next = prev[0];
-      setUndoStack((u) => [...u, JSON.parse(JSON.stringify(doc)) as CharacterMakerDoc]);
-      setDoc(next);
-      return prev.slice(1);
-    });
-  };
+  const applySculptDataChange = useCallback(
+    (
+      updater: (prev: SculptAssetData | null) => SculptAssetData | null,
+      historyOpt: boolean | { coalesceKey?: string; coalesceWindowMs?: number } = true,
+      syncLiveMesh = true
+    ) => {
+      const prevData = sculptDataRef.current;
+      const nextData = updater(prevData);
+      if (nextData === prevData) return;
+      if (historyOpt === true) {
+        recordPreChangeSnapshot(captureHistoryEntry());
+      } else if (typeof historyOpt === 'object') {
+        recordPreChangeSnapshot(
+          captureHistoryEntry(),
+          historyOpt.coalesceKey,
+          historyOpt.coalesceWindowMs ?? 350
+        );
+      }
+      sculptDataRef.current = nextData;
+      setSculptData(nextData);
+      setDirtySinceSync(true);
+      if (syncLiveMesh) {
+        studioRef.current?.sculptSession.syncSculptData(nextData, studioRef.current?.renderer);
+      }
+    },
+    [captureHistoryEntry, recordPreChangeSnapshot]
+  );
+
+  const handleUndo = useCallback(() => {
+    const prevUndo = undoStackRef.current;
+    if (prevUndo.length === 0) return;
+    const last = prevUndo[prevUndo.length - 1];
+    const currentSnap = captureHistoryEntry();
+    const nextUndo = prevUndo.slice(0, -1);
+    const nextRedo = [currentSnap, ...redoStackRef.current.slice(0, MAX_CHAR_MAKER_HISTORY - 1)];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    restoreHistoryEntry(last);
+  }, [captureHistoryEntry, restoreHistoryEntry]);
+
+  const handleRedo = useCallback(() => {
+    const prevRedo = redoStackRef.current;
+    if (prevRedo.length === 0) return;
+    const nextSnap = prevRedo[0];
+    const currentSnap = captureHistoryEntry();
+    const nextRedo = prevRedo.slice(1);
+    const nextUndo = [...undoStackRef.current.slice(-(MAX_CHAR_MAKER_HISTORY - 1)), currentSnap];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    restoreHistoryEntry(nextSnap);
+  }, [captureHistoryEntry, restoreHistoryEntry]);
 
   const speciesDefaultsVersion = useDefaultCharacterPresetsVersion();
   const activeSpeciesId: CharacterPresetId = doc.presetId ?? 'standardHumanoid';
@@ -358,19 +663,27 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     const info = CHARACTER_PRESETS.find((p) => p.id === presetId);
     const next = createCharacterPresetDoc(presetId);
     const wasCustomized = hasSavedCharacterSpeciesDefault(presetId);
+    recordPreChangeSnapshot(captureHistoryEntry());
     setHairEditSide('both');
     setMustacheEditSide('both');
     setEyeEditSide('both');
     setEyebrowEditSide('both');
     setMouthEditSide('both');
-    updateDoc(() => next, true);
-    setPaintStrokes(
-      Array.isArray(next.vertexPaintStrokes)
-        ? (JSON.parse(JSON.stringify(next.vertexPaintStrokes)) as VertexPaintStroke[])
-        : []
-    );
+    docRef.current = next;
+    setDoc(next);
+    const nextStrokes = Array.isArray(next.vertexPaintStrokes)
+      ? (JSON.parse(JSON.stringify(next.vertexPaintStrokes)) as VertexPaintStroke[])
+      : [];
+    paintStrokesRef.current = nextStrokes;
+    setPaintStrokes(nextStrokes);
+    sculptDataRef.current = null;
+    setSculptData(null);
     setPaintRedoStack([]);
-    if (info) setCharName(info.name);
+    setDensityRedoStack([]);
+    if (info) {
+      charNameRef.current = info.name;
+      setCharName(info.name);
+    }
     flashToast(
       wasCustomized
         ? `Loaded your saved "${info?.name ?? presetId}" species default`
@@ -404,9 +717,15 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
   const handleResetSpeciesDefault = () => {
     resetCharacterSpeciesDefault(activeSpeciesId);
     const factory = activeSpeciesInfo.build();
-    updateDoc(() => factory, true);
+    recordPreChangeSnapshot(captureHistoryEntry());
+    docRef.current = factory;
+    setDoc(factory);
+    paintStrokesRef.current = [];
     setPaintStrokes([]);
+    sculptDataRef.current = null;
+    setSculptData(null);
     setPaintRedoStack([]);
+    setDensityRedoStack([]);
     flashToast(`Reset "${activeSpeciesInfo.name}" back to factory preset`);
   };
 
@@ -425,13 +744,13 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     } else {
       saveRealisticHumanoidDefault(docToSave, charName);
     }
-    updateDoc(
+    applyDocChange(
       (prev) => ({
         ...prev,
         presetId: targetPresetId,
         humanoidStyle: style,
       }),
-      false
+      { recordHistory: false }
     );
     flashToast(
       style === 'stylized'
@@ -451,9 +770,16 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     if (doc.presetId === targetPresetId) {
       const factoryInfo = CHARACTER_PRESETS.find((p) => p.id === targetPresetId);
       if (factoryInfo) {
-        updateDoc(() => factoryInfo.build(), true);
+        const builtFactory = factoryInfo.build();
+        recordPreChangeSnapshot(captureHistoryEntry());
+        docRef.current = builtFactory;
+        setDoc(builtFactory);
+        paintStrokesRef.current = [];
         setPaintStrokes([]);
+        sculptDataRef.current = null;
+        setSculptData(null);
         setPaintRedoStack([]);
+        setDensityRedoStack([]);
       }
     }
     flashToast(
@@ -478,22 +804,26 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       'none', 'bunnyCotton', 'squirrelPlume', 'horseTail', 'catTail',
       'foxBrush', 'lionTail', 'geckoTail', 'dragonTail', 'birdTail', 'bulbTip', 'fluffy',
     ];
+    recordPreChangeSnapshot(captureHistoryEntry());
+    paintStrokesRef.current = [];
     setPaintStrokes([]);
+    sculptDataRef.current = null;
+    setSculptData(null);
     setPaintRedoStack([]);
-    updateDoc(
-      () => ({
-        ...pick,
-        blendSmoothness: Number((0.052 + Math.random() * 0.048).toFixed(3)),
-        torso: { ...pick.torso, color: cMain },
-        belly: { ...pick.belly, color: cAcc },
-        tailStyle: tailList[Math.floor(Math.random() * tailList.length)],
-        earStyle: earList[Math.floor(Math.random() * earList.length)],
-        handStyle: handList[Math.floor(Math.random() * handList.length)],
-        eyeFlatness: Number((0.28 + Math.random() * 0.72).toFixed(2)),
-        hornCount: Math.random() < 0.25 ? 2 : 0,
-      }),
-      true
-    );
+    setDensityRedoStack([]);
+    const nextDoc: CharacterMakerDoc = {
+      ...pick,
+      blendSmoothness: Number((0.052 + Math.random() * 0.048).toFixed(3)),
+      torso: { ...pick.torso, color: cMain },
+      belly: { ...pick.belly, color: cAcc },
+      tailStyle: tailList[Math.floor(Math.random() * tailList.length)],
+      earStyle: earList[Math.floor(Math.random() * earList.length)],
+      handStyle: handList[Math.floor(Math.random() * handList.length)],
+      eyeFlatness: Number((0.28 + Math.random() * 0.72).toFixed(2)),
+      hornCount: Math.random() < 0.25 ? 2 : 0,
+    };
+    docRef.current = nextDoc;
+    setDoc(nextDoc);
   };
 
   // ---------------------------------------------------------------------------
@@ -507,6 +837,8 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     controls: OrbitControls;
     charHolder: THREE.Group;
     built: BuiltCharacterAsset | null;
+    importedInstance: CustomModelInstance | null;
+    lastAnimSlot: PreviewAnimMode | null;
     wardrobeHandle: CharacterMakerWardrobeHandle | null;
     rigController: ProceduralRigController | null;
     skeletonHelper: THREE.SkeletonHelper | null;
@@ -515,12 +847,15 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     blinkLoopTimer: number;
     paintSession: MakerVertexPaintSession;
     furDensitySession: MakerFurDensityPaintSession;
+    faceSculptSession: FaceSculptHandleSession;
+    sculptSession: CharacterSculptSession;
     paintableMeshes: THREE.Mesh[];
     densityPaintMeshes: THREE.Mesh[];
     cameraFocusAnim: { targetPos: THREE.Vector3; targetLook: THREE.Vector3 } | null;
   } | null>(null);
 
   const latestRef = useRef({
+    doc,
     animMode,
     showSkeleton,
     activePart,
@@ -536,11 +871,21 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     densityHeatmapVisible,
     densityBrush,
     furDensityStrokes: doc.surfaceCoat?.furDensityStrokes ?? ([] as CharacterFurDensityStamp[]),
+    faceSculptPinsActive,
     previewHeldObject,
     handScale: doc.handScale,
     handGrip: doc.handGrip ?? 0.18,
+    sculptInteractionTool,
+    sculptActiveTool,
+    sculptBrushSize,
+    sculptBrushStrength,
+    sculptMirrorX,
+    sculptInvertBrush,
+    sculptSoftFalloff,
+    sculptLockedView,
   });
   latestRef.current = {
+    doc,
     animMode,
     showSkeleton,
     activePart,
@@ -556,9 +901,18 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     densityHeatmapVisible,
     densityBrush,
     furDensityStrokes: doc.surfaceCoat?.furDensityStrokes ?? [],
+    faceSculptPinsActive,
     previewHeldObject,
     handScale: doc.handScale,
     handGrip: doc.handGrip ?? 0.18,
+    sculptInteractionTool,
+    sculptActiveTool,
+    sculptBrushSize,
+    sculptBrushStrength,
+    sculptMirrorX,
+    sculptInvertBrush,
+    sculptSoftFalloff,
+    sculptLockedView,
   };
 
   const triggerManualBlink = useCallback(() => {
@@ -627,6 +981,26 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     const charHolder = new THREE.Group();
     scene.add(charHolder);
 
+    const applyControlBindings = (c: OrbitControls) => {
+      const cur = latestRef.current;
+      const panLeft =
+        cur.inspectorTab === 'meshSculpt' &&
+        cur.sculptInteractionTool === 'pan' &&
+        !cur.spaceOrbiting;
+      const locked = Boolean(cur.sculptLockedView);
+      c.enablePan = true;
+      c.screenSpacePanning = true;
+      c.enableZoom = true;
+      c.enableRotate = !locked;
+      c.mouseButtons = panLeft
+        ? { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+        : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+      c.touches = {
+        ONE: panLeft ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE,
+        TWO: THREE.TOUCH.DOLLY_PAN,
+      };
+    };
+
     const createControls = (domEl: HTMLElement) => {
       domEl.style.touchAction = 'none';
       const c = new OrbitControls(camera, domEl);
@@ -636,6 +1010,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       c.minDistance = 0.35;
       c.maxDistance = 12;
       c.maxPolarAngle = Math.PI * 0.54;
+      applyControlBindings(c);
       attachCursorMagnify(c, camera, domEl);
       c.update();
       return c;
@@ -643,6 +1018,8 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     let controls = createControls(renderer.domElement);
     const paintSession = new MakerVertexPaintSession(scene);
     const furDensitySession = new MakerFurDensityPaintSession(scene);
+    const faceSculptSession = new FaceSculptHandleSession(scene);
+    const sculptSession = new CharacterSculptSession(scene);
 
     const state = {
       scene,
@@ -651,6 +1028,8 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       controls,
       charHolder,
       built: null as BuiltCharacterAsset | null,
+      importedInstance: null as CustomModelInstance | null,
+      lastAnimSlot: null as PreviewAnimMode | null,
       wardrobeHandle: null as CharacterMakerWardrobeHandle | null,
       rigController: null as ProceduralRigController | null,
       skeletonHelper: null as THREE.SkeletonHelper | null,
@@ -659,6 +1038,8 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       blinkLoopTimer: 2.2,
       paintSession,
       furDensitySession,
+      faceSculptSession,
+      sculptSession,
       paintableMeshes: [] as THREE.Mesh[],
       densityPaintMeshes: [] as THREE.Mesh[],
       cameraFocusAnim: null as { targetPos: THREE.Vector3; targetLook: THREE.Vector3 } | null,
@@ -668,24 +1049,59 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     });
     studioRef.current = state;
 
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       const cur = latestRef.current;
-      if (e.button !== 0 || !state.built?.root || cur.spaceOrbiting) return;
+      const activePaintRoot = state.built?.root ?? state.importedInstance?.group;
+      if (e.button !== 0 || !activePaintRoot || cur.spaceOrbiting) return;
+
+      const isMarqueeOrLasso =
+        cur.inspectorTab === 'meshSculpt' &&
+        cur.sculptInteractionTool === 'sculpt' &&
+        (cur.sculptActiveTool === 'marquee' || cur.sculptActiveTool === 'lasso');
+      // Allow Shift+Left-drag to pass straight through to OrbitControls for camera panning
+      if (e.shiftKey && !isMarqueeOrLasso) return;
+
+      if (cur.inspectorTab === 'meshSculpt' && cur.sculptInteractionTool === 'sculpt') {
+        const res = state.sculptSession.handlePointerDown({
+          event: e,
+          domEl: state.renderer.domElement,
+          overlayCanvas: sculptOverlayCanvasRef.current,
+          camera,
+          tool: cur.sculptActiveTool,
+          brushSize: cur.sculptBrushSize,
+          brushStrength: cur.sculptBrushStrength,
+          invertBrush: cur.sculptInvertBrush,
+          mirrorX: cur.sculptMirrorX,
+        });
+        if (res.toast) flashToast(res.toast);
+        if (res.captured) {
+          e.stopPropagation();
+          state.controls.enabled = false;
+        }
+        return;
+      }
 
       if (cur.inspectorTab === 'paint' && cur.paintTool === 'paint') {
         const started = state.paintSession.handlePointerDown({
           event: e,
           domEl: state.renderer.domElement,
           camera,
-          paintRoot: state.built.root,
+          paintRoot: activePaintRoot,
           paintableMeshes: state.paintableMeshes,
           brush: cur.paintBrush,
         });
-        if (started) e.stopPropagation();
+        if (started) {
+          e.stopPropagation();
+          state.controls.enabled = false;
+        }
         return;
       }
 
-      if (cur.isDensityBrushActive) {
+      if (cur.isDensityBrushActive && state.built?.root) {
         const started = state.furDensitySession.handlePointerDown({
           event: e,
           domEl: state.renderer.domElement,
@@ -696,20 +1112,66 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
           brush: cur.densityBrush,
           showPreview: cur.densityHeatmapVisible,
         });
-        if (started) e.stopPropagation();
+        if (started) {
+          e.stopPropagation();
+          state.controls.enabled = false;
+        }
+        return;
+      }
+
+      if (
+        cur.faceSculptPinsActive &&
+        cur.inspectorTab !== 'meshSculpt' &&
+        cur.inspectorTab !== 'paint' &&
+        state.built?.root
+      ) {
+        const fb = state.faceSculptSession.handlePointerDown({
+          event: e,
+          domEl: state.renderer.domElement,
+          camera,
+          doc: cur.doc,
+        });
+        if (fb) {
+          e.stopPropagation();
+          state.controls.enabled = false;
+          faceDragKeyRef.current = `facePin:${++gestureSeqRef.current}`;
+          setIsSliderActive(true);
+          setFaceSculptFeedback(fb);
+        }
       }
     };
 
     const onPointerHoverCursor = (e: PointerEvent) => {
       const cur = latestRef.current;
+      const activePaintRoot = state.built?.root ?? state.importedInstance?.group;
+
+      const isSculptingNow =
+        cur.inspectorTab === 'meshSculpt' &&
+        cur.sculptInteractionTool === 'sculpt' &&
+        !cur.spaceOrbiting;
+      if (isSculptingNow && activePaintRoot && !state.sculptSession.isDragging) {
+        state.sculptSession.updateHoverCursor({
+          event: e,
+          domEl: state.renderer.domElement,
+          camera,
+          active: true,
+          tool: cur.sculptActiveTool,
+          brushSize: cur.sculptBrushSize,
+          invertBrush: e.altKey ? !cur.sculptInvertBrush : cur.sculptInvertBrush,
+          mirrorX: cur.sculptMirrorX,
+        });
+      } else if (!state.sculptSession.isDragging) {
+        state.sculptSession.hideCursor();
+      }
+
       const isPaintingNow =
         cur.inspectorTab === 'paint' && cur.paintTool === 'paint' && !cur.spaceOrbiting;
-      if (isPaintingNow && state.built?.root && !state.paintSession.brushing) {
+      if (isPaintingNow && activePaintRoot && !state.paintSession.brushing) {
         state.paintSession.updateHoverCursor({
           event: e,
           domEl: state.renderer.domElement,
           camera,
-          paintRoot: state.built.root,
+          paintRoot: activePaintRoot,
           paintableMeshes: state.paintableMeshes,
           brush: cur.paintBrush,
         });
@@ -734,21 +1196,60 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       } else if (!state.furDensitySession.brushing) {
         state.furDensitySession.hideCursor();
       }
+
+      if (
+        state.built?.root &&
+        cur.faceSculptPinsActive &&
+        !cur.isDensityBrushActive &&
+        cur.inspectorTab !== 'paint' &&
+        cur.inspectorTab !== 'meshSculpt' &&
+        !cur.spaceOrbiting &&
+        !state.faceSculptSession.dragging
+      ) {
+        const fb = state.faceSculptSession.handleHover(e, state.renderer.domElement, camera);
+        setFaceSculptFeedback((prev) => (prev?.handleId === fb?.handleId ? prev : fb));
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
       const cur = latestRef.current;
+      const activePaintRoot = state.built?.root ?? state.importedInstance?.group;
+      if (state.sculptSession.isDragging) {
+        state.sculptSession.handlePointerMove({
+          event: e,
+          domEl: state.renderer.domElement,
+          overlayCanvas: sculptOverlayCanvasRef.current,
+          camera,
+          tool: cur.sculptActiveTool,
+          brushSize: cur.sculptBrushSize,
+          brushStrength: cur.sculptBrushStrength,
+          invertBrush: cur.sculptInvertBrush,
+          mirrorX: cur.sculptMirrorX,
+        });
+        return;
+      }
+      if (state.faceSculptSession.dragging) {
+        state.faceSculptSession.handlePointerMove({
+          event: e,
+          domEl: state.renderer.domElement,
+          camera,
+          onApplyDoc: (nextDoc) => {
+            applyDocChange(() => nextDoc);
+          },
+        });
+        return;
+      }
       if (
         cur.inspectorTab === 'paint' &&
         cur.paintTool === 'paint' &&
         !cur.spaceOrbiting &&
-        state.built?.root
+        activePaintRoot
       ) {
         state.paintSession.handlePointerMove({
           event: e,
           domEl: state.renderer.domElement,
           camera,
-          paintRoot: state.built.root,
+          paintRoot: activePaintRoot,
           paintableMeshes: state.paintableMeshes,
           brush: cur.paintBrush,
         });
@@ -771,17 +1272,43 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      const cur = latestRef.current;
+      if (state.sculptSession.isDragging) {
+        const res = state.sculptSession.finishPointer({
+          domEl: state.renderer.domElement,
+          pointerId: e.pointerId,
+          overlayCanvas: sculptOverlayCanvasRef.current,
+          camera,
+          mirrorX: cur.sculptMirrorX,
+          softFalloff: cur.sculptSoftFalloff,
+          currentData: sculptDataRef.current,
+        });
+        if (typeof res.selectionCount === 'number') {
+          setSculptSelectionCount(res.selectionCount);
+        }
+        if (res.toast) {
+          flashToast(res.toast);
+        }
+        if (res.committedData) {
+          applySculptDataChange(() => res.committedData ?? null, true, false);
+        }
+      }
+      if (state.faceSculptSession.dragging) {
+        state.faceSculptSession.finishDrag(state.renderer.domElement, e.pointerId);
+        faceDragKeyRef.current = null;
+        setIsSliderActive(false);
+      }
       if (state.paintSession.brushing) {
         const completed = state.paintSession.finishStroke(state.renderer.domElement, e.pointerId);
         if (completed) {
-          setPaintStrokes((prev) => [...prev, completed]);
+          applyPaintStrokesChange((prev) => [...prev, completed], true);
           setPaintRedoStack([]);
         }
       }
       if (state.furDensitySession.brushing) {
         const completed = state.furDensitySession.finishStroke(state.renderer.domElement, e.pointerId);
         if (completed) {
-          updateDoc((d) => {
+          applyDocChange((d) => {
             const curCoat = d.surfaceCoat ?? createDefaultSurfaceCoat();
             const prevStrokes = curCoat.furDensityStrokes ?? [];
             return {
@@ -795,16 +1322,19 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
           setDensityRedoStack([]);
         }
       }
+      state.controls.enabled = true;
     };
 
     const attachCanvasPointerListeners = (domEl: HTMLElement) => {
       domEl.style.touchAction = 'none';
-      domEl.addEventListener('pointerdown', onPointerDown);
+      domEl.addEventListener('pointerdown', onPointerDown, true);
       domEl.addEventListener('pointermove', onPointerHoverCursor);
+      domEl.addEventListener('contextmenu', onContextMenu);
     };
     const detachCanvasPointerListeners = (domEl: HTMLElement) => {
-      domEl.removeEventListener('pointerdown', onPointerDown);
+      domEl.removeEventListener('pointerdown', onPointerDown, true);
       domEl.removeEventListener('pointermove', onPointerHoverCursor);
+      domEl.removeEventListener('contextmenu', onContextMenu);
     };
 
     attachCanvasPointerListeners(renderer.domElement);
@@ -855,8 +1385,28 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
         const cur = latestRef.current;
         const pauseAnimForPaint =
           cur.inspectorTab === 'paint' ||
-          (cur.inspectorTab === 'coat' && cur.densityPaintActive);
-        if (state.rigController) {
+          cur.inspectorTab === 'meshSculpt' ||
+          (cur.inspectorTab === 'coat' && cur.densityPaintActive) ||
+          (Boolean(state.built) && cur.faceSculptPinsActive);
+        if (state.importedInstance) {
+          if (cur.animMode === 'rest' || pauseAnimForPaint) {
+            if (state.lastAnimSlot !== 'rest') {
+              state.importedInstance.mixer?.stopAllAction();
+              state.importedInstance.proceduralRig?.resetToRestPose();
+              state.lastAnimSlot = 'rest';
+            }
+            if (!pauseAnimForPaint) {
+              state.importedInstance.proceduralRig?.updateSpeechAnimation(dt, true);
+            }
+          } else {
+            const targetSlot = cur.animMode as CustomClipSlot;
+            if (state.lastAnimSlot !== targetSlot) {
+              state.importedInstance.setAction(targetSlot, 0.16);
+              state.lastAnimSlot = targetSlot;
+            }
+            state.importedInstance.update(dt, 1.0);
+          }
+        } else if (state.rigController) {
           if (cur.animMode === 'rest' || pauseAnimForPaint) {
             state.rigController.resetToRestPose();
             if (!pauseAnimForPaint) {
@@ -865,6 +1415,17 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
           } else {
             state.rigController.update(dt, cur.animMode, 1.0);
           }
+        }
+
+        const showPinsNow =
+          Boolean(state.built) &&
+          cur.faceSculptPinsActive &&
+          !cur.isDensityBrushActive &&
+          cur.inspectorTab !== 'paint' &&
+          cur.inspectorTab !== 'meshSculpt';
+        state.faceSculptSession.setVisible(showPinsNow);
+        if (showPinsNow) {
+          state.faceSculptSession.syncToCharacter(state.built, cur.doc, camera);
         }
 
         // Manual & Bind-Pose Blink override so Blink Test works even in Bind Pose!
@@ -1011,8 +1572,15 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       state.segmentOverlay = null;
       state.wardrobeHandle?.dispose();
       state.wardrobeHandle = null;
+      if (state.importedInstance?.mixer) {
+        state.importedInstance.mixer.stopAllAction();
+      }
+      state.importedInstance = null;
+      state.lastAnimSlot = null;
       state.paintSession.dispose(scene);
       state.furDensitySession.dispose(scene);
+      state.faceSculptSession.dispose(scene);
+      state.sculptSession.dispose(scene);
       state.controls.dispose();
       disposeObject3D(charHolder);
       envTex?.dispose();
@@ -1094,6 +1662,119 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     const st = studioRef.current;
     if (!st) return;
 
+    if (isImportedGlbMode && editingAsset) {
+      let cancelled = false;
+      const assetId = editingAsset.id;
+      const assetSnapshot = editingAsset;
+      void (async () => {
+        let cached = getCachedAssetSync(assetId);
+        if (!cached) {
+          cached = await loadCustomAssetToCache(assetId, assetSnapshot.category).catch(() => null);
+        }
+        if (cancelled || !cached || !studioRef.current) return;
+        const s = studioRef.current;
+
+        s.wardrobeHandle?.dispose();
+        s.wardrobeHandle = null;
+        s.segmentOverlay?.dispose();
+        s.segmentOverlay = null;
+        if (s.skeletonHelper) {
+          s.scene.remove(s.skeletonHelper);
+          s.skeletonHelper.dispose();
+          s.skeletonHelper = null;
+        }
+        if (s.importedInstance?.mixer) {
+          s.importedInstance.mixer.stopAllAction();
+        }
+        disposeObject3D(s.charHolder);
+        s.charHolder.clear();
+        s.built = null;
+        s.importedInstance = null;
+        s.rigController = null;
+        s.lastAnimSlot = null;
+
+        const inst = instantiateCustomModel(assetId, assetSnapshot, { cloneMaterials: true });
+        if (!inst) return;
+        inst.group.children.forEach((ch) => {
+          if (ch !== inst.scaledRoot && ch instanceof THREE.Mesh) {
+            ch.visible = false;
+          }
+        });
+        s.charHolder.add(inst.group);
+        s.importedInstance = inst;
+        s.rigController = inst.proceduralRig;
+        inst.proceduralRig?.setSpeechOwnerKey('characterMaker_preview');
+
+        s.charHolder.updateMatrixWorld(true);
+        const sculptParts = s.sculptSession.rebindRoot(inst.group, sculptDataRef.current, s.renderer);
+        setSculptPartList(sculptParts);
+        setSculptDetailPartKey((prev) =>
+          sculptParts.some((p) => p.key === prev) ? prev : sculptParts[0]?.key ?? ''
+        );
+        setSculptDetailActive(false);
+        setSculptSelectionCount(0);
+        if (!initialCamAppliedRef.current) {
+          initialCamAppliedRef.current = true;
+          const box = new THREE.Box3().setFromObject(s.charHolder);
+          if (!box.isEmpty()) {
+            const center = new THREE.Vector3();
+            box.getCenter(center);
+            const size = new THREE.Vector3();
+            box.getSize(size);
+            const maxDim = Math.max(size.x, size.y, size.z);
+            const fov = s.camera.fov * (Math.PI / 180);
+            let dist = (maxDim * 1.55) / Math.sin(fov / 2);
+            dist = Math.max(1.8, Math.min(6.5, dist));
+            s.controls.target.copy(center);
+            s.camera.position.set(
+              center.x + dist * 0.48,
+              center.y + size.y * 0.14,
+              center.z + dist * 0.84
+            );
+            s.controls.update();
+          }
+        }
+
+        const helper = new THREE.SkeletonHelper(inst.scaledRoot);
+        helper.visible = latestRef.current.showSkeleton;
+        s.scene.add(helper);
+        s.skeletonHelper = helper;
+
+        s.paintableMeshes = prepareObjectForVertexPainting(inst.group);
+        s.densityPaintMeshes = [];
+        if (paintStrokesRef.current.length > 0) {
+          applyVertexPaintStrokesToObject(inst.group, paintStrokesRef.current);
+        }
+        if (textureDirtyRef.current) {
+          applyPbrTextureToObject3D(s.charHolder, textureSettingsRef.current);
+        }
+
+        let verts = 0;
+        let tris = 0;
+        const boneSet = new Set<string>();
+        inst.scaledRoot.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && obj.geometry) {
+            const pos = obj.geometry.getAttribute('position');
+            if (pos) verts += pos.count;
+            const idx = obj.geometry.getIndex();
+            tris += idx ? Math.floor(idx.count / 3) : pos ? Math.floor(pos.count / 3) : 0;
+          }
+          if ((obj as THREE.Bone).isBone) {
+            boneSet.add(obj.name || obj.uuid);
+          }
+        });
+        setMeshStats({
+          verts,
+          tris,
+          bones: boneSet.size || (assetSnapshot.boneNames?.length ?? 0),
+        });
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const docStructureKey = JSON.stringify({
       ...doc,
       handGrip: undefined,
@@ -1133,15 +1814,25 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
         st.skeletonHelper.dispose();
         st.skeletonHelper = null;
       }
+      if (st.importedInstance?.mixer) {
+        st.importedInstance.mixer.stopAllAction();
+      }
+      st.importedInstance = null;
+      st.lastAnimSlot = null;
       disposeObject3D(st.charHolder);
       st.charHolder.clear();
       const savedAsset = editingAssetId
         ? store.customAssets.find((a) => a.id === editingAssetId)
         : undefined;
-      if (savedAsset?.sculptData) {
-        applySculptDataToObject(built.root, savedAsset.sculptData);
-      }
       st.charHolder.add(built.root);
+      st.charHolder.updateMatrixWorld(true);
+      const sculptParts = st.sculptSession.rebindRoot(built.root, sculptDataRef.current, st.renderer);
+      setSculptPartList(sculptParts);
+      setSculptDetailPartKey((prev) =>
+        sculptParts.some((p) => p.key === prev) ? prev : sculptParts[0]?.key ?? ''
+      );
+      setSculptDetailActive(false);
+      setSculptSelectionCount(0);
 
       if (!initialCamAppliedRef.current) {
         initialCamAppliedRef.current = true;
@@ -1202,7 +1893,8 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
           obj instanceof THREE.Mesh &&
           (Boolean(obj.userData?.isSculptedEar) ||
             obj.name === 'SculptedLeftRoundEar' ||
-            obj.name === 'SculptedRightRoundEar')
+            obj.name === 'SculptedRightRoundEar' ||
+            obj.name === 'CharHairMerged')
         ) {
           densityTargets.push(obj);
         }
@@ -1220,7 +1912,12 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
         curLatest.densityPaintActive &&
         curLatest.densityHeatmapVisible
       ) {
-        applyFurDensityHeatmapPreview(densityTargets, curLatest.furDensityStrokes);
+        applyFurDensityHeatmapPreview(
+          densityTargets,
+          curLatest.furDensityStrokes,
+          undefined,
+          curLatest.densityBrush.mode
+        );
       }
       st.segmentOverlay = createCharacterSegmentOverlay(
         built,
@@ -1243,7 +1940,14 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [doc, crispResMode, isSliderActive, syncPreviewGripProp]);
+  }, [
+    doc,
+    crispResMode,
+    isSliderActive,
+    syncPreviewGripProp,
+    isImportedGlbMode,
+    editingAsset?.id,
+  ]);
 
   // Fast-path: mount/update conforming wardrobe & Reconform without rebuilding SDF body geometry
   useEffect(() => {
@@ -1286,7 +1990,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
   // Replay non-destructive vertex paint strokes without rebuilding Marching Cubes
   useEffect(() => {
     const st = studioRef.current;
-    const root = st?.built?.root;
+    const root = st?.built?.root ?? st?.importedInstance?.group;
     if (!st || !root || st.paintSession.brushing) return;
     resetObjectVertexPaint(root);
     if (paintStrokes.length > 0) {
@@ -1307,7 +2011,9 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     if (showMap) {
       applyFurDensityHeatmapPreview(
         st.densityPaintMeshes,
-        doc.surfaceCoat?.furDensityStrokes ?? []
+        doc.surfaceCoat?.furDensityStrokes ?? [],
+        undefined,
+        densityBrush.mode
       );
     } else {
       const restored = clearFurDensityHeatmapPreview(st.densityPaintMeshes);
@@ -1320,8 +2026,21 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     isFurCoatMode,
     densityPaintActive,
     densityHeatmapVisible,
+    densityBrush.mode,
     doc.surfaceCoat?.furDensityStrokes,
   ]);
+
+  useEffect(() => {
+    studioRef.current?.faceSculptSession.setGroupFilter(faceSculptGroupFilter);
+  }, [faceSculptGroupFilter]);
+
+  useEffect(() => {
+    if (!faceSculptPinsActive) {
+      setFaceSculptFeedback(null);
+      setFaceSculptGroupFilter(null);
+      setHoveredLegendGroup(null);
+    }
+  }, [faceSculptPinsActive]);
 
   // Turn off Fur Density Paint mode automatically if coat switches away from fur/feathers
   useEffect(() => {
@@ -1330,20 +2049,23 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     }
   }, [isFurCoatMode, densityPaintActive]);
 
-  // Toggle OrbitControls left-button delegation while painting in 3D (Vertex Paint OR Fur Density Map)
+  // Keep Orbit + Pan smoothly accessible across all modes (empty canvas always orbits; Right/Middle/Shift+Left always pan)
   useEffect(() => {
     const st = studioRef.current;
     if (!st) return;
-    const paintBrushingActive =
-      !spaceOrbiting &&
-      ((inspectorTab === 'paint' && paintTool === 'paint') || isDensityBrushActive);
-    st.controls.mouseButtons = {
-      LEFT: paintBrushingActive ? (null as unknown as THREE.MOUSE) : THREE.MOUSE.ROTATE,
-      MIDDLE: THREE.MOUSE.DOLLY,
-      RIGHT: THREE.MOUSE.ROTATE,
-    };
+    const panLeft =
+      inspectorTab === 'meshSculpt' &&
+      sculptInteractionTool === 'pan' &&
+      !spaceOrbiting;
+    st.controls.enablePan = true;
+    st.controls.screenSpacePanning = true;
+    st.controls.enableZoom = true;
+    st.controls.enableRotate = !sculptLockedView;
+    st.controls.mouseButtons = panLeft
+      ? { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+      : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
     st.controls.touches = {
-      ONE: paintBrushingActive ? (null as unknown as THREE.TOUCH) : THREE.TOUCH.ROTATE,
+      ONE: panLeft ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE,
       TWO: THREE.TOUCH.DOLLY_PAN,
     };
     if (!(inspectorTab === 'paint' && paintTool === 'paint' && !spaceOrbiting)) {
@@ -1352,13 +2074,124 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     if (!isDensityBrushActive || spaceOrbiting) {
       st.furDensitySession.hideCursor();
     }
-  }, [inspectorTab, paintTool, spaceOrbiting, isDensityBrushActive]);
+    if (!(inspectorTab === 'meshSculpt' && sculptInteractionTool === 'sculpt' && !spaceOrbiting)) {
+      st.sculptSession.hideCursor();
+    }
+  }, [
+    inspectorTab,
+    paintTool,
+    spaceOrbiting,
+    isDensityBrushActive,
+    sculptInteractionTool,
+    sculptLockedView,
+  ]);
 
-  // Paint & Fur Density keyboard shortcuts: Space to temporarily orbit, [ / ] to resize brush
+  // Keep wireframe shading, clay preview & vertex dots visible only inside Mesh Sculpt, and clean up on tab switch
   useEffect(() => {
-    const anyPaintMode =
-      inspectorTab === 'paint' || (inspectorTab === 'coat' && densityPaintActive && isFurCoatMode);
-    if (!anyPaintMode) {
+    const st = studioRef.current;
+    if (!st) return;
+    if (inspectorTab === 'meshSculpt') {
+      st.sculptSession.setClayPreview(sculptClayPreview);
+      st.sculptSession.setShadingMode(sculptShadingMode);
+      st.sculptSession.setShowVertices(sculptShowVertices);
+    } else {
+      st.sculptSession.hideCursor();
+      if (st.sculptSession.hasActiveDetailSession) {
+        st.sculptSession.discardDetailSession(true);
+        setSculptDetailActive(false);
+      }
+      st.sculptSession.setClayPreview(false);
+      st.sculptSession.setShadingMode('shaded');
+      st.sculptSession.setShowVertices(false);
+      if (sculptLockedView) {
+        setSculptLockedView(null);
+      }
+      setShowPosePopover(false);
+    }
+  }, [inspectorTab, sculptClayPreview, sculptShadingMode, sculptShowVertices, sculptLockedView]);
+
+  const handleSelectSculptLockedView = useCallback((view: SculptLockedViewId) => {
+    const st = studioRef.current;
+    if (!st) return;
+    if (sculptLockedView === view) {
+      setSculptLockedView(null);
+      flashToast('Camera unlocked — free 3D orbit enabled');
+      return;
+    }
+    setCameraPreset(null);
+    st.cameraFocusAnim = null;
+    st.charHolder.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(st.charHolder);
+    const center = new THREE.Vector3(0, 0.85, 0);
+    let dist = 2.6;
+    if (!box.isEmpty()) {
+      box.getCenter(center);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      const maxDim = Math.max(size.x, size.y, size.z, 0.8);
+      const fov = st.camera.fov * (Math.PI / 180);
+      dist = THREE.MathUtils.clamp((maxDim * 1.35) / Math.sin(fov / 2), 1.4, 6.2);
+    }
+    const dirMap: Record<SculptLockedViewId, THREE.Vector3> = {
+      front: new THREE.Vector3(0, 0, 1),
+      back: new THREE.Vector3(0, 0, -1),
+      left: new THREE.Vector3(-1, 0, 0),
+      right: new THREE.Vector3(1, 0, 0),
+      top: new THREE.Vector3(0, 1, 0.001).normalize(),
+    };
+    st.controls.target.copy(center);
+    st.camera.position.copy(center).addScaledVector(dirMap[view], dist);
+    st.controls.update();
+    setSculptLockedView(view);
+    flashToast(`Locked ${view.toUpperCase()} view · Pan & zoom freely · Click again to unlock`);
+  }, [flashToast, sculptLockedView]);
+
+  // Character Maker Undo / Redo keyboard shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y)
+  useEffect(() => {
+    const onUndoRedoKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+        if (tag === 'INPUT') {
+          const inputType = (target as HTMLInputElement).type;
+          if (
+            inputType !== 'range' &&
+            inputType !== 'checkbox' &&
+            inputType !== 'button' &&
+            inputType !== 'color'
+          ) {
+            return;
+          }
+        }
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      } else if (key === 'y') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onUndoRedoKeyDown, true);
+    return () => window.removeEventListener('keydown', onUndoRedoKeyDown, true);
+  }, [handleRedo, handleUndo]);
+
+  // Sculpt, Paint & Fur Density keyboard shortcuts: Space to orbit, [ / ] resize brush, G/M/L/V/W in Mesh Sculpt
+  useEffect(() => {
+    const anyInteractiveMode =
+      inspectorTab === 'paint' ||
+      inspectorTab === 'meshSculpt' ||
+      (inspectorTab === 'coat' && densityPaintActive && isFurCoatMode);
+    if (!anyInteractiveMode) {
       setSpaceOrbiting(false);
       return;
     }
@@ -1367,12 +2200,14 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       el instanceof HTMLTextAreaElement ||
       el instanceof HTMLSelectElement;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isTextInput(e.target)) return;
+      if (isTextInput(e.target) || e.ctrlKey || e.metaKey) return;
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
         setSpaceOrbiting(true);
       } else if (e.key === '[') {
-        if (inspectorTab === 'coat' && densityPaintActive) {
+        if (inspectorTab === 'meshSculpt') {
+          setSculptBrushSize((prev) => Math.max(0.03, Number((prev - 0.02).toFixed(2))));
+        } else if (inspectorTab === 'coat' && densityPaintActive) {
           setDensityBrush((prev) => ({
             ...prev,
             radius: Math.max(0.04, Number((prev.radius - 0.02).toFixed(2))),
@@ -1384,7 +2219,9 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
           }));
         }
       } else if (e.key === ']') {
-        if (inspectorTab === 'coat' && densityPaintActive) {
+        if (inspectorTab === 'meshSculpt') {
+          setSculptBrushSize((prev) => Math.min(0.55, Number((prev + 0.02).toFixed(2))));
+        } else if (inspectorTab === 'coat' && densityPaintActive) {
           setDensityBrush((prev) => ({
             ...prev,
             radius: Math.min(0.45, Number((prev.radius + 0.02).toFixed(2))),
@@ -1394,6 +2231,26 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
             ...prev,
             radius: Math.min(1.2, Number((prev.radius + 0.04).toFixed(2))),
           }));
+        }
+      } else if (inspectorTab === 'meshSculpt') {
+        const k = e.key.toLowerCase();
+        if (k === 'g') {
+          setSculptInteractionTool('sculpt');
+          setSculptActiveTool('grab');
+        } else if (k === 'm' && !sculptDetailActive) {
+          setSculptInteractionTool('sculpt');
+          setSculptActiveTool('marquee');
+        } else if (k === 'l' && !sculptDetailActive) {
+          setSculptInteractionTool('sculpt');
+          setSculptActiveTool('lasso');
+        } else if (k === 'v') {
+          setSculptShowVertices((v) => !v);
+        } else if (k === 'w') {
+          setSculptShadingMode((m) =>
+            m === 'shaded' ? 'shadedWire' : m === 'shadedWire' ? 'wireframe' : 'shaded'
+          );
+        } else if (k === 'c') {
+          setSculptClayPreview((v) => !v);
         }
       }
     };
@@ -1408,7 +2265,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [inspectorTab, densityPaintActive, isFurCoatMode]);
+  }, [inspectorTab, densityPaintActive, isFurCoatMode, sculptDetailActive]);
 
   const focusBodyPart = useCallback((partKey: CharacterBodyPartKey) => {
     const st = studioRef.current;
@@ -1546,23 +2403,38 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
   useEffect(() => {
     const st = studioRef.current;
     if (!st || !cameraPreset) return;
+    let hy = 1.35;
+    let cy = 0.82;
+    let bodyScale = 1;
     const headAnchor = st.built?.partAnchors.find((a) => a.key === 'head')?.worldPos;
-    const hy = headAnchor ? headAnchor.y : 1.35;
+    if (headAnchor) {
+      hy = headAnchor.y;
+    } else if (st.importedInstance) {
+      st.charHolder.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(st.charHolder);
+      if (!box.isEmpty()) {
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        hy = box.min.y + size.y * 0.84;
+        cy = box.min.y + size.y * 0.5;
+        bodyScale = THREE.MathUtils.clamp(size.y / 1.65, 0.75, 1.8);
+      }
+    }
 
     const targetPos = new THREE.Vector3();
     const targetLook = new THREE.Vector3();
     if (cameraPreset === 'face') {
-      targetPos.set(0.24, hy + 0.03, 1.05);
-      targetLook.set(0, hy - 0.01, 0.08);
+      targetPos.set(0.24 * bodyScale, hy + 0.03 * bodyScale, 1.05 * bodyScale);
+      targetLook.set(0, hy - 0.01 * bodyScale, 0.08);
     } else if (cameraPreset === 'side') {
-      targetPos.set(2.85, 1.05, 0.15);
-      targetLook.set(0, 0.82, 0);
+      targetPos.set(2.85 * bodyScale, cy + 0.23 * bodyScale, 0.15);
+      targetLook.set(0, cy, 0);
     } else if (cameraPreset === 'back') {
-      targetPos.set(-0.35, 1.25, -2.75);
-      targetLook.set(0, 0.82, 0);
+      targetPos.set(-0.35 * bodyScale, cy + 0.43 * bodyScale, -2.75 * bodyScale);
+      targetLook.set(0, cy, 0);
     } else {
-      targetPos.set(1.55, 1.32, 2.72);
-      targetLook.set(0, 0.8, 0);
+      targetPos.set(1.55 * bodyScale, cy + 0.52 * bodyScale, 2.72 * bodyScale);
+      targetLook.set(0, cy, 0);
     }
 
     if (!initialCamAppliedRef.current) {
@@ -1576,12 +2448,107 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     }
   }, [cameraPreset, cameraNonce]);
 
+  const isAssetActiveInStory = useMemo(() => {
+    if (storyContext) return true;
+    if (!editingAssetId) return false;
+    return doesStorySceneContainCustomAsset(
+      store.currentProject?.storyScene,
+      editingAssetId,
+      store.currentProject,
+      store.currentLevel
+    );
+  }, [editingAssetId, store.currentLevel, store.currentProject, storyContext]);
+
   // Save rigged character .glb + characterRecipe to Chars (`category: 'character'`)
-  const handleSaveCharacter = async (opts?: { asCopy?: boolean; placeNow?: boolean; setAsHero?: boolean }): Promise<string | null> => {
+  // For imported GLB characters (no characterRecipe), preserve their original rigged GLB binary and update metadata/paint/thumbnail safely.
+  const handleSaveCharacter = async (opts?: {
+    asCopy?: boolean;
+    placeNow?: boolean;
+    setAsHero?: boolean;
+    syncStory?: boolean;
+    quietStoryUndo?: boolean;
+  }): Promise<string | null> => {
     const cleanName = charName.trim() || 'Custom Character';
     setSaving(true);
     try {
       const strokesToSave = paintStrokes.length > 0 ? paintStrokes : undefined;
+      const sculptToSave =
+        sculptDataRef.current && hasSculptEdits(sculptDataRef.current)
+          ? cloneSculptAssetData(sculptDataRef.current) ?? undefined
+          : undefined;
+
+      if (isImportedGlbMode && editingAsset) {
+        let savedMeta: CustomAssetMeta;
+        if (opts?.asCopy) {
+          const dup = await store.duplicateCustomAsset(editingAsset.id);
+          if (!dup) throw new Error('Could not duplicate imported character');
+          const nextThumb = await regenerateCustomAssetThumbnail(
+            dup.id,
+            dup.category,
+            strokesToSave
+          );
+          savedMeta = {
+            ...dup,
+            name: cleanName !== editingAsset.name ? cleanName : dup.name,
+            vertexPaintStrokes: strokesToSave,
+            sculptData: sculptToSave,
+            ...(nextThumb ? { thumbnailDataUrl: nextThumb } : {}),
+            updatedAt: new Date().toISOString(),
+          };
+          await store.updateCustomAssetMeta(savedMeta);
+          setEditingAssetId(savedMeta.id);
+        } else {
+          const nextThumb = await regenerateCustomAssetThumbnail(
+            editingAsset.id,
+            editingAsset.category,
+            strokesToSave
+          );
+          savedMeta = {
+            ...editingAsset,
+            name: cleanName,
+            vertexPaintStrokes: strokesToSave,
+            sculptData: sculptToSave,
+            ...(nextThumb ? { thumbnailDataUrl: nextThumb } : {}),
+            updatedAt: new Date().toISOString(),
+          };
+          await store.updateCustomAssetMeta(savedMeta);
+        }
+
+        const shouldSyncToStory =
+          !opts?.asCopy &&
+          (opts?.syncStory || (autoSyncStory && (Boolean(storyContext) || isAssetActiveInStory)));
+        if (shouldSyncToStory) {
+          store.syncCharacterToStory({
+            assetId: savedMeta.id,
+            assetName: savedMeta.name,
+            storyContext,
+            recordUndo: !opts?.quietStoryUndo,
+          });
+          setDirtySinceSync(false);
+          flashToast(`Synced "${savedMeta.name}" back to Story Mode`);
+        } else {
+          if (!opts?.asCopy) {
+            setDirtySinceSync(false);
+          }
+          flashToast(opts?.asCopy ? `Saved copy "${savedMeta.name}"` : `Updated "${savedMeta.name}"`);
+        }
+
+        if (opts?.setAsHero && store.currentProject) {
+          store.updateProject('assign custom hero', (p) => ({
+            ...p,
+            heroCustomAssetId: savedMeta.id,
+          }));
+          flashToast(`Assigned "${savedMeta.name}" as your playable Hero!`);
+        } else if (opts?.placeNow) {
+          const hero = store.currentLevel?.entities.find((e) => e.kind === 'hero');
+          const bx = hero ? Math.min(0.86, hero.position.x + 0.08) : 0.5;
+          const by = hero ? Math.min(0.86, hero.position.y + 0.06) : 0.5;
+          store.addEntity('npc', savedMeta.name, { x: bx, y: by }, savedMeta.id);
+          flashToast(`Saved & dropped "${savedMeta.name}" into level`);
+        }
+        return savedMeta.id;
+      }
+
       const docToSave: CharacterMakerDoc = {
         ...doc,
         vertexPaintStrokes: strokesToSave,
@@ -1606,11 +2573,30 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
         buffer,
         characterRecipe: docToSave,
         vertexPaintStrokes: strokesToSave,
+        sculptData: sculptToSave ?? null,
         rigSettings: rigSettingsToSave,
         keepMetricScale: true,
       });
       setEditingAssetId(meta.id);
-      flashToast(targetId ? `Updated "${meta.name}"` : `Saved "${meta.name}" to Chars`);
+
+      const shouldSyncToStory =
+        !opts?.asCopy &&
+        (opts?.syncStory || (autoSyncStory && (Boolean(storyContext) || isAssetActiveInStory)));
+      if (shouldSyncToStory) {
+        store.syncCharacterToStory({
+          assetId: meta.id,
+          assetName: meta.name,
+          storyContext,
+          recordUndo: !opts?.quietStoryUndo,
+        });
+        setDirtySinceSync(false);
+        flashToast(`Synced "${meta.name}" back to Story Mode`);
+      } else {
+        if (!opts?.asCopy) {
+          setDirtySinceSync(false);
+        }
+        flashToast(targetId ? `Updated "${meta.name}"` : `Saved "${meta.name}" to Chars`);
+      }
 
       if (opts?.setAsHero && store.currentProject) {
         store.updateProject('assign custom hero', (p) => ({
@@ -1632,6 +2618,23 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSyncToStoryAndMaybeReturn = async (closeAfter: boolean) => {
+    if (saving) return;
+    const savedId = await handleSaveCharacter({ syncStory: true });
+    if (savedId && closeAfter) {
+      onClose();
+    }
+  };
+
+  const handleRequestClose = async () => {
+    if (saving) return;
+    if (autoSyncStory && dirtySinceSync && isAssetActiveInStory) {
+      await handleSyncToStoryAndMaybeReturn(true);
+      return;
+    }
+    onClose();
   };
 
   const handleOpenAttributesModal = async () => {
@@ -1685,20 +2688,25 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
         options?.characterGuide,
         options?.prompt
       );
-      setUndoStack((u) => [...u.slice(-24), doc]);
+      recordPreChangeSnapshot(captureHistoryEntry());
       if (!options?.modifyExisting) {
         setEditingAssetId(null);
       }
-      setCharName(
-        options?.modifyExisting && typeof raw.name !== 'string' ? charName : res.name
-      );
+      const nextCharName =
+        options?.modifyExisting && typeof raw.name !== 'string' ? charName : res.name;
+      charNameRef.current = nextCharName;
+      setCharName(nextCharName);
+      docRef.current = res.doc;
       setDoc(res.doc);
-      setPaintStrokes(
-        Array.isArray(res.doc.vertexPaintStrokes)
-          ? (JSON.parse(JSON.stringify(res.doc.vertexPaintStrokes)) as VertexPaintStroke[])
-          : []
-      );
+      const nextPaint = Array.isArray(res.doc.vertexPaintStrokes)
+        ? (JSON.parse(JSON.stringify(res.doc.vertexPaintStrokes)) as VertexPaintStroke[])
+        : [];
+      paintStrokesRef.current = nextPaint;
+      setPaintStrokes(nextPaint);
+      sculptDataRef.current = null;
+      setSculptData(null);
       setPaintRedoStack([]);
+      setDensityRedoStack([]);
       flashToast(res.summary);
       return res.summary;
     },
@@ -1743,7 +2751,34 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
   const handleExportCharacterGlb = async () => {
     setSaving(true);
     try {
-      const { buffer } = await buildAndExportCharacterDocToGlb(doc, 54);
+      const st = studioRef.current;
+      const liveRoot = st?.importedInstance?.group ?? st?.built?.root ?? null;
+      if (liveRoot && sculptDataRef.current && hasSculptEdits(sculptDataRef.current)) {
+        st?.sculptSession.setClayPreview(false);
+        st?.sculptSession.setShadingMode('shaded');
+        st?.sculptSession.setShowVertices(false);
+        try {
+          await exportSculptedGroupToGlb(liveRoot, safeFileSlug());
+        } finally {
+          if (inspectorTab === 'meshSculpt') {
+            st?.sculptSession.setClayPreview(sculptClayPreview);
+            st?.sculptSession.setShadingMode(sculptShadingMode);
+            st?.sculptSession.setShowVertices(sculptShowVertices);
+          }
+        }
+        setShowLoadMenu(false);
+        flashToast(`Downloaded sculpted 3D model (.glb)`);
+        return;
+      }
+
+      let buffer: ArrayBuffer | null = null;
+      if (isImportedGlbMode && editingAsset) {
+        buffer = await getAssetBlob(editingAsset.id);
+        if (!buffer) throw new Error('Original GLB binary not found');
+      } else {
+        const exported = await buildAndExportCharacterDocToGlb(doc, 54);
+        buffer = exported.buffer;
+      }
       const blob = new Blob([buffer], { type: 'model/gltf-binary' });
       triggerDownload(blob, `${safeFileSlug()}.glb`);
       setShowLoadMenu(false);
@@ -1776,15 +2811,21 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
         (typeof parsed.name === 'string' && parsed.name.trim()) ||
         file.name.replace(/\.(makerchar\.)?json$/i, '') ||
         'Imported Character';
+      recordPreChangeSnapshot(captureHistoryEntry());
       setEditingAssetId(null);
+      charNameRef.current = nextName;
       setCharName(nextName);
-      setPaintStrokes(
-        Array.isArray(importedDoc.vertexPaintStrokes)
-          ? (JSON.parse(JSON.stringify(importedDoc.vertexPaintStrokes)) as VertexPaintStroke[])
-          : []
-      );
+      const nextPaint = Array.isArray(importedDoc.vertexPaintStrokes)
+        ? (JSON.parse(JSON.stringify(importedDoc.vertexPaintStrokes)) as VertexPaintStroke[])
+        : [];
+      paintStrokesRef.current = nextPaint;
+      setPaintStrokes(nextPaint);
+      sculptDataRef.current = null;
+      setSculptData(null);
       setPaintRedoStack([]);
-      updateDoc(() => importedDoc, true);
+      setDensityRedoStack([]);
+      docRef.current = importedDoc;
+      setDoc(importedDoc);
       setShowLoadMenu(false);
       flashToast(`Loaded "${nextName}" from file — click Save to Chars to add to library`);
     } catch {
@@ -1794,8 +2835,14 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
 
   const ext = resolveCharacterExtras(doc);
   const activeProfile = getLimbProfile(doc, activePart);
-  const startSliderDrag = () => setIsSliderActive(true);
-  const endSliderDrag = () => setIsSliderActive(false);
+  const startSliderDrag = () => {
+    activeSliderKeyRef.current = `slider:${++gestureSeqRef.current}`;
+    setIsSliderActive(true);
+  };
+  const endSliderDrag = () => {
+    activeSliderKeyRef.current = null;
+    setIsSliderActive(false);
+  };
 
   const applyMuzzleUpdate = (updater: (prev: CharacterMuzzleConfig) => CharacterMuzzleConfig, recordHistory = false) => {
     updateDoc((d) => {
@@ -1832,20 +2879,29 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
       : BODY_PART_ITEMS.find((b) => b.key === activePart)?.label ?? String(activePart);
 
   const isSculptMode =
-    inspectorTab === 'body' || inspectorTab === 'limbs' || inspectorTab === 'extras';
+    inspectorTab === 'body' ||
+    inspectorTab === 'limbs' ||
+    inspectorTab === 'extras' ||
+    inspectorTab === 'meshSculpt';
 
   const inspectorTabHeading =
-    inspectorTab === 'body'
-      ? `PART SHAPER · ${activePartLabel.toUpperCase()}`
-      : inspectorTab === 'limbs'
-        ? 'HANDS, FEET & EXTRA LIMBS'
-        : inspectorTab === 'extras'
-          ? 'EARS, TAIL, HORNS & WINGS'
-          : inspectorTab === 'eyes'
-            ? 'FACE, EYES & VOICE'
-            : inspectorTab === 'coat'
-              ? 'HAIR, FUR & GEAR'
-              : '3D SURFACE PAINT';
+    inspectorTab === 'meshSculpt'
+      ? '3D MESH SCULPT'
+      : isImportedGlbMode
+        ? inspectorTab === 'paint'
+          ? '3D SURFACE PAINT'
+          : 'IMPORTED 3D RIG TOOLS'
+        : inspectorTab === 'body'
+          ? `PART SHAPER · ${activePartLabel.toUpperCase()}`
+          : inspectorTab === 'limbs'
+            ? 'HANDS, FEET & EXTRA LIMBS'
+            : inspectorTab === 'extras'
+              ? 'EARS, TAIL, HORNS & WINGS'
+              : inspectorTab === 'eyes'
+                ? 'FACE, EYES & VOICE'
+                : inspectorTab === 'coat'
+                  ? 'HAIR, FUR & GEAR'
+                  : '3D SURFACE PAINT';
 
   const openTextureStudioForActivePart = () => {
     const partCol =
@@ -1889,45 +2945,199 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
             </div>
           </div>
 
-          {/* Recessed Hardware Archetype Switch: Two-Footed / Multi-Footed */}
-          <div
-            role="group"
-            aria-label="Studio Archetype"
-            className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]"
-          >
-            <button
-              type="button"
-              className="px-2.5 py-1 rounded-lg text-xs font-black bg-[#F3C454] text-[#171C18] border border-[#2F503B] shadow-sm whitespace-nowrap"
+          {/* Recessed Hardware Archetype Switch (Parametric) OR Compact Character Name & Switcher (Imported Rig) */}
+          {isImportedGlbMode && editingAsset ? (
+            <div className="relative flex items-center gap-1.5">
+              <div className="inline-flex items-center gap-1 p-0.5 pl-1.5 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+                <span className="w-2 h-2 rounded-full bg-[#2BB673] shrink-0" title="Imported 3D Rig" />
+                <input
+                  type="text"
+                  value={charName}
+                  onChange={(e) => {
+                    setCharName(e.target.value);
+                    setDirtySinceSync(true);
+                  }}
+                  placeholder="Character name…"
+                  aria-label="Character name"
+                  className="w-32 sm:w-40 h-7 px-1.5 rounded-lg bg-transparent text-xs font-extrabold text-slate-900 dark:text-[#F7F3E9] focus:outline-none focus:bg-[#E6F0E4] dark:focus:bg-[#15251B]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowLoadMenu((v) => !v);
+                    setShowActionsMenu(false);
+                    setShowViewPopover(false);
+                  }}
+                  className={`h-7 px-2 rounded-lg border text-[11px] font-black inline-flex items-center gap-1 shrink-0 transition-colors ${
+                    showLoadMenu
+                      ? 'bg-[#F3C454] border-[#2F503B] text-[#171C18]'
+                      : 'bg-[#E6F0E4] dark:bg-[#15251B] border-[#365B43] text-slate-900 dark:text-[#EFE9DB] hover:border-[#F3C454]'
+                  }`}
+                  title="Switch character or start a new sculptable character"
+                >
+                  <FolderOpen size={12} />
+                  <span>{savedCharacters.length}</span>
+                  <ChevronDown size={11} />
+                </button>
+              </div>
+
+              {showLoadMenu && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setShowLoadMenu(false)} />
+                  <div
+                    className={`absolute left-0 top-10 z-40 w-72 rounded-2xl ${EMBOSSED_PANEL_CLASS} p-2.5 space-y-2.5`}
+                  >
+                    <div className="p-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border border-[#365B43] space-y-0.5">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-[#14653E] dark:text-[#4ADE80]">
+                        Imported 3D Rig
+                      </div>
+                      <div className="text-[11px] font-bold text-slate-800 dark:text-[#CBE0D2] truncate">
+                        {editingAsset.fileName}
+                      </div>
+                      <div className="text-[10px] font-semibold text-[#3C5C47] dark:text-[#9CB8A5]">
+                        {editingAsset.boneNames?.length ?? 0} bones · {editingAsset.animationClips.length} clips
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-[#3C5C47] dark:text-[#9CB8A5]">
+                          Saved Characters
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            recordPreChangeSnapshot(captureHistoryEntry());
+                            setEditingAssetId(null);
+                            const freshDoc = createCharacterPresetDoc('stylizedHumanoid');
+                            docRef.current = freshDoc;
+                            setDoc(freshDoc);
+                            charNameRef.current = 'New Character';
+                            setCharName('New Character');
+                            paintStrokesRef.current = [];
+                            setPaintStrokes([]);
+                            sculptDataRef.current = null;
+                            setSculptData(null);
+                            setSculptLockedView(null);
+                            setInspectorTab('body');
+                            setShowLoadMenu(false);
+                            flashToast('Started a fresh sculptable Character Maker rig');
+                          }}
+                          className="text-[10.5px] font-black text-[#1D8A52] dark:text-[#F3C454] hover:underline whitespace-nowrap"
+                        >
+                          + New Character
+                        </button>
+                      </div>
+                      <div className="space-y-1 max-h-52 overflow-y-auto maker-scroll pr-0.5">
+                        {savedCharacters.length === 0 ? (
+                          <div className="text-[11px] text-[#3C5C47] dark:text-[#9CB8A5] py-1">
+                            No saved characters yet.
+                          </div>
+                        ) : (
+                          savedCharacters.map((a) => {
+                            const isCurrent = editingAssetId === a.id;
+                            return (
+                              <button
+                                key={a.id}
+                                type="button"
+                                onClick={() => loadExistingCharacter(a)}
+                                className={`w-full flex items-center gap-2 p-1.5 rounded-xl text-left border transition-colors ${
+                                  isCurrent
+                                    ? 'bg-[#F3C454]/20 border-[#F3C454]'
+                                    : 'border-transparent hover:bg-[#D1E2CE] dark:hover:bg-[#0F1C14]'
+                                }`}
+                              >
+                                <AssetThumbnail customAsset={a} size={28} rounded="rounded-lg" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[11px] font-extrabold truncate text-slate-900 dark:text-[#F7F3E9]">
+                                    {a.name}
+                                  </div>
+                                </div>
+                                {isCurrent && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-[#F3C454] text-[#171C18] text-[9px] font-black shrink-0">
+                                    Active
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <div
+              role="group"
+              aria-label="Studio Archetype"
+              className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]"
             >
-              Two-Footed
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                store.openMonsterMaker();
-              }}
-              className="px-2.5 py-1 rounded-lg text-xs font-extrabold text-slate-800 dark:text-[#DCE8DC] hover:bg-[#C3D8BF] dark:hover:bg-[#1B2F23] transition-colors whitespace-nowrap"
-              title="Switch to Creature Maker for multi-footed creatures"
-            >
-              Multi-Footed
-            </button>
-          </div>
+              <button
+                type="button"
+                className="px-2.5 py-1 rounded-lg text-xs font-black bg-[#F3C454] text-[#171C18] border border-[#2F503B] shadow-sm whitespace-nowrap"
+              >
+                Two-Footed
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  store.openMonsterMaker();
+                }}
+                className="px-2.5 py-1 rounded-lg text-xs font-extrabold text-slate-800 dark:text-[#DCE8DC] hover:bg-[#C3D8BF] dark:hover:bg-[#1B2F23] transition-colors whitespace-nowrap"
+                title="Switch to Creature Maker for multi-footed creatures"
+              >
+                Multi-Footed
+              </button>
+            </div>
+          )}
 
           {/* Focused Studio Mode Tabs */}
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
-            {(
-              [
-                { id: 'sculpt', label: 'Sculpt', active: isSculptMode, onClick: () => setInspectorTab('body') },
-                { id: 'eyes', label: 'Face', active: inspectorTab === 'eyes', onClick: () => setInspectorTab('eyes') },
-                { id: 'coat', label: 'Hair & Coat', active: inspectorTab === 'coat', onClick: () => setInspectorTab('coat') },
-                {
-                  id: 'paint',
-                  label: paintStrokes.length > 0 ? `Paint (${paintStrokes.length})` : 'Paint',
-                  active: inspectorTab === 'paint',
-                  onClick: () => setInspectorTab('paint'),
-                },
-              ] as const
+            {(isImportedGlbMode
+              ? ([
+                  {
+                    id: 'meshSculpt',
+                    label: '3D Sculpt',
+                    active: inspectorTab === 'meshSculpt',
+                    onClick: () => setInspectorTab('meshSculpt'),
+                  },
+                  {
+                    id: 'paint',
+                    label: paintStrokes.length > 0 ? `Paint (${paintStrokes.length})` : '3D Paint',
+                    active: inspectorTab === 'paint',
+                    onClick: () => setInspectorTab('paint'),
+                  },
+                  {
+                    id: 'rigTools',
+                    label: 'Rig Tools',
+                    active: inspectorTab !== 'paint' && inspectorTab !== 'meshSculpt',
+                    onClick: () => setInspectorTab('body'),
+                  },
+                ] as const)
+              : ([
+                  {
+                    id: 'sculpt',
+                    label: 'Sculpt',
+                    active: isSculptMode,
+                    onClick: () =>
+                      setInspectorTab((prev) =>
+                        prev === 'body' || prev === 'limbs' || prev === 'extras' || prev === 'meshSculpt'
+                          ? prev
+                          : 'body'
+                      ),
+                  },
+                  { id: 'eyes', label: 'Face', active: inspectorTab === 'eyes', onClick: () => setInspectorTab('eyes') },
+                  { id: 'coat', label: 'Hair & Coat', active: inspectorTab === 'coat', onClick: () => setInspectorTab('coat') },
+                  {
+                    id: 'paint',
+                    label: paintStrokes.length > 0 ? `Paint (${paintStrokes.length})` : 'Paint',
+                    active: inspectorTab === 'paint',
+                    onClick: () => setInspectorTab('paint'),
+                  },
+                ] as const)
             ).map((mode) => (
               <button
                 key={mode.id}
@@ -1959,7 +3169,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
               type="button"
               onClick={handleUndo}
               disabled={undoStack.length === 0}
-              title="Undo"
+              title="Undo (Ctrl+Z)"
               className="h-8 w-8 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] text-slate-900 dark:text-[#EFE9DB] flex items-center justify-center disabled:opacity-35 hover:border-[#F3C454]"
             >
               <Undo2 size={14} />
@@ -1968,22 +3178,24 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
               type="button"
               onClick={handleRedo}
               disabled={redoStack.length === 0}
-              title="Redo"
+              title="Redo (Ctrl+Y)"
               className="h-8 w-8 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] text-slate-900 dark:text-[#EFE9DB] flex items-center justify-center disabled:opacity-35 hover:border-[#F3C454]"
             >
               <Redo2 size={14} />
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => requestOpenContextualAiModal('character')}
-            title="AI Character Designer"
-            className={`${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW} px-3 py-1.5 text-xs inline-flex items-center gap-1 whitespace-nowrap`}
-          >
-            <Sparkles size={13} />
-            <span>AI</span>
-          </button>
+          {!isImportedGlbMode && (
+            <button
+              type="button"
+              onClick={() => requestOpenContextualAiModal('character')}
+              title="AI Character Designer"
+              className={`${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW} px-3 py-1.5 text-xs inline-flex items-center gap-1 whitespace-nowrap`}
+            >
+              <Sparkles size={13} />
+              <span>AI</span>
+            </button>
+          )}
 
           {/* Contextual Actions Popover (keeps header clean & uncluttered) */}
           <div className="relative">
@@ -2051,17 +3263,19 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                   <div className="pt-1.5 border-t border-[#365B43]/50 text-[10px] font-black uppercase tracking-wider text-[#3C5C47] dark:text-[#9CB8A5] px-2">
                     Studio Tools
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowActionsMenu(false);
-                      setShowingSketchModal(true);
-                    }}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] hover:bg-[#F3C454] hover:text-[#171C18] border border-[#365B43] text-xs font-extrabold text-left inline-flex items-center gap-2 transition-colors"
-                  >
-                    <Pencil size={13} />
-                    <span>3D Sculpt &amp; Stamp</span>
-                  </button>
+                  {!isImportedGlbMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowActionsMenu(false);
+                        setShowingSketchModal(true);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] hover:bg-[#F3C454] hover:text-[#171C18] border border-[#365B43] text-xs font-extrabold text-left inline-flex items-center gap-2 transition-colors"
+                    >
+                      <Pencil size={13} />
+                      <span>3D Sculpt &amp; Stamp</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={saving}
@@ -2074,47 +3288,53 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                     <SlidersHorizontal size={13} />
                     <span>Attributes &amp; NPC Role</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowActionsMenu(false);
-                      randomizeCharacter();
-                    }}
-                    className="w-full px-2.5 py-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] hover:bg-[#F3C454] hover:text-[#171C18] border border-[#365B43] text-xs font-extrabold text-left inline-flex items-center gap-2 transition-colors"
-                  >
-                    <Dices size={13} />
-                    <span>Mutate / Randomize</span>
-                  </button>
+                  {!isImportedGlbMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowActionsMenu(false);
+                        randomizeCharacter();
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] hover:bg-[#F3C454] hover:text-[#171C18] border border-[#365B43] text-xs font-extrabold text-left inline-flex items-center gap-2 transition-colors"
+                    >
+                      <Dices size={13} />
+                      <span>Mutate / Randomize</span>
+                    </button>
+                  )}
 
                   <div className="pt-1.5 border-t border-[#365B43]/50 space-y-1.5">
                     <div className="text-[10px] font-black uppercase tracking-wider text-[#3C5C47] dark:text-[#9CB8A5] px-2">
                       Backup &amp; Export
                     </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowActionsMenu(false);
-                          fileInputRef.current?.click();
-                        }}
-                        className="h-8 px-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border border-[#365B43] hover:border-[#F3C454] text-[11px] font-extrabold inline-flex items-center justify-center gap-1"
-                        title="Import .makerchar.json"
-                      >
-                        <Upload size={11} />
-                        <span>Import</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowActionsMenu(false);
-                          handleExportCharacterJson();
-                        }}
-                        className="h-8 px-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border border-[#365B43] hover:border-[#F3C454] text-[11px] font-extrabold inline-flex items-center justify-center gap-1"
-                        title="Download editable .JSON"
-                      >
-                        <Download size={11} />
-                        <span>.JSON</span>
-                      </button>
+                    <div className={isImportedGlbMode ? 'grid grid-cols-1 gap-1' : 'grid grid-cols-3 gap-1'}>
+                      {!isImportedGlbMode && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowActionsMenu(false);
+                              fileInputRef.current?.click();
+                            }}
+                            className="h-8 px-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border border-[#365B43] hover:border-[#F3C454] text-[11px] font-extrabold inline-flex items-center justify-center gap-1"
+                            title="Import .makerchar.json"
+                          >
+                            <Upload size={11} />
+                            <span>Import</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowActionsMenu(false);
+                              handleExportCharacterJson();
+                            }}
+                            className="h-8 px-2 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border border-[#365B43] hover:border-[#F3C454] text-[11px] font-extrabold inline-flex items-center justify-center gap-1"
+                            title="Download editable .JSON"
+                          >
+                            <Download size={11} />
+                            <span>.JSON</span>
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         disabled={saving}
@@ -2126,7 +3346,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                         title="Export rigged .GLB"
                       >
                         <Download size={11} />
-                        <span>.GLB</span>
+                        <span>{isImportedGlbMode ? 'Download .GLB' : '.GLB'}</span>
                       </button>
                     </div>
                   </div>
@@ -2134,6 +3354,47 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
               </>
             )}
           </div>
+
+          {/* Story Sync Controls when linked to Story or opened from Story */}
+          {isAssetActiveInStory && (
+            <div className="inline-flex items-center rounded-xl border-2 border-[#365B43] bg-[#D1E2CE] dark:bg-[#0F1C14] overflow-hidden shrink-0">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSyncToStoryAndMaybeReturn(Boolean(storyContext))}
+                title={
+                  storyContext
+                    ? `Save & sync "${charName.trim() || 'Character'}" back to Story Mode and return`
+                    : `Save & sync "${charName.trim() || 'Character'}" updates to Story Mode`
+                }
+                className={`px-3 py-1.5 text-xs font-black inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50 ${
+                  dirtySinceSync
+                    ? 'bg-[#2BB673] hover:bg-[#249E62] text-[#052010]'
+                    : 'bg-[#1D3527] hover:bg-[#264633] text-[#E6F4EA]'
+                }`}
+              >
+                <RefreshCw size={13} className={saving ? 'animate-spin' : ''} />
+                <span>{saving ? 'Syncing…' : storyContext ? 'Sync Back' : 'Sync to Story'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoSyncStory((v) => !v)}
+                aria-pressed={autoSyncStory}
+                title={
+                  autoSyncStory
+                    ? 'Auto-Sync ON: Character stays linked — saving or closing back to Story automatically updates Story Mode'
+                    : 'Auto-Sync OFF: Click Sync when you are ready to push updates to Story Mode'
+                }
+                className={`px-2 py-1.5 text-[10px] font-black uppercase tracking-wide border-l-2 border-[#365B43] transition-colors whitespace-nowrap ${
+                  autoSyncStory
+                    ? 'bg-[#2BB673]/25 text-[#14653E] dark:text-[#4ADE80]'
+                    : 'text-slate-600 dark:text-[#8BA896] hover:text-slate-900 dark:hover:text-[#EFE9DB]'
+                }`}
+              >
+                Auto
+              </button>
+            </div>
+          )}
 
           {/* Primary Save CTA */}
           <button
@@ -2143,23 +3404,33 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
             className={`${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN} px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50`}
           >
             <Save size={13} />
-            <span>{saving ? 'Rigging…' : editingAssetId ? 'Save Rig' : 'Save Character'}</span>
+            <span>
+              {saving
+                ? 'Saving…'
+                : editingAssetId
+                  ? isImportedGlbMode
+                    ? 'Save Changes'
+                    : 'Save Rig'
+                  : 'Save Character'}
+            </span>
           </button>
 
           <button
             type="button"
-            onClick={onClose}
+            disabled={saving}
+            onClick={() => void handleRequestClose()}
             aria-label="Close Character Maker"
-            className="h-8 w-8 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] text-slate-900 dark:text-[#EFE9DB] flex items-center justify-center hover:bg-rose-500 hover:border-rose-600 hover:text-white transition-colors"
+            className="h-8 w-8 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] text-slate-900 dark:text-[#EFE9DB] flex items-center justify-center hover:bg-rose-500 hover:border-rose-600 hover:text-white transition-colors disabled:opacity-50"
           >
             <X size={15} />
           </button>
         </div>
       </header>
 
-      {/* MAIN 3-COLUMN FLOATING STUDIO BODY */}
+      {/* MAIN FLOATING STUDIO BODY (2-column wide stage for Imported Rigs, 3-column for Parametric Characters) */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
-        {/* LEFT DOCK: CHARACTER + BODY PARTS (Motion Maker Folder-Tab Style) */}
+        {/* LEFT DOCK: CHARACTER + BODY PARTS (hidden in Imported Rig mode to maximize 3D stage width) */}
+        {!isImportedGlbMode && (
         <aside
           className={`w-full lg:w-[272px] xl:w-[288px] shrink-0 lg:my-3 lg:ml-3 rounded-2xl ${EMBOSSED_PANEL_CLASS} p-3 lg:overflow-y-auto maker-scroll space-y-3.5`}
         >
@@ -2177,7 +3448,10 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                 <input
                   type="text"
                   value={charName}
-                  onChange={(e) => setCharName(e.target.value)}
+                  onChange={(e) => {
+                    setCharName(e.target.value);
+                    setDirtySinceSync(true);
+                  }}
                   placeholder="Character name…"
                   aria-label="Character name"
                   className="flex-1 min-w-0 h-8 px-2.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border-2 border-[#365B43] text-xs font-extrabold text-slate-900 dark:text-[#F7F3E9] focus:outline-none focus:border-[#F3C454]"
@@ -2207,11 +3481,20 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        recordPreChangeSnapshot(captureHistoryEntry());
                         setEditingAssetId(null);
+                        charNameRef.current = 'Custom Character';
                         setCharName('Custom Character');
+                        paintStrokesRef.current = [];
                         setPaintStrokes([]);
+                        sculptDataRef.current = null;
+                        setSculptData(null);
+                        setSculptLockedView(null);
                         setPaintRedoStack([]);
-                        updateDoc(() => createDefaultCharacterDoc(), true);
+                        setDensityRedoStack([]);
+                        const blankDoc = createDefaultCharacterDoc();
+                        docRef.current = blankDoc;
+                        setDoc(blankDoc);
                         setShowLoadMenu(false);
                         flashToast('Started fresh blank character');
                       }}
@@ -2258,254 +3541,370 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                 </div>
               )}
 
-              {/* Humanoid Body Style Switcher: Stylized (New Blueprint) vs Realistic (Classic) */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between px-0.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-[#3C5C47] dark:text-[#9CB8A5]">
-                    Body Style
-                  </span>
-                  <span className="text-[9px] font-bold text-[#3C5C47] dark:text-[#8FB29C]">
-                    {(doc.humanoidStyle ?? (doc.presetId === 'stylizedHumanoid' ? 'stylized' : 'realistic')) === 'stylized'
-                      ? 'Gentle Drape'
-                      : 'Classic'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(
-                    [
-                      { id: 'stylized', label: 'Stylized', isCustom: hasCustomStylizedDefault },
-                      { id: 'realistic', label: 'Realistic', isCustom: hasCustomRealisticDefault },
-                    ] as const
-                  ).map((st) => {
-                    const activeStyle =
-                      doc.humanoidStyle ??
-                      (doc.presetId === 'stylizedHumanoid' ? 'stylized' : 'realistic');
-                    const isSelected = activeStyle === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => {
-                          updateDoc((d) => applyHumanoidStyleToDoc(d, st.id), true);
-                          setToast(
-                            st.id === 'stylized'
-                              ? st.isCustom
-                                ? 'Switched to your saved Stylized Default silhouette'
-                                : 'Switched to Stylized silhouette'
-                              : st.isCustom
-                                ? 'Switched to your saved Realistic Default silhouette'
-                                : 'Switched to Realistic silhouette'
-                          );
-                        }}
-                        className={`py-1.5 px-2 rounded-xl text-[11px] font-black border-2 transition-colors inline-flex items-center justify-center gap-1 ${
-                          isSelected
-                            ? 'bg-[#F3C454] text-[#171C18] border-[#2F503B] shadow-sm'
-                            : 'bg-[#E6F0E4] dark:bg-[#15251B] text-slate-800 dark:text-[#CBE0D2] border-[#365B43] hover:border-[#F3C454]'
-                        }`}
-                      >
-                        <span>{st.label}</span>
-                        {st.isCustom && (
-                          <span
-                            title="Custom default saved (AI draws on this)"
-                            className="text-[10px] leading-none"
-                          >
-                            ★
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <div className="flex items-center gap-1 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveAsHumanoidStyleDefault('stylized')}
-                      title="Save current character as Stylized Default (used by Stylized presets & internal AI)"
-                      className="flex-1 min-w-0 py-1 px-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] hover:border-[#F3C454] text-[10px] font-extrabold text-[#1D8A52] dark:text-[#F3C454] truncate text-center transition-colors"
-                    >
-                      {hasCustomStylizedDefault ? '★ Update Stylized' : 'Save Stylized Def'}
-                    </button>
-                    {hasCustomStylizedDefault && (
-                      <button
-                        type="button"
-                        onClick={() => handleResetHumanoidStyleDefault('stylized')}
-                        title="Reset Stylized Default back to factory"
-                        aria-label="Reset Stylized Default to Factory"
-                        className="h-6 w-6 shrink-0 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[#3C5C47] dark:text-[#9CB8A5] hover:text-rose-500 flex items-center justify-center transition-colors"
-                      >
-                        <RotateCcw size={10} />
-                      </button>
-                    )}
+              {isImportedGlbMode && editingAsset ? (
+                <div className="space-y-2.5 pt-1">
+                  <div className="p-2.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] space-y-1">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-[#14653E] dark:text-[#4ADE80]">
+                      Imported Rigged Model
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-[#CBE0D2] truncate">
+                      {editingAsset.fileName}
+                    </div>
+                    <div className="text-[10px] font-semibold text-[#3C5C47] dark:text-[#9CB8A5]">
+                      {editingAsset.boneNames?.length ?? 0} bones · {editingAsset.animationClips.length} clips
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveAsHumanoidStyleDefault('realistic')}
-                      title="Save current character as Realistic Default (used by Realistic presets & internal AI)"
-                      className="flex-1 min-w-0 py-1 px-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] hover:border-[#F3C454] text-[10px] font-extrabold text-[#1D8A52] dark:text-[#F3C454] truncate text-center transition-colors"
-                    >
-                      {hasCustomRealisticDefault ? '★ Update Realistic' : 'Save Realistic Def'}
-                    </button>
-                    {hasCustomRealisticDefault && (
-                      <button
-                        type="button"
-                        onClick={() => handleResetHumanoidStyleDefault('realistic')}
-                        title="Reset Realistic Default back to factory"
-                        aria-label="Reset Realistic Default to Factory"
-                        className="h-6 w-6 shrink-0 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[#3C5C47] dark:text-[#9CB8A5] hover:text-rose-500 flex items-center justify-center transition-colors"
-                      >
-                        <RotateCcw size={10} />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
 
-              {/* Unified Species Preset Selector (Humans / Animals / Creatures) */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between px-0.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-[#3C5C47] dark:text-[#9CB8A5]">
-                    Species Preset
-                  </span>
-                  {hasCustomSpeciesDefault && (
-                    <span className="text-[10px] font-extrabold text-[#F3C454]">
-                      ★ Custom Saved
-                    </span>
-                  )}
-                </div>
-                <select
-                  aria-label="Species preset"
-                  value={doc.presetId}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      applyPreset(e.target.value as CharacterPresetId);
-                    }
-                  }}
-                  className="w-full h-9 px-2.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border-2 border-[#365B43] text-xs font-extrabold text-slate-900 dark:text-[#F7F3E9] focus:outline-none focus:border-[#F3C454] dark:[color-scheme:dark]"
-                >
-                  {(
-                    [
-                      { category: 'humans', label: 'Humans' },
-                      { category: 'animals', label: 'Animals' },
-                      { category: 'creatures', label: 'Creatures' },
-                    ] as const
-                  ).map(({ category, label }) => (
-                    <optgroup key={category} label={label}>
-                      {CHARACTER_PRESETS.filter((p) => p.category === category).map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {hasSavedCharacterSpeciesDefault(p.id) ? '★ ' : ''}
-                          {p.name} — {p.subtitle}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-
-                {/* Overwrite Preset Actions */}
-                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleSaveAsSpeciesDefault}
-                    title={`Overwrite and save as default for "${activeSpeciesInfo.name}"`}
-                    className="flex-1 py-1 px-2 rounded-xl bg-[#F3C454] border border-[#2F503B] text-[#171C18] text-[10px] font-extrabold hover:bg-[#F7D174] transition-colors shadow-sm truncate"
-                  >
-                    ★ Overwrite &quot;{activeSpeciesInfo.name}&quot;
-                  </button>
-                  {hasCustomSpeciesDefault && (
-                    <button
-                      type="button"
-                      onClick={handleResetSpeciesDefault}
-                      title={`Reset "${activeSpeciesInfo.name}" back to factory preset`}
-                      className="py-1 px-2 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-rose-600 dark:text-rose-400 text-[10px] font-extrabold hover:bg-rose-500/10 transition-colors shrink-0"
-                    >
-                      Reset
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5 pt-0.5">
-                  <span className="text-[10px] font-bold text-[#3C5C47] dark:text-[#9CB8A5] shrink-0">
-                    Overwrite any:
-                  </span>
-                  <select
-                    defaultValue=""
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        handleOverwritePreset(e.target.value as CharacterPresetId);
-                        e.target.value = '';
-                      }
+                    onClick={() => {
+                      recordPreChangeSnapshot(captureHistoryEntry());
+                      setEditingAssetId(null);
+                      const freshDoc = createCharacterPresetDoc('stylizedHumanoid');
+                      docRef.current = freshDoc;
+                      setDoc(freshDoc);
+                      charNameRef.current = 'New Character';
+                      setCharName('New Character');
+                      paintStrokesRef.current = [];
+                      setPaintStrokes([]);
+                      sculptDataRef.current = null;
+                      setSculptData(null);
+                      setSculptLockedView(null);
+                      setInspectorTab('body');
+                      flashToast('Started a fresh sculptable Character Maker rig');
                     }}
-                    className="flex-1 h-6 px-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[10px] font-bold text-slate-800 dark:text-[#CBE0D2]"
+                    className="w-full py-1.5 px-2.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] hover:border-[#F3C454] text-[11px] font-extrabold text-slate-800 dark:text-[#EFE9DB] text-center transition-colors"
                   >
-                    <option value="" disabled>Choose preset to overwrite...</option>
-                    {CHARACTER_PRESETS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                    + New Sculptable Character
+                  </button>
                 </div>
+              ) : (
+                <>
+                  {/* Humanoid Body Style Switcher: Stylized (New Blueprint) vs Realistic (Classic) */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-[#3C5C47] dark:text-[#9CB8A5]">
+                        Body Style
+                      </span>
+                      <span className="text-[9px] font-bold text-[#3C5C47] dark:text-[#8FB29C]">
+                        {(doc.humanoidStyle ?? (doc.presetId === 'stylizedHumanoid' ? 'stylized' : 'realistic')) === 'stylized'
+                          ? 'Gentle Drape'
+                          : 'Classic'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          { id: 'stylized', label: 'Stylized', isCustom: hasCustomStylizedDefault },
+                          { id: 'realistic', label: 'Realistic', isCustom: hasCustomRealisticDefault },
+                        ] as const
+                      ).map((st) => {
+                        const activeStyle =
+                          doc.humanoidStyle ??
+                          (doc.presetId === 'stylizedHumanoid' ? 'stylized' : 'realistic');
+                        const isSelected = activeStyle === st.id;
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => {
+                              updateDoc((d) => applyHumanoidStyleToDoc(d, st.id), true);
+                              setToast(
+                                st.id === 'stylized'
+                                  ? st.isCustom
+                                    ? 'Switched to your saved Stylized Default silhouette'
+                                    : 'Switched to Stylized silhouette'
+                                  : st.isCustom
+                                    ? 'Switched to your saved Realistic Default silhouette'
+                                    : 'Switched to Realistic silhouette'
+                              );
+                            }}
+                            className={`py-1.5 px-2 rounded-xl text-[11px] font-black border-2 transition-colors inline-flex items-center justify-center gap-1 ${
+                              isSelected
+                                ? 'bg-[#F3C454] text-[#171C18] border-[#2F503B] shadow-sm'
+                                : 'bg-[#E6F0E4] dark:bg-[#15251B] text-slate-800 dark:text-[#CBE0D2] border-[#365B43] hover:border-[#F3C454]'
+                            }`}
+                          >
+                            <span>{st.label}</span>
+                            {st.isCustom && (
+                              <span
+                                title="Custom default saved (AI draws on this)"
+                                className="text-[10px] leading-none"
+                              >
+                                ★
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div className="flex items-center gap-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveAsHumanoidStyleDefault('stylized')}
+                          title="Save current character as Stylized Default (used by Stylized presets & internal AI)"
+                          className="flex-1 min-w-0 py-1 px-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] hover:border-[#F3C454] text-[10px] font-extrabold text-[#1D8A52] dark:text-[#F3C454] truncate text-center transition-colors"
+                        >
+                          {hasCustomStylizedDefault ? '★ Update Stylized' : 'Save Stylized Def'}
+                        </button>
+                        {hasCustomStylizedDefault && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetHumanoidStyleDefault('stylized')}
+                            title="Reset Stylized Default back to factory"
+                            aria-label="Reset Stylized Default to Factory"
+                            className="h-6 w-6 shrink-0 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[#3C5C47] dark:text-[#9CB8A5] hover:text-rose-500 flex items-center justify-center transition-colors"
+                          >
+                            <RotateCcw size={10} />
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveAsHumanoidStyleDefault('realistic')}
+                          title="Save current character as Realistic Default (used by Realistic presets & internal AI)"
+                          className="flex-1 min-w-0 py-1 px-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] hover:border-[#F3C454] text-[10px] font-extrabold text-[#1D8A52] dark:text-[#F3C454] truncate text-center transition-colors"
+                        >
+                          {hasCustomRealisticDefault ? '★ Update Realistic' : 'Save Realistic Def'}
+                        </button>
+                        {hasCustomRealisticDefault && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetHumanoidStyleDefault('realistic')}
+                            title="Reset Realistic Default back to factory"
+                            aria-label="Reset Realistic Default to Factory"
+                            className="h-6 w-6 shrink-0 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[#3C5C47] dark:text-[#9CB8A5] hover:text-rose-500 flex items-center justify-center transition-colors"
+                          >
+                            <RotateCcw size={10} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Unified Species Preset Selector (Humans / Animals / Creatures) */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-[#3C5C47] dark:text-[#9CB8A5]">
+                        Species Preset
+                      </span>
+                      {hasCustomSpeciesDefault && (
+                        <span className="text-[10px] font-extrabold text-[#F3C454]">
+                          ★ Custom Saved
+                        </span>
+                      )}
+                    </div>
+                    <select
+                      aria-label="Species preset"
+                      value={doc.presetId}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          applyPreset(e.target.value as CharacterPresetId);
+                        }
+                      }}
+                      className="w-full h-9 px-2.5 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border-2 border-[#365B43] text-xs font-extrabold text-slate-900 dark:text-[#F7F3E9] focus:outline-none focus:border-[#F3C454] dark:[color-scheme:dark]"
+                    >
+                      {(
+                        [
+                          { category: 'humans', label: 'Humans' },
+                          { category: 'animals', label: 'Animals' },
+                          { category: 'creatures', label: 'Creatures' },
+                        ] as const
+                      ).map(({ category, label }) => (
+                        <optgroup key={category} label={label}>
+                          {CHARACTER_PRESETS.filter((p) => p.category === category).map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {hasSavedCharacterSpeciesDefault(p.id) ? '★ ' : ''}
+                              {p.name} — {p.subtitle}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+
+                    {/* Overwrite Preset Actions */}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleSaveAsSpeciesDefault}
+                        title={`Overwrite and save as default for "${activeSpeciesInfo.name}"`}
+                        className="flex-1 py-1 px-2 rounded-xl bg-[#F3C454] border border-[#2F503B] text-[#171C18] text-[10px] font-extrabold hover:bg-[#F7D174] transition-colors shadow-sm truncate"
+                      >
+                        ★ Overwrite &quot;{activeSpeciesInfo.name}&quot;
+                      </button>
+                      {hasCustomSpeciesDefault && (
+                        <button
+                          type="button"
+                          onClick={handleResetSpeciesDefault}
+                          title={`Reset "${activeSpeciesInfo.name}" back to factory preset`}
+                          className="py-1 px-2 rounded-xl bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-rose-600 dark:text-rose-400 text-[10px] font-extrabold hover:bg-rose-500/10 transition-colors shrink-0"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <span className="text-[10px] font-bold text-[#3C5C47] dark:text-[#9CB8A5] shrink-0">
+                        Overwrite any:
+                      </span>
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            handleOverwritePreset(e.target.value as CharacterPresetId);
+                            e.target.value = '';
+                          }
+                        }}
+                        className="flex-1 h-6 px-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[10px] font-bold text-slate-800 dark:text-[#CBE0D2]"
+                      >
+                        <option value="" disabled>Choose preset to overwrite...</option>
+                        {CHARACTER_PRESETS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* FOLDER TAB 2: BODY PARTS (hidden for imported GLB models, which use 3D Paint / Vertex Sculptor) */}
+          {!isImportedGlbMode && (
+            <div>
+              <div className="inline-block px-3 py-1 rounded-t-xl bg-[#F3C454] text-[#171C18] text-xs font-black uppercase tracking-wider border-2 border-b-0 border-[#2F503B]">
+                Body Parts
+              </div>
+              <div className="rounded-b-2xl rounded-tr-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] p-2.5">
+                <HumanoidSilhouettePicker
+                  activePart={activePart}
+                  activeExtremity={inspectorTab === 'limbs' ? selectedExtremity : null}
+                  onSelectPart={(key) => {
+                    setSelectedExtremity(null);
+                    selectBodyPart(key, true);
+                    setInspectorTab('body');
+                  }}
+                  onSelectExtremity={(extKind) => {
+                    setSelectedExtremity(extKind);
+                    setInspectorTab('limbs');
+                  }}
+                />
               </div>
             </div>
-          </div>
-
-          {/* FOLDER TAB 2: BODY PARTS */}
-          <div>
-            <div className="inline-block px-3 py-1 rounded-t-xl bg-[#F3C454] text-[#171C18] text-xs font-black uppercase tracking-wider border-2 border-b-0 border-[#2F503B]">
-              Body Parts
-            </div>
-            <div className="rounded-b-2xl rounded-tr-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] p-2.5">
-              <HumanoidSilhouettePicker
-                activePart={activePart}
-                activeExtremity={inspectorTab === 'limbs' ? selectedExtremity : null}
-                onSelectPart={(key) => {
-                  setSelectedExtremity(null);
-                  selectBodyPart(key, true);
-                  setInspectorTab('body');
-                }}
-                onSelectExtremity={(extKind) => {
-                  setSelectedExtremity(extKind);
-                  setInspectorTab('limbs');
-                }}
-              />
-            </div>
-          </div>
+          )}
         </aside>
+        )}
 
         {/* CENTER FULL-BLEED 3D STAGE (MOTION MAKER FRAMED VIEWPORT & FLOATING PILLS) */}
         <main className="flex-1 min-w-0 h-[360px] sm:h-[440px] lg:h-auto lg:min-h-0 lg:my-3 lg:mx-3 rounded-2xl overflow-hidden border-[3px] border-[#E0A82C] dark:border-[#F3C454] shadow-[0_5px_0_rgba(10,20,14,0.45)] relative flex flex-col bg-[#0E1A14]">
           <div ref={viewportRef} className="w-full h-full flex-1" />
+          <canvas
+            ref={sculptOverlayCanvasRef}
+            className="absolute inset-0 w-full h-full pointer-events-none z-10"
+          />
 
-          {/* TOP-LEFT FLOATING PILL: POSE TESTER */}
-          <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-[#15251B]/95 border-2 border-[#365B43] shadow-lg max-w-[calc(100%-1.5rem)]">
-            <span className="px-2.5 py-1 rounded-xl bg-[#F3C454] text-[#171C18] text-[11px] font-black uppercase tracking-wider">
-              Pose
-            </span>
-            {ANIM_OPTIONS.map((opt) => (
+          {/* TOP-LEFT FLOATING PILL: COMPACT POSE DROPDOWN IN SCULPT MODE, EXPANDED BAR OTHERWISE */}
+          {inspectorTab === 'meshSculpt' ? (
+            <div className="absolute top-3 left-3 z-20 flex flex-col items-start gap-2">
               <button
-                key={opt.id}
                 type="button"
-                onClick={() => setAnimMode(opt.id)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition-colors whitespace-nowrap ${
-                  animMode === opt.id
-                    ? 'bg-[#2BB673] text-white'
-                    : 'text-[#DCE8DC] hover:text-white hover:bg-[#243C2E]'
+                onClick={() => {
+                  setShowPosePopover((v) => !v);
+                  setShowViewPopover(false);
+                  setShowActionsMenu(false);
+                }}
+                aria-expanded={showPosePopover}
+                title="Switch preview pose or test blink"
+                className={`flex items-center gap-1.5 p-1 pr-2.5 rounded-2xl bg-[#15251B]/95 border-2 shadow-lg transition-colors whitespace-nowrap ${
+                  showPosePopover
+                    ? 'border-[#F3C454]'
+                    : 'border-[#365B43] hover:border-[#F3C454]/80'
                 }`}
               >
-                {opt.label}
+                <span className="px-2 py-1 rounded-xl bg-[#F3C454] text-[#171C18] text-[10.5px] font-black uppercase tracking-wider">
+                  Pose
+                </span>
+                <span className="text-[11px] font-extrabold text-[#EFE9DB]">
+                  {ANIM_OPTIONS.find((opt) => opt.id === animMode)?.label ?? 'Idle'}
+                </span>
+                <ChevronDown
+                  size={12}
+                  className={`text-[#9CB8A5] transition-transform ${showPosePopover ? 'rotate-180 text-[#F3C454]' : ''}`}
+                />
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={triggerManualBlink}
-              title="Test eyelid blink"
-              className="px-2 py-1 rounded-lg text-[11px] font-extrabold text-[#F3C454] hover:bg-[#243C2E] transition-colors inline-flex items-center gap-1 whitespace-nowrap"
-            >
-              <Eye size={11} />
-              <span>Blink</span>
-            </button>
-          </div>
+
+              {showPosePopover && (
+                <div className="w-48 p-2 rounded-2xl bg-[#15251B]/98 border-2 border-[#F3C454] shadow-2xl space-y-1.5">
+                  <div className="grid grid-cols-2 gap-1">
+                    {ANIM_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setAnimMode(opt.id);
+                          setShowPosePopover(false);
+                        }}
+                        className={`px-2 py-1.5 rounded-xl text-[11px] font-extrabold transition-colors whitespace-nowrap ${
+                          animMode === opt.id
+                            ? 'bg-[#2BB673] text-[#052010]'
+                            : 'bg-[#0F1C14] text-[#DCE8DC] hover:text-white hover:bg-[#243C2E]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="pt-1 border-t border-[#365B43]/70">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerManualBlink();
+                        setShowPosePopover(false);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[#0F1C14] hover:bg-[#243C2E] text-[11px] font-extrabold text-[#F3C454] inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <Eye size={11} />
+                      <span>Test Blink</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-[#15251B]/95 border-2 border-[#365B43] shadow-lg max-w-[calc(100%-1.5rem)]">
+              <span className="px-2.5 py-1 rounded-xl bg-[#F3C454] text-[#171C18] text-[11px] font-black uppercase tracking-wider">
+                Pose
+              </span>
+              {ANIM_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setAnimMode(opt.id)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition-colors whitespace-nowrap ${
+                    animMode === opt.id
+                      ? 'bg-[#2BB673] text-white'
+                      : 'text-[#DCE8DC] hover:text-white hover:bg-[#243C2E]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={triggerManualBlink}
+                title="Test eyelid blink"
+                className="px-2 py-1 rounded-lg text-[11px] font-extrabold text-[#F3C454] hover:bg-[#243C2E] transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <Eye size={11} />
+                <span>Blink</span>
+              </button>
+            </div>
+          )}
 
           {/* TOP-RIGHT FLOATING PILL: CAMERA ANGLES + CONTEXTUAL VIEW POPOVER */}
           <div className="absolute top-3 right-3 z-20 flex flex-col items-end gap-2">
@@ -2522,6 +3921,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                   key={cam.id}
                   type="button"
                   onClick={() => {
+                    setSculptLockedView(null);
                     setCameraPreset(cam.id);
                     setCameraNonce((n) => n + 1);
                   }}
@@ -2541,6 +3941,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                 type="button"
                 onClick={() => {
                   setShowViewPopover((v) => !v);
+                  setShowPosePopover(false);
                   setShowActionsMenu(false);
                 }}
                 className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
@@ -2555,24 +3956,80 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
               </button>
             </div>
 
+            {inspectorTab === 'meshSculpt' && !showViewPopover && (
+              <div className="flex items-center gap-1 p-1 rounded-2xl bg-[#15251B]/95 border-2 border-[#365B43] shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => setSculptClayPreview(false)}
+                  aria-pressed={!sculptClayPreview}
+                  title="Show painted textures & materials (C)"
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold transition-colors whitespace-nowrap ${
+                    !sculptClayPreview
+                      ? 'bg-[#2BB673] text-[#052010]'
+                      : 'text-[#DCE8DC] hover:text-white hover:bg-[#243C2E]'
+                  }`}
+                >
+                  Textured
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSculptClayPreview(true)}
+                  aria-pressed={sculptClayPreview}
+                  title="Preview smooth matte studio clay to inspect contours (C)"
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    sculptClayPreview
+                      ? 'bg-[#F3C454] text-[#171C18]'
+                      : 'text-[#DCE8DC] hover:text-white hover:bg-[#243C2E]'
+                  }`}
+                >
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#D9CFC1] border border-[#171C18]/45 shrink-0" />
+                  <span>Clay</span>
+                </button>
+                <div className="w-px h-4 bg-[#365B43] mx-0.5" />
+                {(
+                  [
+                    { id: 'shaded', label: 'Shaded' },
+                    { id: 'shadedWire', label: '+Wire' },
+                    { id: 'wireframe', label: 'Wire' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSculptShadingMode(opt.id)}
+                    title={`Switch mesh shading to ${opt.label} (W)`}
+                    className={`px-2 py-1 rounded-xl text-[11px] font-extrabold transition-colors whitespace-nowrap ${
+                      sculptShadingMode === opt.id
+                        ? 'bg-[#F3C454] text-[#171C18]'
+                        : 'text-[#DCE8DC] hover:text-white hover:bg-[#243C2E]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {showViewPopover && (
               <div className="w-56 p-2.5 rounded-2xl bg-[#15251B]/98 border-2 border-[#F3C454] shadow-2xl space-y-1.5 text-white">
                 <div className="text-[10px] font-black uppercase tracking-wider text-[#F3C454] px-1">
                   3D Viewport Helpers
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowPartHighlights((v) => !v)}
-                  className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center justify-between ${
-                    showPartHighlights ? 'bg-[#F3C454] text-[#171C18]' : 'bg-[#0F1C14] text-[#DCE8DC]'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Layers size={12} />
-                    <span>Segment Guides</span>
-                  </span>
-                  <span>{showPartHighlights ? 'ON' : 'OFF'}</span>
-                </button>
+                {!isImportedGlbMode && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPartHighlights((v) => !v)}
+                    className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center justify-between ${
+                      showPartHighlights ? 'bg-[#F3C454] text-[#171C18]' : 'bg-[#0F1C14] text-[#DCE8DC]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Layers size={12} />
+                      <span>Segment Guides</span>
+                    </span>
+                    <span>{showPartHighlights ? 'ON' : 'OFF'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowSkeleton((s) => !s)}
@@ -2586,19 +4043,21 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                   </span>
                   <span>{showSkeleton ? 'ON' : 'OFF'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setCrispResMode((v) => !v)}
-                  className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center justify-between ${
-                    crispResMode ? 'bg-[#2BB673] text-white' : 'bg-[#0F1C14] text-[#DCE8DC]'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Sparkles size={12} />
-                    <span>Hi-Res Clay</span>
-                  </span>
-                  <span>{crispResMode ? 'ON' : 'DRAFT'}</span>
-                </button>
+                {!isImportedGlbMode && (
+                  <button
+                    type="button"
+                    onClick={() => setCrispResMode((v) => !v)}
+                    className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center justify-between ${
+                      crispResMode ? 'bg-[#2BB673] text-white' : 'bg-[#0F1C14] text-[#DCE8DC]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Sparkles size={12} />
+                      <span>Hi-Res Clay</span>
+                    </span>
+                    <span>{crispResMode ? 'ON' : 'DRAFT'}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -2606,30 +4065,45 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
           {/* BOTTOM FLOATING CONTEXTUAL PART, HIGHLIGHT TICK & TEXTURE PILL */}
           <div className="absolute bottom-3 left-3 right-3 z-20 pointer-events-none flex items-center justify-between gap-2">
             <div className="pointer-events-auto inline-flex items-center gap-1.5 p-1.5 rounded-2xl bg-[#15251B]/95 border-2 border-[#365B43] shadow-lg">
-              <span className="px-2.5 py-1 rounded-xl bg-[#F3C454] text-[#171C18] text-[11px] font-black uppercase tracking-wider">
-                {activePartLabel}
+              <span className="px-2.5 py-1 rounded-xl bg-[#F3C454] text-[#171C18] text-[11px] font-black uppercase tracking-wider max-w-[160px] truncate">
+                {isImportedGlbMode ? charName || 'Imported Rig' : activePartLabel}
               </span>
-              <button
-                type="button"
-                onClick={() => setShowPartHighlights((v) => !v)}
-                title="Show or hide yellow body part highlight"
-                className={`px-2 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors border ${
-                  showPartHighlights
-                    ? 'bg-[#F3C454]/15 border-[#F3C454]/80 text-[#F3C454]'
-                    : 'bg-[#0F1C14]/80 border-[#365B43] text-[#9CB8A5] hover:text-white'
-                }`}
-              >
-                <span
-                  className={`w-3.5 h-3.5 rounded flex items-center justify-center border transition-colors ${
+              {!isImportedGlbMode ? (
+                <button
+                  type="button"
+                  onClick={() => setShowPartHighlights((v) => !v)}
+                  title="Show or hide yellow body part highlight"
+                  className={`px-2 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors border ${
                     showPartHighlights
-                      ? 'bg-[#F3C454] border-[#F3C454] text-[#171C18]'
-                      : 'border-[#568166] bg-transparent'
+                      ? 'bg-[#F3C454]/15 border-[#F3C454]/80 text-[#F3C454]'
+                      : 'bg-[#0F1C14]/80 border-[#365B43] text-[#9CB8A5] hover:text-white'
                   }`}
                 >
-                  {showPartHighlights && <Check size={10} strokeWidth={3.5} />}
-                </span>
-                <span>Highlight</span>
-              </button>
+                  <span
+                    className={`w-3.5 h-3.5 rounded flex items-center justify-center border transition-colors ${
+                      showPartHighlights
+                        ? 'bg-[#F3C454] border-[#F3C454] text-[#171C18]'
+                        : 'border-[#568166] bg-transparent'
+                    }`}
+                  >
+                    {showPartHighlights && <Check size={10} strokeWidth={3.5} />}
+                  </span>
+                  <span>Highlight</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowSkeleton((s) => !s)}
+                  className={`px-2 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors border ${
+                    showSkeleton
+                      ? 'bg-[#2BB673]/25 border-[#2BB673] text-[#4ADE80]'
+                      : 'bg-[#0F1C14]/80 border-[#365B43] text-[#9CB8A5] hover:text-white'
+                  }`}
+                >
+                  <Bone size={11} />
+                  <span>Bones</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={openTextureStudioForActivePart}
@@ -2648,8 +4122,19 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                 </span>
               </button>
             </div>
-            <div className="hidden md:block px-2.5 py-1 rounded-xl bg-[#15251B]/85 border border-[#365B43]/70 text-[10.5px] font-bold text-[#9CB8A5]">
-              Drag to orbit · Scroll to zoom
+            <div className="hidden md:flex items-center gap-1.5 pointer-events-auto">
+              {sculptLockedView && (
+                <button
+                  type="button"
+                  onClick={() => setSculptLockedView(null)}
+                  className="px-2.5 py-1 rounded-xl bg-[#2BB673] text-[#052010] text-[10.5px] font-black uppercase tracking-wide whitespace-nowrap"
+                >
+                  {sculptLockedView} Locked · Unlock
+                </button>
+              )}
+              <div className="px-2.5 py-1 rounded-xl bg-[#15251B]/85 border border-[#365B43]/70 text-[10.5px] font-bold text-[#9CB8A5] whitespace-nowrap">
+                Drag background to orbit · Right-drag or Shift+Drag to pan · Scroll to zoom
+              </div>
             </div>
           </div>
 
@@ -2660,11 +4145,111 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                 {spaceOrbiting
                   ? 'Orbiting camera (release Space to brush)'
                   : densityBrush.mode === 'add'
-                    ? 'Fur Density Brush (+ Add) · Hold Space to orbit · [ / ] size'
-                    : 'Fur Density Brush (- Thin) · Hold Space to orbit · [ / ] size'}
+                    ? 'Groom Brush (+ Add Fur) · Hold Space to orbit · [ / ] size'
+                    : densityBrush.mode === 'remove'
+                      ? 'Groom Brush (- Thin) · Hold Space to orbit · [ / ] size'
+                      : densityBrush.mode === 'comb'
+                        ? 'Groom Brush (Comb Flow) · Drag along direction · Hold Space to orbit'
+                        : densityBrush.mode === 'lengthen'
+                          ? 'Groom Brush (+ Puff Long) · Hold Space to orbit · [ / ] size'
+                          : densityBrush.mode === 'trim'
+                            ? 'Groom Brush (- Trim Short) · Hold Space to orbit · [ / ] size'
+                            : 'Groom Brush (Fur & Hair Markings) · Hold Space to orbit · [ / ] size'}
               </span>
             </div>
           )}
+
+          {faceSculptPinsActive &&
+            !isDensityBrushActive &&
+            inspectorTab !== 'paint' &&
+            inspectorTab !== 'meshSculpt' && (() => {
+            const activeLegendDef =
+              (hoveredLegendGroup && FACE_SCULPT_GROUPS.find((g) => g.id === hoveredLegendGroup)) ||
+              (faceSculptGroupFilter && FACE_SCULPT_GROUPS.find((g) => g.id === faceSculptGroupFilter)) ||
+              null;
+            const visibleLegendGroups = FACE_SCULPT_GROUPS.filter(
+              (g) => !(g.id === 'ears' && doc.earStyle === 'none')
+            );
+            return (
+              <>
+                <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3.5 py-1.5 rounded-xl bg-[#15251B]/95 border-2 border-[#F3C454] text-[#EFE9DB] text-[11px] font-bold shadow-lg flex items-center gap-2 whitespace-nowrap">
+                  <span>
+                    {faceSculptFeedback
+                      ? `${faceSculptFeedback.label} · ${faceSculptFeedback.hint}`
+                      : activeLegendDef
+                        ? `${activeLegendDef.label} · ${activeLegendDef.hint}`
+                        : '3D Face Sculpt Pins · Drag a pin or click a part on the left'}
+                  </span>
+                </div>
+
+                <div
+                  className="absolute top-[68px] left-3 z-20 pointer-events-auto w-[158px] p-2 rounded-xl bg-[#15251B]/92 backdrop-blur-sm border-2 border-[#365B43] shadow-lg space-y-1"
+                  aria-label="Face sculpt pin legend"
+                >
+                  <div className="flex items-center justify-between gap-1 pb-1 border-b border-[#365B43]/70">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[#9CB8A5] truncate">
+                      Face Pins
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFaceSculptGroupFilter(null)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-black transition-colors whitespace-nowrap ${
+                        faceSculptGroupFilter === null
+                          ? 'bg-[#F3C454] text-[#171C18]'
+                          : 'bg-[#0F1C14] text-[#9CB8A5] hover:text-white border border-[#365B43]'
+                      }`}
+                    >
+                      All
+                    </button>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    {visibleLegendGroups.map((group) => {
+                      const isSolo = faceSculptGroupFilter === group.id;
+                      const isDimmed = faceSculptGroupFilter !== null && !isSolo;
+                      const isHighlighted = faceSculptFeedback?.groupId === group.id;
+                      return (
+                        <button
+                          key={group.id}
+                          type="button"
+                          onClick={() =>
+                            setFaceSculptGroupFilter((prev) => (prev === group.id ? null : group.id))
+                          }
+                          onMouseEnter={() => setHoveredLegendGroup(group.id)}
+                          onMouseLeave={() =>
+                            setHoveredLegendGroup((prev) => (prev === group.id ? null : prev))
+                          }
+                          title={isSolo ? `Show all pins` : `Solo ${group.label} pin`}
+                          className={`w-full px-2 py-1 rounded-lg text-[11px] font-bold flex items-center justify-between gap-1.5 transition-colors text-left ${
+                            isSolo
+                              ? 'bg-[#244230] text-[#F3C454] border border-[#F3C454]/80'
+                              : isHighlighted
+                                ? 'bg-[#1D3526] text-white border border-[#568166]'
+                                : isDimmed
+                                  ? 'text-[#7B9885] hover:bg-[#1B2F23] hover:text-[#DCE8DC] border border-transparent'
+                                  : 'text-[#DCE8DC] hover:bg-[#1B2F23] hover:text-white border border-transparent'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/80 shadow-sm"
+                              style={{ backgroundColor: group.color }}
+                            />
+                            <span className="truncate">{group.label}</span>
+                          </span>
+                          {isSolo && (
+                            <span className="text-[9px] font-black uppercase tracking-wider text-[#F3C454] shrink-0">
+                              Solo
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
 
           {toast && (
             <div className="xl:hidden absolute top-16 left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 rounded-2xl bg-[#F3C454] border-2 border-[#2F503B] text-[#171C18] text-xs font-black shadow-xl whitespace-nowrap">
@@ -2684,119 +4269,364 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
               </span>
             </div>
 
-            {/* Top-Right Inspector Area Tabs (Always accessible: Segments, Hands & Feet, Ears & Tail, Face, Hair & Coat, Paint) */}
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
-              {(
-                [
-                  { id: 'body', label: 'Segments' },
-                  { id: 'limbs', label: 'Hands & Feet' },
-                  { id: 'extras', label: 'Ears & Tail' },
-                  { id: 'eyes', label: 'Face' },
-                  { id: 'coat', label: 'Hair & Coat' },
-                  { id: 'paint', label: 'Paint' },
-                ] as const
-              ).map((sub) => (
-                <button
-                  key={sub.id}
-                  type="button"
-                  onClick={() => setInspectorTab(sub.id)}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors whitespace-nowrap ${
-                    inspectorTab === sub.id
-                      ? 'bg-[#F3C454] text-[#171C18] border border-[#2F503B] shadow-sm'
-                      : 'text-slate-800 dark:text-[#DCE8DC] hover:bg-[#C3D8BF] dark:hover:bg-[#1B2F23]'
-                  }`}
-                >
-                  {sub.label}
-                </button>
-              ))}
-            </div>
+            {/* Top-Right Inspector Area Tabs */}
+            {isImportedGlbMode ? (
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+                {(
+                  [
+                    { id: 'meshSculpt', label: '3D Sculpt' },
+                    { id: 'paint', label: '3D Paint' },
+                    { id: 'body', label: 'Rig Tools' },
+                  ] as const
+                ).map((sub) => {
+                  const active =
+                    sub.id === 'body'
+                      ? inspectorTab !== 'paint' && inspectorTab !== 'meshSculpt'
+                      : inspectorTab === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setInspectorTab(sub.id)}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[#F3C454] text-[#171C18] border border-[#2F503B] shadow-sm'
+                          : 'text-slate-800 dark:text-[#DCE8DC] hover:bg-[#C3D8BF] dark:hover:bg-[#1B2F23]'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-1 p-1 rounded-xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { id: 'body', label: 'Segments' },
+                      { id: 'limbs', label: 'Hands/Feet' },
+                      { id: 'extras', label: 'Ears/Tail' },
+                      { id: 'meshSculpt', label: '3D Sculpt' },
+                    ] as const
+                  ).map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setInspectorTab(sub.id)}
+                      className={`py-1.5 px-1.5 rounded-lg text-[10.5px] font-black transition-colors whitespace-nowrap ${
+                        inspectorTab === sub.id
+                          ? 'bg-[#F3C454] text-[#171C18] border border-[#2F503B] shadow-sm'
+                          : 'text-slate-800 dark:text-[#DCE8DC] hover:bg-[#C3D8BF] dark:hover:bg-[#1B2F23]'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'eyes', label: 'Face' },
+                      { id: 'coat', label: 'Hair & Coat' },
+                      { id: 'paint', label: 'Paint' },
+                    ] as const
+                  ).map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setInspectorTab(sub.id)}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors whitespace-nowrap ${
+                        inspectorTab === sub.id
+                          ? 'bg-[#F3C454] text-[#171C18] border border-[#2F503B] shadow-sm'
+                          : 'text-slate-800 dark:text-[#DCE8DC] hover:bg-[#C3D8BF] dark:hover:bg-[#1B2F23]'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3.5 maker-scroll">
-            {inspectorTab === 'body' && (
-              <BodyTab
-                doc={doc}
-                ext={ext}
-                activePart={activePart}
-                activeProfile={activeProfile}
-                selectBodyPart={selectBodyPart}
-                updateDoc={updateDoc}
-                applyMuzzleUpdate={applyMuzzleUpdate}
-                renderSliderRow={renderSliderRow}
-                renderColorRow={renderColorRow}
-                renderBrowRidgeToolSection={renderBrowRidgeToolSection}
-                onReconformWardrobe={handleReconformWardrobe}
+            {inspectorTab === 'meshSculpt' ? (
+              <CharacterSculptInspector
+                interactionTool={sculptInteractionTool}
+                onChangeInteractionTool={setSculptInteractionTool}
+                workMode={sculptWorkMode}
+                onChangeWorkMode={setSculptWorkMode}
+                activeTool={sculptActiveTool}
+                onChangeTool={setSculptActiveTool}
+                brushSize={sculptBrushSize}
+                onChangeBrushSize={setSculptBrushSize}
+                brushStrength={sculptBrushStrength}
+                onChangeBrushStrength={setSculptBrushStrength}
+                mirrorX={sculptMirrorX}
+                onToggleMirrorX={() => setSculptMirrorX((v) => !v)}
+                invertBrush={sculptInvertBrush}
+                onToggleInvertBrush={() => setSculptInvertBrush((v) => !v)}
+                showVertices={sculptShowVertices}
+                onToggleShowVertices={() => setSculptShowVertices((v) => !v)}
+                shadingMode={sculptShadingMode}
+                onChangeShadingMode={setSculptShadingMode}
+                clayPreview={sculptClayPreview}
+                onToggleClayPreview={() => setSculptClayPreview((v) => !v)}
+                selectionCount={sculptSelectionCount}
+                softFalloff={sculptSoftFalloff}
+                onChangeSoftFalloff={(val) => {
+                  setSculptSoftFalloff(val);
+                  const count = studioRef.current?.sculptSession.setSoftFalloff(val);
+                  if (typeof count === 'number') setSculptSelectionCount(count);
+                }}
+                onMirrorSelection={() => {
+                  const count = studioRef.current?.sculptSession.mirrorSelection(sculptSoftFalloff) ?? 0;
+                  setSculptSelectionCount(count);
+                  flashToast(`Mirrored selection (${count.toLocaleString()} vertices)`);
+                }}
+                onInvertSelection={() => {
+                  const count = studioRef.current?.sculptSession.invertSelection(sculptSoftFalloff) ?? 0;
+                  setSculptSelectionCount(count);
+                  flashToast(`Inverted selection (${count.toLocaleString()} vertices)`);
+                }}
+                onClearSelection={() => {
+                  studioRef.current?.sculptSession.clearSelection();
+                  setSculptSelectionCount(0);
+                }}
+                partList={sculptPartList}
+                detailPartKey={sculptDetailPartKey}
+                onChangeDetailPartKey={setSculptDetailPartKey}
+                detailActive={sculptDetailActive}
+                detailTriCount={sculptDetailTriCount}
+                subdivLevel={sculptSubdivLevel}
+                hasBakedMap={Boolean(
+                  sculptData?.normalMaps && Object.keys(sculptData.normalMaps).length > 0
+                )}
+                onStartDetailSubdiv={(level) => {
+                  const res = studioRef.current?.sculptSession.startDetailSubdiv(
+                    sculptDetailPartKey,
+                    level
+                  );
+                  if (res?.ok) {
+                    setSculptSubdivLevel(level);
+                    setSculptDetailTriCount(res.triCount);
+                    setSculptDetailActive(true);
+                    setSculptSelectionCount(0);
+                    flashToast(
+                      `Subdivided "${res.partLabel}" ${level}× (${res.triCount.toLocaleString()} tris)`
+                    );
+                  } else {
+                    flashToast('No mesh part available to subdivide');
+                  }
+                }}
+                onDiscardDetail={() => {
+                  studioRef.current?.sculptSession.discardDetailSession(true);
+                  setSculptDetailActive(false);
+                  flashToast('Discarded Fine Detail copy');
+                }}
+                onBakeDetailNormal={() => {
+                  const st = studioRef.current;
+                  if (!st) return;
+                  const nextData = st.sculptSession.bakeDetailNormal(
+                    sculptDataRef.current,
+                    st.renderer
+                  );
+                  if (nextData) {
+                    setSculptDetailActive(false);
+                    applySculptDataChange(() => nextData, true, false);
+                    flashToast('Baked Fine Detail normal map onto rigged mesh');
+                  }
+                }}
+                layerVisible={sculptData?.layerVisible ?? true}
+                onToggleLayerVisible={() => {
+                  applySculptDataChange((prev) => {
+                    const base = cloneSculptAssetData(prev) ?? createEmptySculptAssetData('character');
+                    base.layerVisible = !base.layerVisible;
+                    base.updatedAt = new Date().toISOString();
+                    return base;
+                  }, true);
+                }}
+                layerStrength={sculptData?.layerStrength ?? 1}
+                onChangeLayerStrength={(val) => {
+                  applySculptDataChange(
+                    (prev) => {
+                      const base = cloneSculptAssetData(prev) ?? createEmptySculptAssetData('character');
+                      base.layerStrength = val;
+                      base.updatedAt = new Date().toISOString();
+                      return base;
+                    },
+                    { coalesceKey: 'sculptLayerStrength', coalesceWindowMs: 400 }
+                  );
+                }}
+                lockedView={sculptLockedView}
+                onSelectLockedView={handleSelectSculptLockedView}
+                hasSculptEdits={hasSculptEdits(sculptData)}
+                onResetSculpt={() => {
+                  studioRef.current?.sculptSession.discardDetailSession(true);
+                  setSculptDetailActive(false);
+                  studioRef.current?.sculptSession.clearSelection();
+                  setSculptSelectionCount(0);
+                  applySculptDataChange(() => null, true);
+                  flashToast('Reset sculpt layer (Ctrl+Z to undo)');
+                }}
               />
-            )}
-            {inspectorTab === 'limbs' && (
-              <LimbsTab
-                doc={doc}
-                ext={ext}
-                updateDoc={updateDoc}
-                renderSliderRow={renderSliderRow}
-                renderColorRow={renderColorRow}
-                previewHeldObject={previewHeldObject}
-                onTogglePreviewHeldObject={() => setPreviewHeldObject((v) => !v)}
-              />
-            )}
-            {inspectorTab === 'extras' && (
-              <ExtrasTab
-                doc={doc}
-                ext={ext}
-                updateDoc={updateDoc}
-                setInspectorTab={setInspectorTab}
-                renderSliderRow={renderSliderRow}
-                renderColorRow={renderColorRow}
-              />
-            )}
-            {inspectorTab === 'coat' && (
-              <CoatTab
-                doc={doc}
-                ext={ext}
-                updateDoc={updateDoc}
-                applyMuzzleUpdate={applyMuzzleUpdate}
-                renderSliderRow={renderSliderRow}
-                renderColorRow={renderColorRow}
-                flashToast={flashToast}
-                customHairPresets={customHairPresets}
-                customHairName={customHairName}
-                setCustomHairName={setCustomHairName}
-                saveHairOpen={saveHairOpen}
-                setSaveHairOpen={setSaveHairOpen}
-                hairEditSide={hairEditSide}
-                setHairEditSide={setHairEditSide}
-                facialHairSubTab={facialHairSubTab}
-                setFacialHairSubTab={setFacialHairSubTab}
-                mustacheEditSide={mustacheEditSide}
-                setMustacheEditSide={setMustacheEditSide}
-                densityPaintActive={densityPaintActive}
-                setDensityPaintActive={setDensityPaintActive}
-                densityPaintTool={densityPaintTool}
-                setDensityPaintTool={setDensityPaintTool}
-                densityHeatmapVisible={densityHeatmapVisible}
-                setDensityHeatmapVisible={setDensityHeatmapVisible}
-                densityBrush={densityBrush}
-                setDensityBrush={setDensityBrush}
-                densityRedoStack={densityRedoStack}
-                setDensityRedoStack={setDensityRedoStack}
-              />
-            )}
-            {inspectorTab === 'eyes' && (
-              <EyesFaceTab
-                doc={doc}
-                ext={ext}
-                updateDoc={updateDoc}
-                renderSliderRow={renderSliderRow}
-                renderColorRow={renderColorRow}
-                renderBrowRidgeToolSection={renderBrowRidgeToolSection}
-                eyeEditSide={eyeEditSide}
-                setEyeEditSide={setEyeEditSide}
-                eyebrowEditSide={eyebrowEditSide}
-                setEyebrowEditSide={setEyebrowEditSide}
-                mouthEditSide={mouthEditSide}
-                setMouthEditSide={setMouthEditSide}
-                triggerManualBlink={triggerManualBlink}
-              />
+            ) : isImportedGlbMode && editingAsset && inspectorTab !== 'paint' ? (
+              <div className="space-y-3">
+                <div className="p-3 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2">
+                  <div className="text-xs font-black text-slate-900 dark:text-[#F7F3E9]">
+                    Editing &ldquo;{editingAsset.name}&rdquo;
+                  </div>
+                  <p className="text-[11px] leading-relaxed font-semibold text-[#3C5C47] dark:text-[#9CB8A5]">
+                    This character uses a custom 3D mesh and skeleton. Sculpt proportions and fine detail right here in 3D Sculpt, brush markings in 3D Paint, or tune face bones and animations in Rig Studio.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setInspectorTab('meshSculpt')}
+                  className="w-full p-3 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] hover:border-[#F3C454] border-2 border-[#365B43] text-left space-y-1 transition-colors"
+                >
+                  <div className="text-xs font-black text-slate-900 dark:text-[#F7F3E9] flex items-center gap-1.5">
+                    <Pencil size={13} className="text-[#F3C454]" />
+                    <span>Open 3D Mesh Sculpt</span>
+                  </div>
+                  <div className="text-[10.5px] font-semibold text-[#3C5C47] dark:text-[#9CB8A5]">
+                    Grab, inflate, smooth, marquee-select vertices, and bake fine detail right here.
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setInspectorTab('paint')}
+                  className="w-full p-3 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] hover:border-[#F3C454] border-2 border-[#365B43] text-left space-y-1 transition-colors"
+                >
+                  <div className="text-xs font-black text-slate-900 dark:text-[#F7F3E9] flex items-center gap-1.5">
+                    <Paintbrush size={13} className="text-[#2BB673]" />
+                    <span>Open 3D Surface Paint</span>
+                  </div>
+                  <div className="text-[10.5px] font-semibold text-[#3C5C47] dark:text-[#9CB8A5]">
+                    Brush colors, mottling, and weathering directly onto this character.
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (dirtySinceSync) {
+                      await handleSaveCharacter({ syncStory: isAssetActiveInStory });
+                    }
+                    onClose();
+                    store.setMotionActorTarget({
+                      kind: 'customAsset',
+                      category: 'hero',
+                      assetId: editingAsset.id,
+                      label: editingAsset.name,
+                    });
+                    store.setMotionAssetId(editingAsset.id);
+                    store.setSelectedTab('motion');
+                  }}
+                  className="w-full p-3 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] hover:border-[#F3C454] border-2 border-[#365B43] text-left space-y-1 transition-colors"
+                >
+                  <div className="text-xs font-black text-slate-900 dark:text-[#F7F3E9] flex items-center gap-1.5">
+                    <Bone size={13} className="text-[#F3C454]" />
+                    <span>Face, Eyes &amp; Rig Studio</span>
+                  </div>
+                  <div className="text-[10.5px] font-semibold text-[#3C5C47] dark:text-[#9CB8A5]">
+                    Tune procedural eyes, mouth, teeth, jaw alignment, and animations.
+                  </div>
+                </button>
+              </div>
+            ) : (
+              <>
+                {inspectorTab === 'body' && (
+                  <BodyTab
+                    doc={doc}
+                    ext={ext}
+                    activePart={activePart}
+                    activeProfile={activeProfile}
+                    selectBodyPart={selectBodyPart}
+                    updateDoc={updateDoc}
+                    applyMuzzleUpdate={applyMuzzleUpdate}
+                    renderSliderRow={renderSliderRow}
+                    renderColorRow={renderColorRow}
+                    renderBrowRidgeToolSection={renderBrowRidgeToolSection}
+                    onReconformWardrobe={handleReconformWardrobe}
+                  />
+                )}
+                {inspectorTab === 'limbs' && (
+                  <LimbsTab
+                    doc={doc}
+                    ext={ext}
+                    updateDoc={updateDoc}
+                    renderSliderRow={renderSliderRow}
+                    renderColorRow={renderColorRow}
+                    previewHeldObject={previewHeldObject}
+                    onTogglePreviewHeldObject={() => setPreviewHeldObject((v) => !v)}
+                  />
+                )}
+                {inspectorTab === 'extras' && (
+                  <ExtrasTab
+                    doc={doc}
+                    ext={ext}
+                    updateDoc={updateDoc}
+                    setInspectorTab={setInspectorTab}
+                    renderSliderRow={renderSliderRow}
+                    renderColorRow={renderColorRow}
+                  />
+                )}
+                {inspectorTab === 'coat' && (
+                  <CoatTab
+                    doc={doc}
+                    ext={ext}
+                    updateDoc={updateDoc}
+                    applyMuzzleUpdate={applyMuzzleUpdate}
+                    renderSliderRow={renderSliderRow}
+                    renderColorRow={renderColorRow}
+                    flashToast={flashToast}
+                    customHairPresets={customHairPresets}
+                    customHairName={customHairName}
+                    setCustomHairName={setCustomHairName}
+                    saveHairOpen={saveHairOpen}
+                    setSaveHairOpen={setSaveHairOpen}
+                    hairEditSide={hairEditSide}
+                    setHairEditSide={setHairEditSide}
+                    facialHairSubTab={facialHairSubTab}
+                    setFacialHairSubTab={setFacialHairSubTab}
+                    mustacheEditSide={mustacheEditSide}
+                    setMustacheEditSide={setMustacheEditSide}
+                    densityPaintActive={densityPaintActive}
+                    setDensityPaintActive={setDensityPaintActive}
+                    densityPaintTool={densityPaintTool}
+                    setDensityPaintTool={setDensityPaintTool}
+                    densityHeatmapVisible={densityHeatmapVisible}
+                    setDensityHeatmapVisible={setDensityHeatmapVisible}
+                    densityBrush={densityBrush}
+                    setDensityBrush={setDensityBrush}
+                    densityRedoStack={densityRedoStack}
+                    setDensityRedoStack={setDensityRedoStack}
+                  />
+                )}
+                {inspectorTab === 'eyes' && (
+                  <EyesFaceTab
+                    doc={doc}
+                    ext={ext}
+                    updateDoc={updateDoc}
+                    renderSliderRow={renderSliderRow}
+                    renderColorRow={renderColorRow}
+                    renderBrowRidgeToolSection={renderBrowRidgeToolSection}
+                    eyeEditSide={eyeEditSide}
+                    setEyeEditSide={setEyeEditSide}
+                    eyebrowEditSide={eyebrowEditSide}
+                    setEyebrowEditSide={setEyebrowEditSide}
+                    mouthEditSide={mouthEditSide}
+                    setMouthEditSide={setMouthEditSide}
+                    triggerManualBlink={triggerManualBlink}
+                    faceSculptPinsActive={faceSculptPinsActive}
+                    setFaceSculptPinsActive={setFaceSculptPinsActive}
+                  />
+                )}
+              </>
             )}
             {inspectorTab === 'paint' && (
               <VertexPaintInspector
@@ -2808,28 +4638,26 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                 canRedo={paintRedoStack.length > 0}
                 accentColor="#2BB673"
                 onUndoStroke={() => {
-                  setPaintStrokes((prev) => {
-                    if (prev.length === 0) return prev;
-                    const popped = prev[prev.length - 1];
-                    setPaintRedoStack((r) => [...r, popped]);
-                    return prev.slice(0, -1);
-                  });
+                  const prev = paintStrokesRef.current;
+                  if (prev.length === 0) return;
+                  const popped = prev[prev.length - 1];
+                  setPaintRedoStack((r) => [...r, popped]);
+                  applyPaintStrokesChange((cur) => cur.slice(0, -1), true);
                 }}
                 onRedoStroke={() => {
-                  setPaintRedoStack((stack) => {
-                    if (stack.length === 0) return stack;
-                    const restored = stack[stack.length - 1];
-                    setPaintStrokes((prev) => [...prev, restored]);
-                    return stack.slice(0, -1);
-                  });
+                  if (paintRedoStack.length === 0) return;
+                  const restored = paintRedoStack[paintRedoStack.length - 1];
+                  setPaintRedoStack((stack) => stack.slice(0, -1));
+                  applyPaintStrokesChange((cur) => [...cur, restored], true);
                 }}
                 onClearAllPaint={() => {
-                  setPaintStrokes([]);
+                  if (paintStrokesRef.current.length === 0) return;
                   setPaintRedoStack([]);
+                  applyPaintStrokesChange(() => [], true);
                   flashToast('Cleared vertex paint');
                 }}
                 onAutoDapple={() => {
-                  const root = studioRef.current?.built?.root;
+                  const root = studioRef.current?.built?.root ?? studioRef.current?.importedInstance?.group;
                   if (!root) return;
                   const stroke = generateOrganicDappleStroke(
                     root,
@@ -2837,8 +4665,8 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                     Math.floor(Math.random() * 900000) + 100
                   );
                   if (stroke) {
-                    setPaintStrokes((prev) => [...prev, stroke]);
                     setPaintRedoStack([]);
+                    applyPaintStrokesChange((cur) => [...cur, stroke], true);
                     flashToast('Applied organic paint mottling');
                   }
                 }}
@@ -2887,27 +4715,41 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
         partLabel={String(activePart).toUpperCase()}
         settings={textureSettings}
         onChange={(next) => {
+          recordPreChangeSnapshot(captureHistoryEntry(), 'textureModal:edit', 450);
           const prevColor = textureSettingsRef.current.color;
           textureDirtyRef.current = true;
           textureSettingsRef.current = next;
           setTextureSettings(next);
+          setDirtySinceSync(true);
           if (next.color !== prevColor && /^#[0-9a-fA-F]{6}$/.test(next.color)) {
             if (activePart === 'muzzle') {
-              applyMuzzleUpdate((m) => ({ ...m, color: next.color }));
+              applyDocChange((d) => {
+                const nextMuzzle = { ...resolveCharacterExtras(d).muzzle, color: next.color };
+                return {
+                  ...d,
+                  muzzle: nextMuzzle,
+                  snoutLength: nextMuzzle.preset === 'none' ? 0 : nextMuzzle.length,
+                  snoutWidth: nextMuzzle.segments[2].rx,
+                  snoutColor: nextMuzzle.color,
+                };
+              }, { recordHistory: false });
             } else {
-              updateDoc((prev) =>
-                setLimbProfile(prev, activePart, (p) => ({ ...p, color: next.color }))
+              applyDocChange(
+                (prev) => setLimbProfile(prev, activePart, (p) => ({ ...p, color: next.color })),
+                { recordHistory: false }
               );
             }
           }
         }}
         onApplyToAllParts={(next) => {
+          recordPreChangeSnapshot(captureHistoryEntry());
           textureDirtyRef.current = true;
           textureSettingsRef.current = next;
           setTextureSettings(next);
+          setDirtySinceSync(true);
           if (/^#[0-9a-fA-F]{6}$/.test(next.color)) {
             const col = next.color;
-            updateDoc((prev) => applyMainBodyColor(prev, col), true);
+            applyDocChange((prev) => applyMainBodyColor(prev, col), { recordHistory: false });
           }
         }}
         onClose={() => setTextureModalOpen(false)}

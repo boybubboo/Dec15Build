@@ -26,6 +26,7 @@ import type {
   StoryAnimationFormatBadge,
   StoryAnimationLayer,
   StoryAnimLayerMask,
+  StoryAttachJoint,
   StoryBeatMarker,
   StoryCameraItem,
   StoryCameraLookCue,
@@ -70,6 +71,7 @@ import {
 } from './rightPanel/StoryRightMediaAndFaceSection';
 import { StoryRightPuppetPartSection } from './rightPanel/StoryRightPuppetPartSection';
 import { StoryRightRenderSection } from './rightPanel/StoryRightRenderSection';
+import { StoryRightSkyAtmosphereSection } from './rightPanel/StoryRightSkyAtmosphereSection';
 import type {
   StoryRenderExportSettings,
   StoryRenderProgress,
@@ -144,7 +146,8 @@ interface StoryRightPanelProps {
     charId: string,
     side: 'left' | 'right',
     pose: Partial<StoryHandPose>,
-    mirrorOpposite?: boolean
+    mirrorOpposite?: boolean,
+    options?: { forceKey?: boolean; ignoreSymmetry?: boolean }
   ) => void;
   onUpdateVisemeOverride: (visemeId: string, patch: Partial<MouthShape>) => void;
   onResetVisemeOverride: (visemeId: string) => void;
@@ -190,6 +193,27 @@ interface StoryRightPanelProps {
     wordId: string,
     chipId: string
   ) => void;
+  onKeyAttachObject?: (
+    itemId: string,
+    parentItemId: string,
+    attachJoint: StoryAttachJoint,
+    fitOverride?: {
+      localPosition?: [number, number, number];
+      localRotationDeg?: [number, number, number];
+      scale?: [number, number, number];
+    }
+  ) => void;
+  onDetachObjectAtPlayhead?: (itemId: string, opts?: { withPhysicsThrow?: boolean }) => void;
+  onUpdateAttachmentOffset?: (
+    itemId: string,
+    patch: {
+      localPosition?: [number, number, number];
+      localRotationDeg?: [number, number, number];
+      scale?: [number, number, number];
+    }
+  ) => void;
+  onDeleteAttachmentKey?: (itemId: string, attachKeyId: string) => void;
+  onKeyItemTransform?: (itemId: string) => void;
   onBakePropPhysics: (itemId: string) => void;
   onSmoothItemPath: (itemId: string, strength: number) => void;
   onUpdateMotionStep: (
@@ -327,6 +351,7 @@ interface StoryRightPanelProps {
   onSavedMixedMotion?: (preset: CustomMotionPreset) => void;
   onAddMixedToTimeline?: (charId: string, preset: CustomMotionPreset) => void;
   onOpenFullVisualBrowser?: () => void;
+  onOpenCinemaRender?: () => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -374,6 +399,11 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onResetTimelineChipShape,
   onSplitTimelineChip,
   onDeleteTimelineChip,
+  onKeyAttachObject,
+  onDetachObjectAtPlayhead,
+  onUpdateAttachmentOffset,
+  onDeleteAttachmentKey,
+  onKeyItemTransform,
   onBakePropPhysics,
   onSmoothItemPath,
   onUpdateMotionStep,
@@ -419,6 +449,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onDoneEditingSpringBone,
   onUpdateLook,
   onApplyCinemaPreset,
+  onOpenCinemaRender,
   onOpenFullVisualBrowser,
   renderExportSettings,
   stillPreview,
@@ -559,6 +590,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
     Boolean(activeCharacter) &&
     resolvedContext?.kind !== 'viseme' &&
     resolvedContext?.kind !== 'voiceStudio' &&
+    resolvedContext?.kind !== 'skyAtmosphere' &&
     resolvedContext?.kind !== 'renderSettings';
 
   const contextHeaderLabel = useMemo((): { name: string; type: string } => {
@@ -649,6 +681,8 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
         const chain = targetChar?.springBoneChains?.find((c) => c.id === resolvedContext.chainId);
         return { name: chain?.name ?? 'Spring Chain', type: 'Spring Bone' };
       }
+      case 'skyAtmosphere':
+        return { name: 'Sky & Atmosphere', type: 'Environment' };
       case 'renderSettings':
         return { name: 'Render Studio', type: 'Cinema Render' };
       default:
@@ -723,12 +757,19 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
                 <StoryRightSceneItemSection
                   sceneState={sceneState}
                   sceneItem={sceneItem}
+                  playhead={playhead}
                   characters={characters}
                   nonAudioTargets={nonAudioTargets}
                   audioClips={audioClips}
                   smoothStrength={smoothStrength}
                   onChangeSmoothStrength={setSmoothStrength}
                   onUpdateSceneItem={onUpdateSceneItem}
+                  onKeyAttachObject={onKeyAttachObject}
+                  onDetachObjectAtPlayhead={onDetachObjectAtPlayhead}
+                  onUpdateAttachmentOffset={onUpdateAttachmentOffset}
+                  onDeleteAttachmentKey={onDeleteAttachmentKey}
+                  onKeyItemTransform={onKeyItemTransform}
+                  onJumpToTime={onJumpToTime}
                   onSelectCharacterExpression={onSelectCharacterExpression}
                   onResetFaceToNeutral={onResetFaceToNeutral}
                   onSelectPuppetPart={onSelectPuppetPart}
@@ -1024,6 +1065,15 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             />
           );
         })()}
+        {!faceStudioActive &&
+          resolvedContext?.kind === 'skyAtmosphere' &&
+          onUpdateLook && (
+            <StoryRightSkyAtmosphereSection
+              sceneState={sceneState}
+              onUpdateLook={onUpdateLook}
+              onOpenCinemaRender={onOpenCinemaRender}
+            />
+          )}
         {!faceStudioActive &&
           resolvedContext?.kind === 'renderSettings' &&
           onUpdateLook &&

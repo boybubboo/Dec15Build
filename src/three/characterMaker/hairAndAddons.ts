@@ -11,6 +11,7 @@ import type { HeadHairSpatialContext, ResolvedCharacterExtras } from './types';
 import { applyDetailMaterialSpec, createClayMaterial } from './materials';
 import { hashInt01, mergeVertexColoredGeometries, paintGeometryGradient } from './surfaceCoat';
 import { buildClassicGlassesGroup } from './addonBuilder';
+import { evaluateFurColorMarkingAt } from '../rendering/furDensityPainter';
 
 /**
  * Collapses dozens of individual hair lock/puff/curl meshes into 1 merged Mesh per material
@@ -1548,6 +1549,52 @@ export function buildLayeredHairGroup(
   }
 
   bakeHairGroupByMaterial(scaleGroup);
+
+  // Apply any painted 3D grooming color markings / highlight streaks onto sculpted head hair locks
+  const groomStrokes = doc.surfaceCoat?.furDensityStrokes;
+  if (groomStrokes && groomStrokes.some((s) => s.kind === 'color')) {
+    rootGroup.updateMatrixWorld(true);
+    const headBasePos = spatial?.headBonePos;
+    const vTmp = new THREE.Vector3();
+    scaleGroup.traverse((child) => {
+      const m = child as THREE.Mesh;
+      if (!m.isMesh || !m.geometry) return;
+      const pos = m.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (!pos || pos.count === 0) return;
+      let col = m.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
+      if (!col) {
+        const arr = new Float32Array(pos.count * 3);
+        arr.fill(1);
+        col = new THREE.BufferAttribute(arr, 3);
+        m.geometry.setAttribute('color', col);
+      }
+      let touched = false;
+      for (let i = 0; i < pos.count; i++) {
+        vTmp.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+        if (headBasePos) vTmp.add(headBasePos);
+        const hit = evaluateFurColorMarkingAt(vTmp.x, vTmp.y, vTmp.z, groomStrokes);
+        if (hit && hit.weight > 0.01) {
+          const w = hit.weight;
+          col.setXYZ(
+            i,
+            col.getX(i) * (1 - w) + hit.r * w,
+            col.getY(i) * (1 - w) + hit.g * w,
+            col.getZ(i) * (1 - w) + hit.b * w
+          );
+          touched = true;
+        }
+      }
+      if (touched) {
+        col.needsUpdate = true;
+        const mat = m.material as THREE.MeshStandardMaterial;
+        if (mat && !mat.vertexColors) {
+          mat.vertexColors = true;
+          mat.needsUpdate = true;
+        }
+      }
+    });
+  }
+
   return rootGroup;
 }
 

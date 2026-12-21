@@ -29,15 +29,29 @@ export interface DressPanelProps {
 const FABRIC_CHOICES: GarmentMaterialKind[] = ['cotton', 'wool', 'leather', 'velvet'];
 
 const FRIENDLY_ITEM_NAMES: Partial<Record<GarmentKind, string>> = {
-  tshirt: 'Shirt',
+  tshirt: 'T-Shirt',
+  longSleeveShirt: 'Long Sleeve',
+  vest: 'Vest',
+  jacket: 'Jacket',
+  tunic: 'Tunic',
+  dress: 'Dress',
   pants: 'Pants',
-  leatherGloves: 'Gloves',
+  shorts: 'Shorts',
+  skirt: 'Skirt',
+  leatherGloves: 'Leather Gloves',
+  gardenGloves: 'Garden Gloves',
   socks: 'Socks',
   shoes: 'Shoes',
+  boots: 'Boots',
+  sandals: 'Sandals',
   baseballCap: 'Baseball Cap',
   wideBrimHat: 'Wide Hat',
+  fedora: 'Fedora',
+  wizardHat: 'Wizard Hat',
+  thinCrown: 'Crown',
   scarf: 'Scarf',
   belt: 'Belt',
+  drapedCape: 'Draped Cape',
 };
 
 function getWornEntry(
@@ -380,20 +394,54 @@ export const DressPanel: React.FC<DressPanelProps> = ({
                 {slot === 'bottom' && (
                   <>
                     {renderSliderRow(
-                      'Pant Length (Shorts ↔ Full)',
+                      spec.kind === 'skirt' ? 'Skirt Length' : 'Pant Length (Shorts ↔ Full)',
                       spec.hemLength,
                       0.15,
                       1.0,
                       0.05,
                       (val) => updateSlotTailoring(slot, { hemLength: val })
                     )}
-                    {renderSliderRow(
-                      'Ankle Taper',
-                      spec.legTaper,
-                      0,
-                      1.0,
-                      0.05,
-                      (val) => updateSlotTailoring(slot, { legTaper: val })
+                    {spec.kind === 'skirt' ? (
+                      <>
+                        {renderSliderRow(
+                          'Skirt Flare',
+                          spec.hemFlare,
+                          0.0,
+                          1.1,
+                          0.05,
+                          (val) => updateSlotTailoring(slot, { hemFlare: val })
+                        )}
+                        {renderSliderRow(
+                          'Pleat Wave',
+                          spec.drapeWave,
+                          0,
+                          1.0,
+                          0.05,
+                          (val) => updateSlotTailoring(slot, { drapeWave: val })
+                        )}
+                      </>
+                    ) : (
+                      renderSliderRow(
+                        'Ankle Taper',
+                        spec.legTaper,
+                        0,
+                        1.0,
+                        0.05,
+                        (val) => updateSlotTailoring(slot, { legTaper: val })
+                      )
+                    )}
+                    {doc.tailStyle !== 'none' && (
+                      <label className="flex items-center justify-between text-[11px] font-bold pt-0.5 cursor-pointer">
+                        <span>Tail Opening Cutout</span>
+                        <input
+                          type="checkbox"
+                          checked={spec.tailCutout !== false}
+                          onChange={(e) =>
+                            updateSlotTailoring(slot, { tailCutout: e.target.checked }, true)
+                          }
+                          className="accent-[#F3C454] w-3.5 h-3.5"
+                        />
+                      </label>
                     )}
                   </>
                 )}
@@ -463,6 +511,14 @@ export const DressPanel: React.FC<DressPanelProps> = ({
                       0.003,
                       (val) => updateSlotTailoring(slot, { hatSitHeight: val }),
                       'm'
+                    )}
+                    {renderSliderRow(
+                      'Animal Ear Clearance (Snug ↔ Perched)',
+                      spec.hatEarClearance ?? 0,
+                      0,
+                      1.0,
+                      0.05,
+                      (val) => updateSlotTailoring(slot, { hatEarClearance: val })
                     )}
                     <div className="space-y-1 pt-0.5">
                       <div className="flex items-center justify-between gap-1">
@@ -575,6 +631,35 @@ export const DressPanel: React.FC<DressPanelProps> = ({
                     (val) => updateSlotTailoring(slot, { beltThickness: val })
                   )}
 
+                {slot === 'back' && (
+                  <>
+                    {renderSliderRow(
+                      'Cape Length (Short ↔ Full)',
+                      spec.hemLength,
+                      0.2,
+                      1.05,
+                      0.05,
+                      (val) => updateSlotTailoring(slot, { hemLength: val })
+                    )}
+                    {renderSliderRow(
+                      'Cape Flare',
+                      spec.hemFlare,
+                      0.0,
+                      1.1,
+                      0.05,
+                      (val) => updateSlotTailoring(slot, { hemFlare: val })
+                    )}
+                    {renderSliderRow(
+                      'Drape Folds',
+                      spec.drapeWave,
+                      0,
+                      1.0,
+                      0.05,
+                      (val) => updateSlotTailoring(slot, { drapeWave: val })
+                    )}
+                  </>
+                )}
+
                 {/* Colors */}
                 <div className="pt-1 border-t border-[#365B43]/50 space-y-1.5">
                   {renderColorRow('Main Color', spec.primaryColor, (hex) =>
@@ -615,6 +700,37 @@ export const DressPanel: React.FC<DressPanelProps> = ({
             );
           })}
         </div>
+      )}
+
+      {/* Animal-Aware Fur Tucking Toggle (when character wears fur coat + clothes) */}
+      {doc.surfaceCoat?.mode?.startsWith('fur') && (
+        <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[#E6F0E4] dark:bg-[#16271D] border border-[#365B43] text-[10.5px] font-bold cursor-pointer">
+          <span className="text-[#171C18] dark:text-[#CBE0D2]">Auto-Tuck Fur Under Clothes</span>
+          <input
+            type="checkbox"
+            checked={doc.surfaceCoat.autoTuckUnderClothing !== false}
+            onChange={(e) =>
+              updateDoc(
+                (d) => ({
+                  ...d,
+                  surfaceCoat: {
+                    ...(d.surfaceCoat ?? {
+                      mode: 'furShort',
+                      intensity: 0.72,
+                      density: 1.0,
+                      scaleSize: 1.0,
+                      clumpiness: 0.52,
+                      tipColor: '#FFF7E8',
+                    }),
+                    autoTuckUnderClothing: e.target.checked,
+                  },
+                }),
+                true
+              )
+            }
+            className="accent-[#F3C454] w-3.5 h-3.5"
+          />
+        </label>
       )}
 
       {/* Subtle Reconform Hint */}

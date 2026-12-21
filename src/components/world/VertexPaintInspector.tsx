@@ -174,7 +174,7 @@ export const VertexPaintInspector: React.FC<VertexPaintInspectorProps> = ({
           </div>
         </div>
         <p className="text-[10px] text-[#3C5C47] dark:text-[#9CB0A3] leading-snug">
-          Drag directly on the 3D model to paint. Hold <strong className="text-[#171C18] dark:text-[#EFE9DB]">Space</strong> or right-drag to orbit · <strong className="text-[#171C18] dark:text-[#EFE9DB]">[ / ]</strong> resizes brush · {strokeCount} stroke{strokeCount === 1 ? '' : 's'}
+          Drag model to paint · Drag empty background or <strong className="text-[#171C18] dark:text-[#EFE9DB]">Space</strong> to orbit · Right-drag or <strong className="text-[#171C18] dark:text-[#EFE9DB]">Shift+Drag</strong> to pan · <strong className="text-[#171C18] dark:text-[#EFE9DB]">[ / ]</strong> size · {strokeCount} stroke{strokeCount === 1 ? '' : 's'}
         </p>
       </div>
 

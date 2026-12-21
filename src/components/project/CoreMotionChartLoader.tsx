@@ -4,12 +4,15 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderOpen,
   Maximize2,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Upload,
   X,
 } from 'lucide-react';
@@ -223,6 +226,7 @@ export const CoreMotionChartLoader: React.FC<CoreMotionChartLoaderProps> = ({
   const [newlyFilledSlotIds, setNewlyFilledSlotIds] = useState<string[]>([]);
   const [reviewNewOnly, setReviewNewOnly] = useState(false);
   const [extraCategoryFilter, setExtraCategoryFilter] = useState<'all' | CoreMotionCategoryId>('all');
+  const [showArchivedExtras, setShowArchivedExtras] = useState(false);
   const [previewExtraId, setPreviewExtraId] = useState<string | null>(null);
   const [aiSortProgress, setAiSortProgress] = useState<{ done: number; total: number } | null>(null);
 
@@ -319,14 +323,22 @@ export const CoreMotionChartLoader: React.FC<CoreMotionChartLoaderProps> = ({
     });
   }, [bindings, category, customLibrary, newlyFilledSlotIds, query, reviewNewOnly, sourceFilter]);
 
+  const archivedExtrasCount = useMemo(
+    () => extraMotions.filter((p) => Boolean(p.isArchived)).length,
+    [extraMotions]
+  );
+
   const categorizedExtras = useMemo(
     () =>
-      extraMotions.map((p) =>
-        p.aiCatalogedAt && p.coreCategory && p.aiActionRole
-          ? p
-          : classifyMotionPresetDeterministically(p)
-      ),
-    [extraMotions]
+      extraMotions
+        .filter((p) => showArchivedExtras || !p.isArchived)
+        .map((p) =>
+          p.aiCatalogedAt && p.coreCategory && p.aiActionRole
+            ? p
+            : classifyMotionPresetDeterministically(p)
+        )
+        .sort((a, b) => Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite))),
+    [extraMotions, showArchivedExtras]
   );
 
   const extraCategoryCounts = useMemo(() => {
@@ -1288,37 +1300,53 @@ export const CoreMotionChartLoader: React.FC<CoreMotionChartLoaderProps> = ({
                 </div>
               </div>
 
-              {categorizedExtras.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 maker-scroll">
-                  <button
-                    type="button"
-                    onClick={() => setExtraCategoryFilter('all')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                      extraCategoryFilter === 'all'
-                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                        : 'bg-slate-100 dark:bg-[#1C202C] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-[#252B3B]'
-                    }`}
-                  >
-                    All ({categorizedExtras.length})
-                  </button>
-                  {CORE_MOTION_CATEGORIES.filter((c) => extraCategoryCounts[c.id] > 0).map(
-                    (catMeta) => {
-                      const active = extraCategoryFilter === catMeta.id;
-                      return (
-                        <button
-                          key={catMeta.id}
-                          type="button"
-                          onClick={() => setExtraCategoryFilter(catMeta.id)}
-                          className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                            active
-                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                              : 'bg-slate-100 dark:bg-[#1C202C] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-[#252B3B]'
-                          }`}
-                        >
-                          {catMeta.shortLabel} ({extraCategoryCounts[catMeta.id]})
-                        </button>
-                      );
-                    }
+              {(categorizedExtras.length > 0 || archivedExtrasCount > 0) && (
+                <div className="flex items-center justify-between gap-2 overflow-x-auto pb-1 maker-scroll">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setExtraCategoryFilter('all')}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        extraCategoryFilter === 'all'
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'bg-slate-100 dark:bg-[#1C202C] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-[#252B3B]'
+                      }`}
+                    >
+                      All ({categorizedExtras.length})
+                    </button>
+                    {CORE_MOTION_CATEGORIES.filter((c) => extraCategoryCounts[c.id] > 0).map(
+                      (catMeta) => {
+                        const active = extraCategoryFilter === catMeta.id;
+                        return (
+                          <button
+                            key={catMeta.id}
+                            type="button"
+                            onClick={() => setExtraCategoryFilter(catMeta.id)}
+                            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                              active
+                                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                                : 'bg-slate-100 dark:bg-[#1C202C] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-[#252B3B]'
+                            }`}
+                          >
+                            {catMeta.shortLabel} ({extraCategoryCounts[catMeta.id]})
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                  {archivedExtrasCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowArchivedExtras((v) => !v)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                        showArchivedExtras
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'bg-slate-100 dark:bg-[#1C202C] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-[#252B3B]'
+                      }`}
+                    >
+                      {showArchivedExtras ? <Eye size={11} /> : <EyeOff size={11} />}
+                      <span>Hidden ({archivedExtrasCount})</span>
+                    </button>
                   )}
                 </div>
               )}
@@ -1404,26 +1432,76 @@ export const CoreMotionChartLoader: React.FC<CoreMotionChartLoaderProps> = ({
                             <td className="py-2.5 pr-3 align-top text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                               {(preset.duration > 0 ? preset.duration : 0).toFixed(1)}s ·{' '}
                               {preset.loop ? 'Loop' : 'One-shot'}
+                              {preset.isArchived ? ' · Hidden' : ''}
                             </td>
                             <td
                               className="py-2.5 text-right align-top"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <select
-                                defaultValue=""
-                                onChange={(e) => {
-                                  const nextSlot = e.target.value;
-                                  if (nextSlot) handleBindExistingPreset(nextSlot, preset.id);
-                                }}
-                                className="px-2 py-1 rounded-md bg-white dark:bg-[#1E2332] border border-slate-200 dark:border-white/[0.1] text-xs text-slate-700 dark:text-slate-200 max-w-[180px]"
-                              >
-                                <option value="">Bind to slot…</option>
-                                {CORE_MOTION_MANIFEST.map((entry) => (
-                                  <option key={entry.id} value={entry.id}>
-                                    {entry.label}
-                                  </option>
-                                ))}
-                              </select>
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    store.updateMotionPresetMeta(preset.id, {
+                                      isFavorite: !preset.isFavorite,
+                                    })
+                                  }
+                                  aria-label={
+                                    preset.isFavorite ? `Unstar ${preset.name}` : `Star ${preset.name}`
+                                  }
+                                  aria-pressed={Boolean(preset.isFavorite)}
+                                  title={preset.isFavorite ? 'Unstar clip' : 'Star go-to clip'}
+                                  className={`p-1 rounded-md transition-colors ${
+                                    preset.isFavorite
+                                      ? 'text-amber-500 hover:bg-amber-500/15'
+                                      : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  <Star
+                                    size={12}
+                                    className={preset.isFavorite ? 'fill-current' : undefined}
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    store.updateMotionPresetMeta(preset.id, {
+                                      isArchived: !preset.isArchived,
+                                    })
+                                  }
+                                  aria-label={
+                                    preset.isArchived ? `Restore ${preset.name}` : `Hide ${preset.name}`
+                                  }
+                                  aria-pressed={Boolean(preset.isArchived)}
+                                  title={
+                                    preset.isArchived
+                                      ? 'Restore clip to active library'
+                                      : 'Hide clip from dropdowns & AI Storyboarder'
+                                  }
+                                  className={`p-1 rounded-md transition-colors ${
+                                    preset.isArchived
+                                      ? 'text-slate-700 dark:text-slate-200 bg-slate-200/70 dark:bg-white/[0.1] hover:text-emerald-600'
+                                      : 'text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  {preset.isArchived ? <Eye size={12} /> : <EyeOff size={12} />}
+                                </button>
+                                <select
+                                  defaultValue=""
+                                  onChange={(e) => {
+                                    const nextSlot = e.target.value;
+                                    if (nextSlot) handleBindExistingPreset(nextSlot, preset.id);
+                                  }}
+                                  className="px-2 py-1 rounded-md bg-white dark:bg-[#1E2332] border border-slate-200 dark:border-white/[0.1] text-xs text-slate-700 dark:text-slate-200 max-w-[165px]"
+                                >
+                                  <option value="">Bind to slot…</option>
+                                  {CORE_MOTION_MANIFEST.map((entry) => (
+                                    <option key={entry.id} value={entry.id}>
+                                      {entry.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
                             </td>
                           </tr>
                           {isPreviewOpen && (

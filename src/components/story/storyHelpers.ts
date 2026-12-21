@@ -11,6 +11,7 @@ import {
   type StoryAnimationFormatBadge,
   type StoryAspectPresetId,
   type StoryAttachJoint,
+  type StoryAttachmentKeyframe,
   type StoryCinemaPresetId,
   type StoryCinemaRenderSettings,
   type StoryFps,
@@ -21,6 +22,7 @@ import {
   type StoryMotionChainStep,
   type StoryMotionStretchMode,
   type StoryPropPhysicsSettings,
+  type StorySkyMoodId,
   type StoryPuppetJointPose,
   type StoryPuppetPartId,
   type StorySceneItem,
@@ -116,6 +118,7 @@ export type StoryModifyContext =
   | { kind: 'animLayer'; itemId: string; layerId: string }
   | { kind: 'storyboardShot'; shotId: string }
   | { kind: 'springBoneChain'; itemId: string; chainId: string }
+  | { kind: 'skyAtmosphere' }
   | { kind: 'renderSettings' }
   | null;
 
@@ -552,15 +555,96 @@ export const EMPTY_PUPPET_JOINT_POSE: StoryPuppetJointPose = {
   offsetZ: 0,
 };
 
-export const STORY_ATTACH_JOINTS: { id: StoryAttachJoint; label: string; role?: RigBoneRole }[] = [
-  { id: 'root', label: 'Character Root' },
-  { id: 'head', label: 'Head', role: 'head' },
-  { id: 'torso', label: 'Torso / Chest', role: 'chest' },
-  { id: 'rightHand', label: 'Right Hand', role: 'rightHand' },
-  { id: 'leftHand', label: 'Left Hand', role: 'leftHand' },
-  { id: 'rightArm', label: 'Right Forearm', role: 'rightLowerArm' },
-  { id: 'leftArm', label: 'Left Forearm', role: 'leftLowerArm' },
+export const STORY_ATTACH_JOINTS: {
+  id: StoryAttachJoint;
+  label: string;
+  shortLabel: string;
+  role?: RigBoneRole;
+  defaultOffset?: [number, number, number];
+}[] = [
+  { id: 'rightHand', label: 'Right Hand (Grip)', shortLabel: 'R. Hand', role: 'rightHand', defaultOffset: [0, 0, 0] },
+  { id: 'leftHand', label: 'Left Hand (Grip)', shortLabel: 'L. Hand', role: 'leftHand', defaultOffset: [0, 0, 0] },
+  { id: 'head', label: 'Head / Crown', shortLabel: 'Head', role: 'head', defaultOffset: [0, 0.14, 0] },
+  { id: 'neck', label: 'Neck / Collar', shortLabel: 'Neck', role: 'neck', defaultOffset: [0, 0, 0.04] },
+  { id: 'back', label: 'Back (Pack / Cape)', shortLabel: 'Back', role: 'chest', defaultOffset: [0, 0.02, -0.18] },
+  { id: 'torso', label: 'Chest / Front Torso', shortLabel: 'Chest', role: 'chest', defaultOffset: [0, 0, 0.14] },
+  { id: 'hips', label: 'Waist / Hips', shortLabel: 'Waist', role: 'hips', defaultOffset: [0.16, 0, 0.04] },
+  { id: 'rightShoulder', label: 'Right Shoulder', shortLabel: 'R. Shoulder', role: 'rightShoulder', defaultOffset: [0, 0.08, 0] },
+  { id: 'leftShoulder', label: 'Left Shoulder', shortLabel: 'L. Shoulder', role: 'leftShoulder', defaultOffset: [0, 0.08, 0] },
+  { id: 'rightArm', label: 'Right Forearm / Wrist', shortLabel: 'R. Arm', role: 'rightLowerArm', defaultOffset: [0, 0, 0] },
+  { id: 'leftArm', label: 'Left Forearm / Wrist', shortLabel: 'L. Arm', role: 'leftLowerArm', defaultOffset: [0, 0, 0] },
+  { id: 'rightLeg', label: 'Right Thigh / Leg', shortLabel: 'R. Leg', role: 'rightUpperLeg', defaultOffset: [0.08, 0, 0] },
+  { id: 'leftLeg', label: 'Left Thigh / Leg', shortLabel: 'L. Leg', role: 'leftUpperLeg', defaultOffset: [-0.08, 0, 0] },
+  { id: 'rightFoot', label: 'Right Foot / Ankle', shortLabel: 'R. Foot', role: 'rightFoot', defaultOffset: [0, 0, 0] },
+  { id: 'leftFoot', label: 'Left Foot / Ankle', shortLabel: 'L. Foot', role: 'leftFoot', defaultOffset: [0, 0, 0] },
+  { id: 'root', label: 'Character Root', shortLabel: 'Root', defaultOffset: [0, 0, 0] },
 ];
+
+export interface EvaluatedItemAttachment {
+  parentItemId: string | null;
+  attachJoint: StoryAttachJoint;
+  localPosition?: [number, number, number];
+  localRotationDeg?: [number, number, number];
+  scale?: [number, number, number];
+  activeKey: StoryAttachmentKeyframe | null;
+  isKeyed: boolean;
+}
+
+/**
+ * Resolves whether an object is attached to a character bone or free in world space
+ * at a given normalized playhead time, supporting timeline-keyframed Attach & Detach.
+ */
+export function evaluateItemAttachmentAtTime(
+  item: StorySceneItem,
+  timeNorm: number
+): EvaluatedItemAttachment {
+  const keys = item.attachmentKeys;
+  if (keys && keys.length > 0) {
+    const sorted = [...keys].sort((a, b) => a.time - b.time);
+    let active: StoryAttachmentKeyframe | null = null;
+    for (let i = 0; i < sorted.length; i++) {
+      if (sorted[i].time <= timeNorm + 0.0005) {
+        active = sorted[i];
+      } else {
+        break;
+      }
+    }
+    if (active) {
+      return {
+        parentItemId: active.parentItemId ?? null,
+        attachJoint: active.attachJoint ?? item.attachJoint ?? 'rightHand',
+        localPosition: active.localPosition,
+        localRotationDeg: active.localRotationDeg,
+        scale: active.scale,
+        activeKey: active,
+        isKeyed: true,
+      };
+    }
+    // Before the first attachment keyframe: if the first key is an Attach, item starts detached in world space
+    const first = sorted[0];
+    if (first.parentItemId) {
+      return {
+        parentItemId: null,
+        attachJoint: item.attachJoint ?? 'rightHand',
+        activeKey: null,
+        isKeyed: true,
+      };
+    }
+    return {
+      parentItemId: item.parentItemId ?? null,
+      attachJoint: item.attachJoint ?? 'rightHand',
+      activeKey: null,
+      isKeyed: true,
+    };
+  }
+
+  return {
+    parentItemId: item.parentItemId ?? null,
+    attachJoint: item.attachJoint ?? 'rightHand',
+    activeKey: null,
+    isKeyed: false,
+  };
+}
 
 export interface StoryLookPresetDef {
   id: string;
@@ -758,6 +842,122 @@ export const STORY_LOOK_PRESETS: StoryLookPresetDef[] = [
       bloomIntensity: 0.3,
       vignetteEnabled: true,
     },
+  },
+];
+
+export interface StorySkyMoodDef {
+  id: StorySkyMoodId;
+  label: string;
+  zenithColor: string;
+  midColor: string;
+  horizonColor: string;
+  cloudColor: string;
+  warmGlow: number;
+  nightFactor: number;
+  sunVisible: boolean;
+  defaultCloudDensity: number;
+  defaultStormClouds: boolean;
+  defaultStormIntensity: number;
+}
+
+export const STORY_SKY_MOOD_PRESETS: StorySkyMoodDef[] = [
+  {
+    id: 'studio',
+    label: 'Studio Stage',
+    zenithColor: '#091A10',
+    midColor: '#143020',
+    horizonColor: '#1E402B',
+    cloudColor: '#DCE8DF',
+    warmGlow: 0.2,
+    nightFactor: 0.15,
+    sunVisible: false,
+    defaultCloudDensity: 0.28,
+    defaultStormClouds: false,
+    defaultStormIntensity: 0,
+  },
+  {
+    id: 'clear',
+    label: 'Clear Day',
+    zenithColor: '#2563A6',
+    midColor: '#66A8DC',
+    horizonColor: '#C4E4F7',
+    cloudColor: '#FFFDF8',
+    warmGlow: 0.35,
+    nightFactor: 0,
+    sunVisible: true,
+    defaultCloudDensity: 0.46,
+    defaultStormClouds: false,
+    defaultStormIntensity: 0,
+  },
+  {
+    id: 'golden',
+    label: 'Golden Hour',
+    zenithColor: '#354973',
+    midColor: '#AD6E5C',
+    horizonColor: '#F3B469',
+    cloudColor: '#FFE4BF',
+    warmGlow: 0.92,
+    nightFactor: 0.08,
+    sunVisible: true,
+    defaultCloudDensity: 0.52,
+    defaultStormClouds: false,
+    defaultStormIntensity: 0,
+  },
+  {
+    id: 'dusk',
+    label: 'Twilight Dusk',
+    zenithColor: '#161D3B',
+    midColor: '#4E3761',
+    horizonColor: '#CE7963',
+    cloudColor: '#E8A99A',
+    warmGlow: 0.72,
+    nightFactor: 0.48,
+    sunVisible: true,
+    defaultCloudDensity: 0.56,
+    defaultStormClouds: false,
+    defaultStormIntensity: 0,
+  },
+  {
+    id: 'night',
+    label: 'Starry Night',
+    zenithColor: '#050914',
+    midColor: '#0D1933',
+    horizonColor: '#1D3254',
+    cloudColor: '#4A5F82',
+    warmGlow: 0.08,
+    nightFactor: 0.95,
+    sunVisible: false,
+    defaultCloudDensity: 0.38,
+    defaultStormClouds: false,
+    defaultStormIntensity: 0,
+  },
+  {
+    id: 'mist',
+    label: 'Misty Glade',
+    zenithColor: '#33534A',
+    midColor: '#66877C',
+    horizonColor: '#B5CFC2',
+    cloudColor: '#E6F0EA',
+    warmGlow: 0.42,
+    nightFactor: 0.05,
+    sunVisible: true,
+    defaultCloudDensity: 0.72,
+    defaultStormClouds: false,
+    defaultStormIntensity: 0,
+  },
+  {
+    id: 'storm',
+    label: 'Storm Overcast',
+    zenithColor: '#1B2432',
+    midColor: '#334154',
+    horizonColor: '#5B6A7D',
+    cloudColor: '#768496',
+    warmGlow: 0.1,
+    nightFactor: 0.32,
+    sunVisible: false,
+    defaultCloudDensity: 0.88,
+    defaultStormClouds: true,
+    defaultStormIntensity: 0.82,
   },
 ];
 
@@ -1039,52 +1239,112 @@ export function evaluateCharacterMotionAndFaceAtTime(
   };
 }
 
+export interface BakePropPhysicsOptions {
+  startPosition?: [number, number, number];
+  startRotationDeg?: [number, number, number];
+  startScale?: [number, number, number];
+  /** Ground height sampler for accurate bounce on sculpted worlds (defaults to y = 0) */
+  sampleGroundY?: (x: number, z: number, currentY: number) => number;
+  /** Forward unit direction [x, z] in world space (e.g. character's facing when throwing) */
+  forwardXZ?: [number, number];
+}
+
 export function bakePropPhysicsKeyframes(
   item: StorySceneItem,
   physics: StoryPropPhysicsSettings,
   startNorm: number,
   durationSec: number,
-  makeId: () => string
+  makeId: () => string,
+  options?: BakePropPhysicsOptions
 ): StorySceneKeyframe[] {
-  const safeStart = clampNum(startNorm, 0, 0.85);
-  const simDur = Math.min(2.6, Math.max(0.8, durationSec * (1 - safeStart)));
-  const steps = 16;
+  const safeStart = clampNum(startNorm, 0, 0.94);
+  const remainingSec = Math.max(0.4, durationSec * (1 - safeStart));
+  const simDur = Math.min(4.2, remainingSec);
+  const steps = Math.max(14, Math.min(36, Math.round(simDur * 10)));
   const dt = simDur / steps;
-  const gravity = -9.81 * clampNum(physics.gravityScale, 0.1, 3);
+  const gravity = -9.81 * clampNum(physics.gravityScale, 0, 3);
   const bounce = clampNum(physics.bounciness, 0, 0.92);
   const friction = clampNum(physics.friction, 0, 1);
+  const throwSpeed = clampNum(physics.throwSpeed ?? 0, 0, 14);
+  const throwAngleRad = (clampNum(physics.throwAngleDeg ?? 28, -45, 80) * Math.PI) / 180;
+  const throwYawRad = (clampNum(physics.throwYawDeg ?? 0, -180, 180) * Math.PI) / 180;
+  const spinRate = clampNum(physics.spinRate ?? (throwSpeed > 0.2 ? 150 : 65), 0, 360);
 
-  let x = item.position[0];
-  let y = Math.max(0.6, item.position[1] > 0.15 ? item.position[1] : 1.6);
-  let z = item.position[2];
-  let vx = 0.25;
-  let vy = 0;
-  let vz = 0.12;
+  const basePos = options?.startPosition ?? item.position;
+  const baseRot = options?.startRotationDeg ?? item.rotationDeg;
+  const baseScale = options?.startScale ?? item.scale;
+  const groundAt = options?.sampleGroundY ?? (() => 0);
+
+  let x = basePos[0];
+  let z = basePos[2];
+  const initialGround = groundAt(x, z, basePos[1] + 1);
+  // If user didn't pass an elevated hand/world start position and prop is resting flat on ground with no throw speed, lift gently for drop test
+  let y =
+    options?.startPosition || throwSpeed > 0.1 || basePos[1] > initialGround + 0.12
+      ? basePos[1]
+      : initialGround + 1.4;
+
+  // Compute world horizontal launch direction from forwardXZ rotated by throwYawRad
+  const fx0 = options?.forwardXZ?.[0] ?? 0;
+  const fz0 = options?.forwardXZ?.[1] ?? 1;
+  const fLen = Math.hypot(fx0, fz0) || 1;
+  const ufx = fx0 / fLen;
+  const ufz = fz0 / fLen;
+  const cosY = Math.cos(throwYawRad);
+  const sinY = Math.sin(throwYawRad);
+  const dirX = ufx * cosY + ufz * sinY;
+  const dirZ = -ufx * sinY + ufz * cosY;
+
+  const horizSpeed = throwSpeed * Math.cos(throwAngleRad);
+  let vx = throwSpeed > 0.02 ? dirX * horizSpeed : 0.12;
+  let vy = throwSpeed > 0.02 ? throwSpeed * Math.sin(throwAngleRad) : 0;
+  let vz = throwSpeed > 0.02 ? dirZ * horizSpeed : 0.06;
+
+  let rx = baseRot[0];
+  let ry = baseRot[1];
+  let rz = baseRot[2];
+  let curSpin = spinRate;
 
   const out: StorySceneKeyframe[] = [];
   for (let i = 0; i <= steps; i++) {
     const tNorm = clampNum(safeStart + (i * dt) / Math.max(0.5, durationSec), 0, 1);
     out.push({
       id: makeId(),
-      time: Number(tNorm.toFixed(3)),
+      time: Number(tNorm.toFixed(4)),
       kind: 'transform',
-      position: [Number(x.toFixed(2)), Number(y.toFixed(2)), Number(z.toFixed(2))],
-      rotationDeg: [
-        Number((item.rotationDeg[0] + i * 12 * (1 - friction * 0.5)).toFixed(1)),
-        item.rotationDeg[1],
-        Number((item.rotationDeg[2] + i * 8 * (1 - friction * 0.5)).toFixed(1)),
-      ],
-      scale: [...item.scale] as [number, number, number],
+      position: [Number(x.toFixed(3)), Number(y.toFixed(3)), Number(z.toFixed(3))],
+      rotationDeg: [Number(rx.toFixed(1)), Number(ry.toFixed(1)), Number(rz.toFixed(1))],
+      scale: [...baseScale] as [number, number, number],
     });
-    vy += gravity * dt;
-    x += vx * dt;
-    y += vy * dt;
-    z += vz * dt;
-    if (y <= 0) {
-      y = 0;
-      vy = Math.abs(vy) > 0.35 ? -vy * bounce : 0;
-      vx *= Math.max(0.15, 1 - friction * 0.65);
-      vz *= Math.max(0.15, 1 - friction * 0.65);
+
+    // Sub-step integration (4 substeps per keyframe for crisp, accurate arcs and bounces)
+    const subDt = dt / 4;
+    for (let s = 0; s < 4; s++) {
+      vy += gravity * subDt;
+      x += vx * subDt;
+      y += vy * subDt;
+      z += vz * subDt;
+      rx += curSpin * subDt;
+      rz += curSpin * 0.55 * subDt;
+
+      const gY = groundAt(x, z, y + 0.5);
+      if (y <= gY) {
+        y = gY;
+        if (Math.abs(vy) > 0.35 && bounce > 0.02) {
+          vy = -vy * bounce;
+        } else {
+          vy = 0;
+        }
+        const damp = Math.max(0.12, 1 - friction * 0.65);
+        vx *= damp;
+        vz *= damp;
+        curSpin *= Math.max(0.1, 1 - friction * 0.72);
+        if (Math.hypot(vx, vz) < 0.06 && Math.abs(vy) < 0.06) {
+          vx = 0;
+          vz = 0;
+          curSpin = 0;
+        }
+      }
     }
   }
   return out;

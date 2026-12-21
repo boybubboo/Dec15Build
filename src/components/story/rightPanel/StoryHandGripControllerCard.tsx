@@ -65,6 +65,9 @@ interface StoryHandGripControllerCardProps {
   onResetSide?: (side: 'left' | 'right' | 'both') => void;
   collapsible?: boolean;
   defaultOpen?: boolean;
+  isOpen?: boolean;
+  onToggleOpen?: () => void;
+  editedLabel?: string;
   subtitle?: string;
 }
 
@@ -91,10 +94,15 @@ export const StoryHandGripControllerCard: React.FC<
   onResetSide,
   collapsible = false,
   defaultOpen = true,
+  isOpen: controlledOpen,
+  onToggleOpen,
+  editedLabel,
   subtitle,
 }) => {
   const [internalSide, setInternalSide] = useState<'left' | 'right' | 'both'>('right');
-  const [isOpen, setIsOpen] = useState(defaultOpen);
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const isOpen = controlledOpen ?? internalOpen;
+  const toggleOpen = onToggleOpen ?? (() => setInternalOpen((v) => !v));
   const side = controlledSide ?? internalSide;
   const setSide = (next: 'left' | 'right' | 'both') => {
     setInternalSide(next);
@@ -372,14 +380,17 @@ export const StoryHandGripControllerCard: React.FC<
       <div className="rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-hidden">
         <button
           type="button"
-          onClick={() => setIsOpen((v) => !v)}
+          onClick={toggleOpen}
           className="w-full px-2.5 py-2 flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]"
         >
           <span className="inline-flex items-center gap-1.5">
             <Hand size={12} />
             <span>Hand &amp; Grip Controller</span>
           </span>
-          {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-slate-600 dark:text-[#9CB0A3] normal-case tracking-normal shrink-0 tabular-nums">
+            {editedLabel ? <span>{editedLabel}</span> : null}
+            {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </span>
         </button>
         {isOpen && (
           <div className="px-2.5 pb-2.5 pt-1 border-t border-[#365B43]/50 space-y-2">
