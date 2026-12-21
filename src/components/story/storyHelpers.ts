@@ -823,7 +823,14 @@ export const STORY_BACKDROPS: {
   },
 ];
 
-export type StoryCameraFramingPreset = 'wide' | 'medium' | 'closeup' | 'lowAngle';
+export type StoryCameraFramingPreset =
+  | 'establishing'
+  | 'wide'
+  | 'medium'
+  | 'mcu'
+  | 'closeup'
+  | 'extremeCloseup'
+  | 'lowAngle';
 
 export function clampNum(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;

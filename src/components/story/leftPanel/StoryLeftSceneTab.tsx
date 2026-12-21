@@ -43,6 +43,7 @@ import {
   STORY_ATTACH_JOINTS,
   type StoryModifyContext,
 } from '../storyHelpers';
+import { buildCameraTimelineSpans } from '../storyCameraTimeline';
 import type { AssetCategoryTab } from './StoryLeftShared';
 
 type SceneFilterKind = 'all' | 'character' | 'prop' | 'light' | 'camera';
@@ -72,6 +73,8 @@ export interface StoryLeftSceneTabProps {
   onAddLightShaft?: () => void;
   onAddCamera: () => void;
   onSwitchToCamera: (camId: string) => void;
+  switchLiveOnAdd?: boolean;
+  onToggleSwitchLiveOnAdd?: () => void;
   onAddBeatAtPlayhead: () => void;
   onJumpToBeat: (beat: StoryBeatMarker) => void;
   onSelectBeat: (beatId: string) => void;
@@ -100,6 +103,8 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
   onAddLightShaft,
   onAddCamera,
   onSwitchToCamera,
+  switchLiveOnAdd = false,
+  onToggleSwitchLiveOnAdd,
   onAddBeatAtPlayhead,
   onJumpToBeat,
   onSelectBeat,
@@ -167,6 +172,41 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
     [sceneState.cameras, sceneQ]
   );
 
+  const cameraShotStatus = useMemo(() => {
+    const map = new Map<string, string>();
+    const cueCounts = new Map<string, number>();
+    const moveCounts = new Map<string, number>();
+
+    for (const cue of sceneState.cameraLookCues ?? []) {
+      if (cue.kind === 'camera' && cue.cameraId) {
+        cueCounts.set(cue.cameraId, (cueCounts.get(cue.cameraId) ?? 0) + 1);
+      }
+    }
+
+    const { spans } = buildCameraTimelineSpans(
+      sceneState.cameraLookCues,
+      sceneState.cameras
+    );
+    for (const span of spans) {
+      if (span.isMoving) {
+        moveCounts.set(span.cameraId, (moveCounts.get(span.cameraId) ?? 0) + 1);
+      }
+    }
+
+    for (const cam of sceneState.cameras) {
+      const cues = cueCounts.get(cam.id) ?? 0;
+      const moves = moveCounts.get(cam.id) ?? 0;
+      if (cues === 0) {
+        map.set(cam.id, 'Not keyed yet');
+      } else if (moves > 0) {
+        map.set(cam.id, `Keyed · ${moves} move${moves === 1 ? '' : 's'}`);
+      } else {
+        map.set(cam.id, cues > 1 ? `Keyed · Static (${cues} keys)` : 'Keyed · Static');
+      }
+    }
+    return map;
+  }, [sceneState.cameraLookCues, sceneState.cameras]);
+
   const renderItemRow = (
     id: string,
     kind: 'sceneItem' | 'light' | 'lightShaft' | 'camera',
@@ -188,6 +228,7 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
   ) => {
     const isSelected = selectedIds.includes(id);
     const isDropOver = opts?.isCharacterDropTarget && dropCharId === id;
+    const isLiveCam = Boolean(opts?.camIsLive);
 
     return (
       <div
@@ -229,34 +270,52 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
         } ${
           isDropOver
             ? 'bg-[#2BB673]/25 border-[#2BB673]'
+            : isLiveCam && isSelected
+            ? 'bg-[#0F2636]/90 border-[#38BDF8] shadow-[inset_3px_0_0_#38BDF8] text-[#FFF5C8]'
+            : isLiveCam
+            ? 'bg-[#0F2636]/75 border-[#38BDF8]/85 shadow-[inset_3px_0_0_#38BDF8] text-[#E0F2FE]'
             : isSelected
             ? 'bg-[#F3C454]/20 border-[#F3C454] text-slate-900 dark:text-[#FFF5C8]'
             : 'bg-[#D1E2CE]/70 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/60'
         }`}
       >
-        <span className="shrink-0 text-[#D99B26] dark:text-[#F3C454]">{icon}</span>
+        <span
+          className={`shrink-0 ${
+            isLiveCam ? 'text-[#38BDF8]' : 'text-[#D99B26] dark:text-[#F3C454]'
+          }`}
+        >
+          {icon}
+        </span>
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-extrabold truncate leading-tight">{label}</div>
-          <div className="text-[11px] font-medium text-slate-600 dark:text-[#9CB0A3] truncate leading-tight">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-xs font-extrabold truncate leading-tight">{label}</span>
+            {isLiveCam && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full bg-[#38BDF8]/20 border border-[#38BDF8]/70 text-[9px] font-black uppercase tracking-wider text-[#38BDF8] shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shadow-[0_0_5px_rgba(56,189,248,0.9)]" />
+                Live
+              </span>
+            )}
+          </div>
+          <div
+            className={`text-[11px] font-medium truncate leading-tight ${
+              isLiveCam ? 'text-[#9ED6F4]' : 'text-slate-600 dark:text-[#9CB0A3]'
+            }`}
+          >
             {sub}
           </div>
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          {opts?.onCamView && (
+          {opts?.onCamView && !isLiveCam && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 opts.onCamView?.();
               }}
-              className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase border mr-0.5 ${
-                opts.camIsLive
-                  ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
-                  : 'bg-[#15251B] text-[#DCE8DC] border-[#365B43] hover:border-[#F3C454]'
-              }`}
+              className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase border mr-0.5 bg-[#15251B] text-[#DCE8DC] border-[#365B43] hover:border-[#38BDF8] hover:text-[#38BDF8]"
             >
-              {opts.camIsLive ? 'Live' : 'View'}
+              View
             </button>
           )}
           {opts?.onToggleSolo && (
@@ -690,22 +749,52 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
             </div>
           </div>
 
+          {onToggleSwitchLiveOnAdd && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={switchLiveOnAdd}
+              onClick={onToggleSwitchLiveOnAdd}
+              className="w-full px-2 py-1 rounded-lg bg-[#D1E2CE]/40 dark:bg-[#0F1C14]/70 border border-[#365B43]/60 hover:border-[#38BDF8]/60 flex items-center justify-between gap-2 transition-colors"
+            >
+              <span className="text-[10px] font-bold text-slate-700 dark:text-[#B8CBBF]">
+                Switch live on add
+              </span>
+              <span
+                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
+                  switchLiveOnAdd
+                    ? 'bg-[#38BDF8] border-[#38BDF8]'
+                    : 'bg-[#15251B] border-[#365B43]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-2.5 w-2.5 rounded-full bg-white transition-transform ${
+                    switchLiveOnAdd ? 'translate-x-3.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onSwitchToCamera('studio')}
             className={`w-full px-2.5 py-2 rounded-xl border-2 flex items-center justify-between gap-2 text-left transition-colors ${
               sceneState.activeCameraId === 'studio'
-                ? 'bg-[#2BB673]/20 border-[#2BB673]'
+                ? 'bg-[#2BB673]/20 border-[#2BB673] shadow-[inset_3px_0_0_#2BB673]'
                 : 'bg-[#D1E2CE]/60 dark:bg-[#0F1C14] border-[#365B43]/80 hover:border-[#F3C454]/60'
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <Video size={14} className="text-[#2BB673] shrink-0" />
               <span className="text-xs font-extrabold truncate">Studio Orbit</span>
+              {sceneState.activeCameraId === 'studio' && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full bg-[#2BB673]/20 border border-[#2BB673]/70 text-[9px] font-black uppercase tracking-wider text-[#2BB673] shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#2BB673]" />
+                  Live
+                </span>
+              )}
             </div>
-            {sceneState.activeCameraId === 'studio' && (
-              <span className="text-[10px] font-black uppercase text-[#2BB673]">Active</span>
-            )}
           </button>
 
           <div className="space-y-1.5">
@@ -714,7 +803,7 @@ export const StoryLeftSceneTab: React.FC<StoryLeftSceneTabProps> = ({
                 cam.id,
                 'camera',
                 cam.name,
-                `FOV ${cam.fov}°${cam.dofEnabled ? ' · DOF' : ''}`,
+                cameraShotStatus.get(cam.id) ?? 'Not keyed yet',
                 <Camera size={14} />,
                 cam.visible !== false && sceneState.showCameraIcons !== false,
                 Boolean(cam.locked),

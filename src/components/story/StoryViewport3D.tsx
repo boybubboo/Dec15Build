@@ -186,6 +186,10 @@ import {
   type CharacterPinMetrics,
   type TargetPropBounds,
 } from './storyPinPathPlanner';
+import {
+  cameraHasTimelineCues,
+  evaluateCameraCueStateAtTime,
+} from './storyCameraTimeline';
 
 export interface StoryViewportActions {
   snapViewAngle: (angle: StoryViewAngle) => void;
@@ -199,6 +203,7 @@ export interface StoryViewportActions {
     target: [number, number, number];
     fov: number;
   } | null;
+  clearCameraPoseOverride: () => void;
   measureItemBounds: (itemId: string) => {
     min: [number, number, number];
     max: [number, number, number];
@@ -282,6 +287,7 @@ interface StoryViewport3DProps {
   onUpdateLight: (id: string, patch: Partial<StoryLightItem>) => void;
   onUpdateLightShaft?: (id: string, patch: Partial<StoryLightShaft>) => void;
   onUpdateCamera: (id: string, patch: Partial<StoryCameraItem>) => void;
+  onCameraPoseDirtyChange?: (dirty: boolean) => void;
   onUserOrbitStart?: () => void;
   onStatsChange?: (stats: StoryViewportStats) => void;
   viewportStats?: StoryViewportStats;
@@ -1536,6 +1542,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
   onUpdateLight,
   onUpdateLightShaft,
   onUpdateCamera,
+  onCameraPoseDirtyChange,
   onUserOrbitStart,
   onStatsChange,
   viewportStats,
@@ -1642,6 +1649,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onUpdateLight,
     onUpdateLightShaft,
     onUpdateCamera,
+    onCameraPoseDirtyChange,
     onUserOrbitStart,
     onStatsChange,
     onCameraPoseChange,
@@ -1708,6 +1716,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     onUpdateLight,
     onUpdateLightShaft,
     onUpdateCamera,
+    onCameraPoseDirtyChange,
     onUserOrbitStart,
     onStatsChange,
     onCameraPoseChange,
@@ -1866,6 +1875,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     syncModKeys: (ctrlHeld: boolean) => void;
     activeCameraIdApplied: string;
     controlsDragging: boolean;
+    userAdjustedCamOverride: { cameraId: string; playhead: number } | null;
+    applyingTimelineCam: boolean;
+    lastCameraPoseDirty: boolean;
     offlineRenderBusy: boolean;
     offlinePlayheadNorm: number | null;
     offlineElapsedSec: number | null;
@@ -2032,15 +2044,24 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
         const target = basePos.clone();
         let offset: THREE.Vector3;
 
-        if (preset === 'wide') {
+        if (preset === 'establishing') {
+          target.y += 1.0;
+          offset = new THREE.Vector3(4.8, 3.2, 8.8);
+        } else if (preset === 'wide') {
           target.y += 0.9;
           offset = new THREE.Vector3(3.2, 2.1, 6.2);
         } else if (preset === 'medium') {
           target.y += 1.05;
           offset = new THREE.Vector3(1.1, 0.45, 3.2);
+        } else if (preset === 'mcu') {
+          target.y += 1.38;
+          offset = new THREE.Vector3(0.45, 0.14, 2.15);
         } else if (preset === 'closeup') {
           target.y += 1.48;
           offset = new THREE.Vector3(0.28, 0.08, 1.38);
+        } else if (preset === 'extremeCloseup') {
+          target.y += 1.5;
+          offset = new THREE.Vector3(0.14, 0.04, 0.95);
         } else {
           // lowAngle
           target.y += 1.15;
@@ -2089,6 +2110,15 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
           ],
           fov: Math.round(refs.camera.fov),
         };
+      },
+      clearCameraPoseOverride: () => {
+        const refs = stageRef.current;
+        if (!refs) return;
+        refs.userAdjustedCamOverride = null;
+        if (refs.lastCameraPoseDirty) {
+          refs.lastCameraPoseDirty = false;
+          stateRef.current.onCameraPoseDirtyChange?.(false);
+        }
       },
       measureItemBounds: (itemId: string) => {
         const refs = stageRef.current;
@@ -2912,6 +2942,9 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       syncModKeys: (_ctrlHeld: boolean) => {},
       activeCameraIdApplied: 'studio',
       controlsDragging: false,
+      userAdjustedCamOverride: null as { cameraId: string; playhead: number } | null,
+      applyingTimelineCam: false,
+      lastCameraPoseDirty: false,
       offlineRenderBusy: false,
       offlinePlayheadNorm: null as number | null,
       offlineElapsedSec: null as number | null,
@@ -4560,11 +4593,31 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       }
     };
 
+    const setCameraPoseDirty = (dirty: boolean) => {
+      if (refs.lastCameraPoseDirty === dirty) return;
+      refs.lastCameraPoseDirty = dirty;
+      stateRef.current.onCameraPoseDirtyChange?.(dirty);
+    };
+
+    const onViewportWheel = () => {
+      const cur = stateRef.current;
+      const activeCamId = cur.sceneState.activeCameraId;
+      if (activeCamId === 'studio' || cur.viewLocked || cur.isPlaying) return;
+      refs.userAdjustedCamOverride = { cameraId: activeCamId, playhead: cur.playhead };
+      setCameraPoseDirty(true);
+    };
+
     const onControlsEnd = () => {
       refs.controlsDragging = false;
       const cur = stateRef.current;
       const activeCamId = cur.sceneState.activeCameraId;
       if (activeCamId !== 'studio') {
+        refs.userAdjustedCamOverride = { cameraId: activeCamId, playhead: cur.playhead };
+        setCameraPoseDirty(true);
+        const hasCues = cameraHasTimelineCues(cur.sceneState.cameraLookCues, activeCamId);
+        // Protect keyed camera presets & earlier keys — only auto-write base camera pose when unkeyed
+        if (hasCues) return;
+
         const activeCamDef = cur.sceneState.cameras.find((c) => c.id === activeCamId);
         let updatedFollowOffset: [number, number, number] | undefined;
         if (activeCamDef?.followItemId && activeCamDef.followOffset) {
@@ -4645,6 +4698,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
 
       domEl.addEventListener('pointerdown', onPointerDown, { capture: true });
       domEl.addEventListener('pointerup', onPointerUp);
+      domEl.addEventListener('wheel', onViewportWheel, { passive: true });
       window.addEventListener('pointermove', onWindowPointerMove);
       window.addEventListener('pointerup', finishDotDrag);
 
@@ -4657,6 +4711,7 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
       const domEl = refs.renderer.domElement;
       domEl.removeEventListener('pointerdown', onPointerDown, { capture: true });
       domEl.removeEventListener('pointerup', onPointerUp);
+      domEl.removeEventListener('wheel', onViewportWheel);
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', finishDotDrag);
       if (refs.transformControls) {
@@ -5168,11 +5223,28 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
               }
 
               const effectiveMotionId = activeCap?.motionPresetId ?? activeShot.motionPresetId;
+              const effectiveCustomPresetId =
+                activeCap?.customMotionPresetId ?? activeShot.customMotionPresetId ?? null;
               const effectiveSpeed = activeCap?.speed ?? activeShot.motionSpeed;
               const shotPreset = STORY_MOTION_PRESETS.find((m) => m.id === effectiveMotionId);
               if (shotPreset) {
                 evalMotion.slot = shotPreset.slot;
                 evalMotion.speed = effectiveSpeed;
+              }
+              if (effectiveCustomPresetId) {
+                evalMotion.activeStep = evalMotion.activeStep
+                  ? { ...evalMotion.activeStep, presetId: effectiveCustomPresetId }
+                  : {
+                      id: 'active_shot_preview',
+                      presetId: effectiveCustomPresetId,
+                      label: effectiveCustomPresetId,
+                      slot: evalMotion.slot,
+                      speed: evalMotion.speed,
+                      blendIn: 0.2,
+                      blendOut: 0.2,
+                      mirror: false,
+                      loop: true,
+                    };
               }
 
               const sbStart = activeCap?.sitBlendStart ?? activeShot.sitBlendStart;
@@ -5756,7 +5828,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 true,
                 realStepDt,
                 evalMotion.walkGait,
-                baseMix
+                baseMix,
+                evalMotion.activeStep?.presetId ?? null
               );
               inst.applyStoryPostPoseFaceAndLook?.(realStepDt, {
                 allowHeadLookAt,
@@ -5776,7 +5849,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                 evalMotion.loop,
                 realStepDt,
                 evalMotion.walkGait,
-                baseMix
+                baseMix,
+                evalMotion.activeStep?.presetId ?? null
               );
 
               // Smooth base crossfade across adjacent motion steps during BOTH Play and Scrub
@@ -5792,7 +5866,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                   out.blendAlpha,
                   out.walkGait,
                   out.loop,
-                  out.mixControl ?? null
+                  out.mixControl ?? null,
+                  out.presetId ?? null
                 );
               }
 
@@ -5809,7 +5884,8 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
                     Boolean(ov.step.mirror),
                     ov.step.holdPose,
                     ov.step.walkGait ?? null,
-                    ov.step.mixControl ?? null
+                    ov.step.mixControl ?? null,
+                    ov.step.presetId ?? null
                   );
                 }
               }
@@ -6615,6 +6691,77 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
             } else if (camItem.lookAtItemId && cur.isPlaying) {
               refs.controls.target.copy(targetPosVec);
             }
+          }
+        }
+
+        // Keyframed camera timeline glide / cut evaluation (leaves Free Studio Orbit untouched)
+        if (cur.sceneState.activeCameraId !== 'studio') {
+          if (
+            refs.userAdjustedCamOverride &&
+            (cur.isPlaying ||
+              isOffline ||
+              refs.userAdjustedCamOverride.cameraId !== cur.sceneState.activeCameraId ||
+              Math.abs(evalPlayhead - refs.userAdjustedCamOverride.playhead) > 0.002)
+          ) {
+            refs.userAdjustedCamOverride = null;
+            if (refs.lastCameraPoseDirty) {
+              refs.lastCameraPoseDirty = false;
+              cur.onCameraPoseDirtyChange?.(false);
+            }
+          }
+
+          if (!refs.controlsDragging && !refs.userAdjustedCamOverride) {
+            const evalCam = evaluateCameraCueStateAtTime(cur.sceneState, evalPlayhead);
+            if (
+              evalCam &&
+              (evalCam.cameraId === cur.sceneState.activeCameraId || cur.isPlaying || isOffline)
+            ) {
+              refs.applyingTimelineCam = true;
+              const prevPosX = camera.position.x;
+              const prevPosY = camera.position.y;
+              const prevPosZ = camera.position.z;
+              const posChanged =
+                Math.abs(prevPosX - evalCam.position[0]) > 0.001 ||
+                Math.abs(prevPosY - evalCam.position[1]) > 0.001 ||
+                Math.abs(prevPosZ - evalCam.position[2]) > 0.001;
+              if (posChanged) {
+                camera.position.set(
+                  evalCam.position[0],
+                  evalCam.position[1],
+                  evalCam.position[2]
+                );
+              }
+              const lookLocked = Boolean(evalCam.cameraDef?.lookAtItemId);
+              if (!lookLocked) {
+                const tgtChanged =
+                  Math.abs(refs.controls.target.x - evalCam.target[0]) > 0.001 ||
+                  Math.abs(refs.controls.target.y - evalCam.target[1]) > 0.001 ||
+                  Math.abs(refs.controls.target.z - evalCam.target[2]) > 0.001;
+                if (tgtChanged) {
+                  refs.controls.target.set(
+                    evalCam.target[0],
+                    evalCam.target[1],
+                    evalCam.target[2]
+                  );
+                }
+              }
+              if (Math.abs(camera.fov - evalCam.fov) > 0.05) {
+                camera.fov = evalCam.fov;
+                camera.updateProjectionMatrix();
+              }
+              if (isOffline) {
+                camera.updateMatrixWorld();
+              } else {
+                refs.controls.update();
+              }
+              refs.applyingTimelineCam = false;
+            }
+          }
+        } else if (refs.userAdjustedCamOverride || refs.lastCameraPoseDirty) {
+          refs.userAdjustedCamOverride = null;
+          if (refs.lastCameraPoseDirty) {
+            refs.lastCameraPoseDirty = false;
+            cur.onCameraPoseDirtyChange?.(false);
           }
         }
 
@@ -7964,6 +8111,11 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     if (sceneState.activeCameraId === 'studio') {
       if (refs.activeCameraIdApplied !== 'studio') {
         refs.activeCameraIdApplied = 'studio';
+        refs.userAdjustedCamOverride = null;
+        if (refs.lastCameraPoseDirty) {
+          refs.lastCameraPoseDirty = false;
+          stateRef.current.onCameraPoseDirtyChange?.(false);
+        }
         refs.camera.fov = 45;
         refs.camera.updateProjectionMatrix();
         refs.camGoalTarget = new THREE.Vector3(0, 0.85, 0);
@@ -7976,29 +8128,67 @@ export const StoryViewport3D: React.FC<StoryViewport3DProps> = ({
     if (targetCam) {
       const switchedCam = refs.activeCameraIdApplied !== targetCam.id;
       refs.activeCameraIdApplied = targetCam.id;
-      refs.camera.fov = targetCam.fov;
-      refs.camera.updateProjectionMatrix();
+      if (switchedCam) {
+        refs.userAdjustedCamOverride = null;
+        if (refs.lastCameraPoseDirty) {
+          refs.lastCameraPoseDirty = false;
+          stateRef.current.onCameraPoseDirtyChange?.(false);
+        }
+      }
+      const hasCues = cameraHasTimelineCues(sceneState.cameraLookCues, targetCam.id);
+      const evalCam = hasCues
+        ? evaluateCameraCueStateAtTime(sceneState, stateRef.current.playhead)
+        : null;
+      const desiredPose =
+        evalCam && evalCam.cameraId === targetCam.id
+          ? { position: evalCam.position, target: evalCam.target, fov: evalCam.fov }
+          : { position: targetCam.position, target: targetCam.target, fov: targetCam.fov };
+
+      if (switchedCam || (!refs.userAdjustedCamOverride && !hasCues)) {
+        if (Math.abs(refs.camera.fov - desiredPose.fov) > 0.05) {
+          refs.camera.fov = desiredPose.fov;
+          refs.camera.updateProjectionMatrix();
+        }
+      }
       const posDiff = Math.hypot(
-        refs.camera.position.x - targetCam.position[0],
-        refs.camera.position.y - targetCam.position[1],
-        refs.camera.position.z - targetCam.position[2]
+        refs.camera.position.x - desiredPose.position[0],
+        refs.camera.position.y - desiredPose.position[1],
+        refs.camera.position.z - desiredPose.position[2]
       );
       const tgtDiff = targetCam.lookAtItemId
         ? 0
         : Math.hypot(
-            refs.controls.target.x - targetCam.target[0],
-            refs.controls.target.y - targetCam.target[1],
-            refs.controls.target.z - targetCam.target[2]
+            refs.controls.target.x - desiredPose.target[0],
+            refs.controls.target.y - desiredPose.target[1],
+            refs.controls.target.z - desiredPose.target[2]
           );
-      if (switchedCam || (!targetCam.followItemId && !refs.controlsDragging && !refs.camGoalPos && (posDiff > 0.05 || tgtDiff > 0.05))) {
-        refs.camera.position.set(targetCam.position[0], targetCam.position[1], targetCam.position[2]);
+      if (
+        switchedCam ||
+        (!hasCues &&
+          !targetCam.followItemId &&
+          !refs.controlsDragging &&
+          !refs.userAdjustedCamOverride &&
+          !refs.camGoalPos &&
+          (posDiff > 0.05 || tgtDiff > 0.05))
+      ) {
+        refs.applyingTimelineCam = true;
+        refs.camera.position.set(
+          desiredPose.position[0],
+          desiredPose.position[1],
+          desiredPose.position[2]
+        );
         if (!targetCam.lookAtItemId) {
-          refs.controls.target.set(targetCam.target[0], targetCam.target[1], targetCam.target[2]);
+          refs.controls.target.set(
+            desiredPose.target[0],
+            desiredPose.target[1],
+            desiredPose.target[2]
+          );
         }
         refs.camGoalPos = null;
         refs.camGoalTarget = null;
         refs.camGoalDist = null;
         refs.controls.update();
+        refs.applyingTimelineCam = false;
       }
     }
   }, [sceneState.activeCameraId, sceneState.cameras]);

@@ -1970,6 +1970,12 @@ export interface GameProject {
   customMonsters?: MonsterBlueprint[];
   /** Universal Motion Studio project-wide variation library & slot defaults */
   customMotionLibrary?: CustomMotionPreset[];
+  /** Core Performance Motion Chart bindings (Mixamo / ActorCore / Native / Custom) */
+  coreMotionBindings?: Record<string, import('../motion').CoreMotionSlotBinding>;
+  /** Reusable source-level calibration defaults auto-applied on future Mixamo / ActorCore / Custom imports */
+  sourceMotionCalibrations?: Partial<
+    Record<'mixamo' | 'actorcore' | 'custom', import('../motion').MotionImportCalibration>
+  >;
   /** Saved reusable multi-step chained motion sequences */
   motionSequences?: MotionSequencePreset[];
   customPoseLibrary?: SavedPosePreset[];

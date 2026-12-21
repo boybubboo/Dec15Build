@@ -392,3 +392,114 @@ test('script breakdown preserves seated continuity and distinguishes standing up
   assert.equal(shots[3].sitBlendEnd, 0, 'Shot 4: smooth Stand-Up blend ends standing');
   assert.equal(shots[4].motionPresetId, 'mot_idle', 'Shot 5: thinking while standing -> Balanced Idle, NOT walk');
 });
+
+test('directs natural 4-shot script: distance walk -> MCU wave -> medium follow sit on log -> closeup turn-to-camera smile', () => {
+  const { scene, logBounds } = makeTestScene();
+  const script =
+    'a character is in the distance and walks towards the camera about 20 steps and we stay on him wide. ' +
+    'we cut to a head and shoulders as he stops and waves to us for a few seconds. ' +
+    'then he sits down on a log nearby as we follow him with a medium shot. ' +
+    'finally we get a last close up as he turns to camera and smiles.';
+
+  const shots = buildHeuristicStoryboard(script, scene);
+  assert.equal(shots.length, 4);
+
+  // Shot 1: distant start, walks toward camera ~20 steps, stays wide
+  assert.equal(shots[0].motionPresetId, 'mot_walk');
+  assert.equal(shots[0].cameraFraming, 'wide');
+  assert.equal(shots[0].startInDistance, true);
+  assert.equal(shots[0].travelMode, 'towardCamera');
+  assert.equal(shots[0].distanceSteps, 20);
+
+  // Shot 2: explicit MCU (head and shoulders), stop & wave, a few seconds
+  assert.equal(shots[1].motionPresetId, 'mot_wave');
+  assert.equal(shots[1].cameraFraming, 'mcu');
+  assert.equal(shots[1].durationSec, 3.0);
+
+  // Shot 3: sits on log with medium FOLLOW camera (not wiped to false!)
+  assert.equal(shots[2].motionPresetId, 'mot_sit');
+  assert.equal(shots[2].targetPropId, 'prop_log');
+  assert.equal(shots[2].cameraFraming, 'medium');
+  assert.equal(shots[2].cameraMove, 'follow');
+  assert.equal(shots[2].cameraFollow, true);
+
+  // Shot 4: explicit closeup, stays seated, turns to camera and smiles
+  assert.equal(shots[3].motionPresetId, 'mot_sit');
+  assert.equal(shots[3].cameraFraming, 'closeup');
+  assert.equal(shots[3].expressionId, 'happy');
+  assert.equal(shots[3].turnToLook, true);
+
+  // Compile and verify real travel distance, follow camera, and keyframed Cam & Look cues
+  const { nextScene } = compileStoryboardStateMachine(shots, scene, {
+    measureItemBounds: (id) => (id === 'prop_log' ? logBounds : null),
+    sampleGroundY: () => 0,
+  });
+
+  const nigel = nextScene.items.find((i) => i.id === 'char_nigel')!;
+  const p0 = evaluateItemTransformAtTime(nigel, 0).position;
+  const p1 = evaluateItemTransformAtTime(nigel, (shots[0].durationSec - 0.1) / nextScene.duration).position;
+  const walkedDist = Math.hypot(p1[0] - p0[0], p1[2] - p0[2]);
+  assert.ok(walkedDist > 4.0, `Shot 1 should physically walk several meters toward camera, got ${walkedDist.toFixed(2)}m`);
+
+  const followCam = nextScene.cameras.find((c) => c.followItemId === 'char_nigel');
+  assert.ok(followCam, 'Shot 3 should compile a camera with followItemId enabled');
+
+  const cues = nextScene.cameraLookCues ?? [];
+  assert.ok(cues.length >= 4, 'Should emit camera cues for each shot cut');
+  assert.ok(
+    cues.every((c) => Array.isArray(c.position) && Array.isArray(c.target) && typeof c.fov === 'number'),
+    'Compiled camera cues should carry keyframed position/target/fov data'
+  );
+  const headLayer = (nigel.animationLayers ?? []).find((l) => l.id === 'layer_head_puppet');
+  assert.ok(headLayer && headLayer.keyframes.length >= 1, 'Shot 4 turn-to-camera should emit head-turn keyframe');
+});
+
+test('selects and compiles distinct extra Mixamo walk variants (Happy Walk vs Sad Walk) onto motionChain', () => {
+  const { scene, logBounds } = makeTestScene();
+  const extraLibrary = [
+    {
+      id: 'mixamo_happy_walk',
+      name: 'Happy Walk',
+      slot: 'walk' as const,
+      duration: 1.15,
+      loop: true,
+      easing: 'linear' as const,
+      keyframes: [{ id: 'hw_kf0', time: 0, bones: {} }],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      sourceType: 'mixamo' as const,
+    },
+    {
+      id: 'mixamo_sad_walk',
+      name: 'Sad Walk',
+      slot: 'walk' as const,
+      duration: 1.55,
+      loop: true,
+      easing: 'linear' as const,
+      keyframes: [{ id: 'sw_kf0', time: 0, bones: {} }],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      sourceType: 'mixamo' as const,
+    },
+  ];
+
+  const script = [
+    'Nigel walks happily forward towards camera 8 steps.',
+    'Nigel walks away slowly looking sad and defeated 8 steps.',
+  ].join('\n');
+
+  const shots = buildHeuristicStoryboard(script, scene, {}, extraLibrary);
+  assert.equal(shots.length, 2);
+  assert.equal(shots[0].customMotionPresetId, 'mixamo_happy_walk');
+  assert.equal(shots[1].customMotionPresetId, 'mixamo_sad_walk');
+
+  const { nextScene } = compileStoryboardStateMachine(shots, scene, {
+    measureItemBounds: (id) => (id === 'prop_log' ? logBounds : null),
+    sampleGroundY: () => 0,
+    customMotionLibrary: extraLibrary,
+  });
+
+  const nigel = nextScene.items.find((i) => i.id === 'char_nigel')!;
+  const walkSteps = (nigel.motionChain ?? []).filter((s) => s.slot === 'walk');
+  assert.ok(walkSteps.some((s) => s.presetId === 'mixamo_happy_walk' && s.label === 'Happy Walk'));
+  assert.ok(walkSteps.some((s) => s.presetId === 'mixamo_sad_walk' && s.label === 'Sad Walk'));
+});
+

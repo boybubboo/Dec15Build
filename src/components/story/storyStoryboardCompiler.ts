@@ -1,3 +1,7 @@
+import {
+  CORE_MOTION_BY_ID,
+  resolveCoreMotionSlot,
+} from '../../data/coreMotionManifest';
 import type {
   StoryCameraItem,
   StoryCameraLookCue,
@@ -10,6 +14,10 @@ import type {
   StoryStoryboardShot,
   StoryWalkGaitSettings,
 } from '../../types/maker';
+import type {
+  CoreMotionSlotBinding,
+  CustomMotionPreset,
+} from '../../types/motion';
 import { uid } from '../../utils/terrain';
 import {
   clampNum,
@@ -32,6 +40,8 @@ import {
 export interface StoryboardCompileOptions {
   measureItemBounds?: (itemId: string) => TargetPropBounds | null;
   sampleGroundY?: (x: number, z: number, excludePropId?: string) => number;
+  coreMotionBindings?: Record<string, CoreMotionSlotBinding>;
+  customMotionLibrary?: CustomMotionPreset[];
 }
 
 type CharPosture = 'standing' | 'seated' | 'crouching';
@@ -380,12 +390,18 @@ export function compileStoryboardStateMachine(
     m.yawDeg = roundedYaw;
   };
 
+  const customLibMap = new Map<string, CustomMotionPreset>(
+    (options?.customMotionLibrary ?? []).map((p) => [p.id, p])
+  );
+
   const pushMotionStep = (
     m: CharMachineState,
     presetId: string,
     startSec: number,
     durSec: number,
     opts?: {
+      customPresetId?: string;
+      coreMotionSlotId?: string;
       speed?: number;
       walkStyle?: string;
       walkGait?: Partial<StoryWalkGaitSettings>;
@@ -396,7 +412,29 @@ export function compileStoryboardStateMachine(
   ) => {
     const safeDur = Math.max(0.25, durSec);
     const preset = resolveMotionPreset(presetId);
-    const isLoco = isLocomotionPreset(preset.id);
+    const explicitCustom =
+      (opts?.customPresetId ? customLibMap.get(opts.customPresetId) : undefined) ??
+      customLibMap.get(presetId);
+
+    const coreResolved =
+      !explicitCustom && opts?.coreMotionSlotId
+        ? resolveCoreMotionSlot(
+            opts.coreMotionSlotId,
+            options?.coreMotionBindings,
+            options?.customMotionLibrary
+          )
+        : undefined;
+    const coreCustomPreset =
+      coreResolved?.presetId && customLibMap.has(coreResolved.presetId)
+        ? customLibMap.get(coreResolved.presetId)
+        : undefined;
+
+    const chosenCustom = explicitCustom ?? coreCustomPreset;
+    const effectiveSlot = chosenCustom?.slot ?? preset.slot;
+    const isLoco =
+      isLocomotionPreset(preset.id) ||
+      effectiveSlot === 'walk' ||
+      effectiveSlot === 'run';
     const gaitPreset = opts?.walkStyle ? getWalkGaitPresetById(opts.walkStyle) : undefined;
     const mergedGaitRaw =
       isLoco && (gaitPreset || opts?.walkGait || (opts?.stepOverBoost ?? 0) > 0.01)
@@ -421,20 +459,99 @@ export function compileStoryboardStateMachine(
 
     m.motionChain.push({
       id: `mstep_${uid()}`,
-      presetId: preset.id,
-      label: preset.label,
-      slot: preset.slot,
+      presetId: chosenCustom?.id ?? preset.id,
+      label: chosenCustom?.name ?? preset.label,
+      slot: effectiveSlot,
       bodyMask: 'fullBody',
       speed: clampNum(opts?.speed ?? gaitPreset?.recommendedSpeed ?? preset.defaultSpeed, 0.4, 2.0),
-      blendIn: opts?.blendIn ?? 0.24,
-      blendOut: opts?.blendOut ?? 0.24,
+      blendIn: opts?.blendIn ?? chosenCustom?.blendInSec ?? 0.24,
+      blendOut: opts?.blendOut ?? chosenCustom?.blendOutSec ?? 0.24,
       holdPose: false,
       mirror: false,
-      loop: true,
+      loop: chosenCustom ? Boolean(chosenCustom.loop) : true,
+      sourceDurationSec: chosenCustom ? chosenCustom.duration : undefined,
       startTime,
       durationNorm,
       autoTravel: isLoco ? false : undefined,
       walkGait,
+    });
+  };
+
+  /**
+   * Layers an `upper_only` / `additive_head_arms` Core Motion clip or an explicit upper-body
+   * CustomMotionPreset cleanly over the shot window without replacing the full-body base cycle.
+   */
+  const pushOverlayMotionStep = (
+    m: CharMachineState,
+    overlaySlotId: string | undefined,
+    startSec: number,
+    durSec: number,
+    speed?: number,
+    overlayCustomPresetId?: string
+  ) => {
+    const startTime = toNorm(startSec);
+    const endTime = toNorm(startSec + Math.max(0.25, durSec));
+    const durationNorm = Math.max(0.01, Number((endTime - startTime).toFixed(4)));
+
+    const explicitCustom = overlayCustomPresetId
+      ? customLibMap.get(overlayCustomPresetId)
+      : undefined;
+    if (explicitCustom) {
+      m.motionChain.push({
+        id: `mstep_${uid()}`,
+        presetId: explicitCustom.id,
+        label: explicitCustom.name,
+        slot: explicitCustom.slot,
+        bodyMask:
+          explicitCustom.defaultBodyMask && explicitCustom.defaultBodyMask !== 'fullBody'
+            ? explicitCustom.defaultBodyMask
+            : 'upperBody',
+        speed: clampNum(speed ?? 1.0, 0.4, 2.0),
+        blendIn: explicitCustom.blendInSec ?? 0.2,
+        blendOut: explicitCustom.blendOutSec ?? 0.24,
+        holdPose: false,
+        mirror: false,
+        loop: Boolean(explicitCustom.loop),
+        sourceDurationSec: explicitCustom.duration,
+        startTime,
+        durationNorm,
+      });
+      return;
+    }
+
+    if (!overlaySlotId) return;
+    const entry = CORE_MOTION_BY_ID[overlaySlotId];
+    if (
+      !entry ||
+      (entry.maskCompatibility !== 'upper_only' &&
+        entry.maskCompatibility !== 'additive_head_arms')
+    ) {
+      return;
+    }
+    const resolved = resolveCoreMotionSlot(
+      overlaySlotId,
+      options?.coreMotionBindings,
+      options?.customMotionLibrary
+    );
+    if (!resolved || resolved.sourceKind === 'empty') return;
+    const presetMeta = STORY_MOTION_PRESETS.find(
+      (p) => p.id === (resolved.presetId ?? entry.nativeFallbackPresetId)
+    );
+    m.motionChain.push({
+      id: `mstep_${uid()}`,
+      presetId: resolved.presetId ?? entry.nativeFallbackPresetId ?? 'mot_talk',
+      label: resolved.sourceKind !== 'native' ? resolved.sourceLabel : entry.label,
+      slot: entry.nativeFallbackSlot ?? presetMeta?.slot ?? 'talk',
+      bodyMask: 'upperBody',
+      speed: clampNum(speed ?? 1.0, 0.4, 2.0),
+      blendIn: 0.2,
+      blendOut: 0.24,
+      holdPose: false,
+      mirror: false,
+      loop: resolved.isLoop,
+      sourceDurationSec: resolved.durationSec,
+      startTime,
+      durationNorm,
     });
   };
 
@@ -448,6 +565,8 @@ export function compileStoryboardStateMachine(
     tEnd: number,
     opts: {
       presetId: string;
+      customPresetId?: string;
+      coreMotionSlotId?: string;
       walkStyle?: string;
       walkDirection?: 'forward' | 'backward';
       walkGait?: Partial<StoryWalkGaitSettings>;
@@ -509,6 +628,8 @@ export function compileStoryboardStateMachine(
         : opts.speed ?? 1.0;
 
     pushMotionStep(m, isLocomotionPreset(opts.presetId) ? opts.presetId : 'mot_walk', tStart, spanSec, {
+      customPresetId: opts.customPresetId,
+      coreMotionSlotId: opts.coreMotionSlotId,
       speed: syncedSpeed,
       walkStyle: opts.walkStyle ?? 'casual',
       walkGait: opts.walkGait,
@@ -548,19 +669,86 @@ export function compileStoryboardStateMachine(
     }
   };
 
+  const computeFramingSpec = (
+    framing: StoryStoryboardShot['cameraFraming'],
+    side: StoryStoryboardShot['cameraSide']
+  ): {
+    dist: number;
+    camY: number;
+    lookY: number;
+    fov: number;
+    azRad: number;
+    lookAtBone: 'head' | 'chest' | 'body';
+  } => {
+    let dist = 3.6;
+    let camY = 1.65;
+    let lookY = 1.05;
+    let fov = 44;
+    let lookAtBone: 'head' | 'chest' | 'body' = 'chest';
+    if (framing === 'establishing') {
+      dist = 9.2;
+      camY = 3.6;
+      lookY = 1.0;
+      fov = 52;
+      lookAtBone = 'body';
+    } else if (framing === 'wide') {
+      dist = 6.0;
+      camY = 2.35;
+      lookY = 0.9;
+      fov = 48;
+      lookAtBone = 'body';
+    } else if (framing === 'mcu') {
+      dist = 2.35;
+      camY = 1.54;
+      lookY = 1.38;
+      fov = 40;
+      lookAtBone = 'head';
+    } else if (framing === 'closeup') {
+      dist = 1.75;
+      camY = 1.52;
+      lookY = 1.44;
+      fov = 38;
+      lookAtBone = 'head';
+    } else if (framing === 'extremeCloseup') {
+      dist = 1.15;
+      camY = 1.52;
+      lookY = 1.47;
+      fov = 34;
+      lookAtBone = 'head';
+    } else if (framing === 'lowAngle') {
+      dist = 3.2;
+      camY = 0.7;
+      lookY = 1.1;
+      fov = 42;
+      lookAtBone = 'chest';
+    }
+
+    let azDeg = 28;
+    if (side === 'front') azDeg = 10;
+    else if (side === 'side') azDeg = 82;
+    else if (side === 'behind') azDeg = 165;
+    const azRad = (azDeg * Math.PI) / 180;
+    return { dist, camY, lookY, fov, azRad, lookAtBone };
+  };
+
   interface CompiledShotCameraPlan {
     startSec: number;
+    endSec: number;
     label: string;
     charId: string | null;
     cameraId: string | null;
     cameraMode: 'static' | 'manual' | 'autoFollow';
+    cameraMove: NonNullable<StoryStoryboardShot['cameraMove']>;
     framing: StoryStoryboardShot['cameraFraming'];
     side: StoryStoryboardShot['cameraSide'];
     anchorPos: [number, number, number];
+    endAnchorPos: [number, number, number];
     manualCamPos?: [number, number, number];
     manualCamTarget?: [number, number, number];
   }
   const cameraPlans: CompiledShotCameraPlan[] = [];
+  const refCamPos: [number, number, number] =
+    sceneState.cameras[0]?.position ?? [4.2, 2.6, 5.4];
 
   let cursorSec = 0;
   for (let i = 0; i < safeShots.length; i++) {
@@ -723,6 +911,7 @@ export function compileStoryboardStateMachine(
           }
           emitWalkSegment(m, capDest, tCur, capEnd, {
             presetId: cap.motionPresetId,
+            customPresetId: cap.customMotionPresetId ?? shot.customMotionPresetId,
             walkStyle: cap.walkStyle ?? shot.walkStyle ?? 'casual',
             walkDirection: cap.walkDirection ?? 'forward',
             walkGait: cap.walkGait,
@@ -735,6 +924,7 @@ export function compileStoryboardStateMachine(
           m.posture = 'standing';
         } else {
           pushMotionStep(m, cap.motionPresetId, tCur, Math.max(0.25, capEnd - tCur), {
+            customPresetId: cap.customMotionPresetId,
             speed: cap.speed,
             walkStyle: cap.walkStyle,
             walkGait: cap.walkGait,
@@ -819,19 +1009,68 @@ export function compileStoryboardStateMachine(
       }
 
       const firstCamKey = shot.shotKeys?.find((k) => k.category === 'camera' && k.cameraPos);
+      const capMove: NonNullable<StoryStoryboardShot['cameraMove']> =
+        shot.cameraMove ?? (shot.cameraFollow || shot.cameraMode === 'autoFollow' ? 'follow' : 'static');
+      const capMode: 'static' | 'manual' | 'autoFollow' =
+        capMove === 'follow' || shot.cameraFollow
+          ? 'autoFollow'
+          : shot.cameraMode ?? 'static';
       cameraPlans.push({
         startSec,
+        endSec,
         label: shot.title,
         charId: targetChar.id,
         cameraId: shot.cameraId ?? null,
-        cameraMode: shot.cameraMode ?? (shot.cameraFollow ? 'autoFollow' : 'static'),
+        cameraMode: capMode,
+        cameraMove: capMove,
         framing: shot.cameraFraming,
         side: shot.cameraSide,
         anchorPos: [...m.pos],
+        endAnchorPos: [...m.pos],
         manualCamPos: firstCamKey?.cameraPos,
         manualCamTarget: firstCamKey?.cameraTarget,
       });
       continue;
+    }
+
+    const shotStartPos: [number, number, number] = [...m.pos];
+    const shotMove: NonNullable<StoryStoryboardShot['cameraMove']> =
+      shot.cameraMove ?? (shot.cameraFollow || shot.cameraMode === 'autoFollow' ? 'follow' : 'static');
+    const shotCamMode: 'static' | 'manual' | 'autoFollow' =
+      shotMove === 'follow' || shot.cameraFollow
+        ? 'autoFollow'
+        : shot.cameraMode ?? 'static';
+
+    // Update per-shot look-at target when the shot asks to look/turn toward camera
+    if (shot.turnToLook || shot.lookAtTargetName === 'camera') {
+      m.lookAtTargetId = 'camera';
+    } else if (shot.lookAtTargetName) {
+      const lookItem = sceneState.items.find(
+        (it) => it.name.toLowerCase() === shot.lookAtTargetName!.toLowerCase()
+      );
+      if (lookItem) m.lookAtTargetId = lookItem.id;
+    }
+
+    // Shot-1 "in the distance" blocking rule: place character farther back from the reference camera at t=0
+    if (i === 0 && shot.startInDistance && !resolvedAnchor) {
+      const desiredBackDist = clampNum(
+        shot.distanceMeters ?? (shot.distanceSteps ? shot.distanceSteps * 0.55 : 9.0),
+        4.5,
+        18
+      );
+      const fromCamX = m.pos[0] - refCamPos[0];
+      const fromCamZ = m.pos[2] - refCamPos[2];
+      const fromCamLen = Math.hypot(fromCamX, fromCamZ);
+      const dirX = fromCamLen > 0.25 ? fromCamX / fromCamLen : 0;
+      const dirZ = fromCamLen > 0.25 ? fromCamZ / fromCamLen : -1;
+      const sx = refCamPos[0] + dirX * (desiredBackDist + 2.4);
+      const sz = refCamPos[2] + dirZ * (desiredBackDist + 2.4);
+      const sy = Math.max(0, sampleGroundY(sx, sz));
+      const faceToCamYaw = (Math.atan2(refCamPos[0] - sx, refCamPos[2] - sz) * 180) / Math.PI;
+      pushTransformKf(m, 0, [sx, sy, sz], faceToCamYaw);
+      shotStartPos[0] = m.pos[0];
+      shotStartPos[1] = m.pos[1];
+      shotStartPos[2] = m.pos[2];
     }
 
     // Shot-1 Starting-Stage Rule:
@@ -996,15 +1235,56 @@ export function compileStoryboardStateMachine(
         m.propSide = 'onTop';
         m.standOffPos = approachPos;
       } else {
-        // Standing or crouching shot
+        // Standing or crouching shot (including prop-less travel toward/away from camera!)
         const distNow = Math.hypot(destPos[0] - m.pos[0], destPos[2] - m.pos[2]);
-        if (distNow > 0.35) {
-          const isPureWalkShot = isLocomotionPreset(shot.motionPresetId) && !wantsCrouch;
+        const isPureWalkShot = isLocomotionPreset(shot.motionPresetId) && !wantsCrouch;
+        const explicitTravelDist =
+          !resolvedAnchor && isPureWalkShot && shot.travelMode !== 'none'
+            ? clampNum(
+                shot.distanceMeters ??
+                  (shot.distanceSteps ? shot.distanceSteps * 0.55 : Math.max(1.5, remSec * 1.15)),
+                1.2,
+                18
+              )
+            : 0;
+
+        let effectiveDest: [number, number, number] = [...destPos];
+        let effectiveDestYaw = destYawRaw;
+        if (explicitTravelDist > 0.35) {
+          const camTargetXZ: [number, number] = [refCamPos[0], refCamPos[2]];
+          const toCamX = camTargetXZ[0] - m.pos[0];
+          const toCamZ = camTargetXZ[1] - m.pos[2];
+          const distToCam = Math.hypot(toCamX, toCamZ);
+          let dirX = Math.sin((m.yawDeg * Math.PI) / 180);
+          let dirZ = Math.cos((m.yawDeg * Math.PI) / 180);
+          let travelDist = explicitTravelDist;
+
+          if (shot.travelMode === 'towardCamera' && distToCam > 0.3) {
+            dirX = toCamX / distToCam;
+            dirZ = toCamZ / distToCam;
+            // Stop cleanly ~2.2m in front of lens so the hero never walks through the camera
+            travelDist = Math.max(1.2, Math.min(explicitTravelDist, distToCam - 2.2));
+          } else if (shot.travelMode === 'awayFromCamera' && distToCam > 0.3) {
+            dirX = -toCamX / distToCam;
+            dirZ = -toCamZ / distToCam;
+          }
+
+          const tx = m.pos[0] + dirX * travelDist;
+          const tz = m.pos[2] + dirZ * travelDist;
+          const ty = Math.max(0, sampleGroundY(tx, tz));
+          effectiveDest = [round3(tx), round3(ty), round3(tz)];
+          effectiveDestYaw = (Math.atan2(dirX, dirZ) * 180) / Math.PI;
+        }
+
+        const effectiveDistNow = Math.hypot(effectiveDest[0] - m.pos[0], effectiveDest[2] - m.pos[2]);
+        if (effectiveDistNow > 0.35) {
           const walkDur = isPureWalkShot
             ? remSec
-            : clampNum(Number((distNow * 0.85).toFixed(2)), 0.55, Math.max(0.55, remSec * 0.6));
-          emitWalkSegment(m, destPos, tCur, tCur + walkDur, {
+            : clampNum(Number((effectiveDistNow * 0.85).toFixed(2)), 0.55, Math.max(0.55, remSec * 0.6));
+          emitWalkSegment(m, effectiveDest, tCur, tCur + walkDur, {
             presetId: isLocomotionPreset(shot.motionPresetId) ? shot.motionPresetId : 'mot_walk',
+            customPresetId: shot.customMotionPresetId,
+            coreMotionSlotId: shot.coreMotionSlotId,
             walkStyle: shot.walkStyle ?? 'casual',
             walkDirection: shot.walkDirection ?? 'forward',
             walkGait: shot.walkGait,
@@ -1017,20 +1297,32 @@ export function compileStoryboardStateMachine(
           tCur = Number((tCur + walkDur).toFixed(2));
         }
 
-        // Turn smoothly toward prop/target and play settled action (idle/talk/crouch/etc.)
-        const finalYaw = unwrapAngleDeg(m.yawDeg, destYawRaw);
+        // Turn smoothly toward prop/camera target and play settled action (idle/talk/wave/crouch/etc.)
+        const finalYaw = shot.turnToLook
+          ? unwrapAngleDeg(
+              m.yawDeg,
+              (Math.atan2(refCamPos[0] - effectiveDest[0], refCamPos[2] - effectiveDest[2]) * 180) /
+                Math.PI
+            )
+          : unwrapAngleDeg(m.yawDeg, effectiveDestYaw);
         if (endSec - tCur >= 0.2) {
           const settledPreset = isLocomotionPreset(shot.motionPresetId)
             ? 'mot_idle'
             : shot.motionPresetId;
           pushMotionStep(m, settledPreset, tCur, endSec - tCur, {
+            customPresetId: isLocomotionPreset(shot.motionPresetId)
+              ? undefined
+              : shot.customMotionPresetId,
+            coreMotionSlotId: isLocomotionPreset(shot.motionPresetId)
+              ? undefined
+              : shot.coreMotionSlotId,
             speed: shot.motionSpeed,
             walkStyle: shot.walkStyle,
             walkGait: shot.walkGait,
             stepOverBoost,
           });
-          pushTransformKf(m, Math.min(endSec, tCur + 0.25), destPos, finalYaw);
-          pushTransformKf(m, endSec, destPos, finalYaw);
+          pushTransformKf(m, Math.min(endSec, tCur + 0.25), effectiveDest, finalYaw);
+          pushTransformKf(m, endSec, effectiveDest, finalYaw);
         }
 
         if (wantsCrouch) {
@@ -1123,16 +1415,56 @@ export function compileStoryboardStateMachine(
       }
     }
 
+      // Layer optional upper-body/additive Core Motion gesture or custom overlay over the shot window
+      if (shot.overlayMotionSlotId || shot.overlayCustomPresetId) {
+        pushOverlayMotionStep(
+          m,
+          shot.overlayMotionSlotId,
+          startSec,
+          durSec,
+          shot.motionSpeed,
+          shot.overlayCustomPresetId
+        );
+      }
+
+      // Per-shot explicit "turns to camera" head-turn keyframe so seated characters visibly turn toward the lens
+      if (shot.turnToLook) {
+        const spec = computeFramingSpec(shot.cameraFraming, shot.cameraSide);
+        const plannedCamX = m.pos[0] + Math.sin(spec.azRad) * spec.dist;
+        const plannedCamZ = m.pos[2] + Math.cos(spec.azRad) * spec.dist;
+        const desiredCamYaw =
+          (Math.atan2(plannedCamX - m.pos[0], plannedCamZ - m.pos[2]) * 180) / Math.PI;
+        const relYaw = ((desiredCamYaw - m.yawDeg + 540) % 360) - 180;
+        m.headKeyframes.push({
+          id: `kf_${uid()}`,
+          time: toNorm(Math.min(endSec, startSec + Math.min(0.65, durSec * 0.35))),
+          kind: 'face',
+          position: [0, 0, 0],
+          rotationDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          faceHeadPose: {
+            tiltLRDeg: clampNum(shot.headTiltLRDeg ?? 0, -45, 45),
+            tiltFBDeg: clampNum(shot.headTiltFBDeg ?? 0, -45, 45),
+            turnLRDeg: clampNum(round1(relYaw), -52, 52),
+            shiftFB: 0,
+            shiftLR: 0,
+          },
+        });
+      }
+
       const firstCamKey = shot.shotKeys?.find((k) => k.category === 'camera' && k.cameraPos);
       cameraPlans.push({
         startSec,
+        endSec,
         label: shot.title,
         charId: targetChar.id,
         cameraId: shot.cameraId ?? null,
-        cameraMode: shot.cameraMode ?? (shot.cameraFollow ? 'autoFollow' : 'static'),
+        cameraMode: shotCamMode,
+        cameraMove: shotMove,
         framing: shot.cameraFraming,
         side: shot.cameraSide,
-        anchorPos: [...m.pos],
+        anchorPos: shotMove === 'follow' ? [...shotStartPos] : [...m.pos],
+        endAnchorPos: [...m.pos],
         manualCamPos: firstCamKey?.cameraPos,
         manualCamTarget: firstCamKey?.cameraTarget,
       });
@@ -1246,41 +1578,13 @@ export function compileStoryboardStateMachine(
       }
     }
 
-    const reuseKey = `${plan.charId ?? 'none'}_${plan.framing}_${plan.side}_${plan.cameraMode}`;
+    const reuseKey = `${plan.charId ?? 'none'}_${plan.framing}_${plan.side}_${plan.cameraMode}_${plan.cameraMove}`;
     if (!cam) cam = camReuseMap.get(reuseKey);
 
+    const spec = computeFramingSpec(plan.framing, plan.side);
+    const { dist, camY, lookY, fov, azRad, lookAtBone } = spec;
+
     if (!cam) {
-      let dist = 3.6;
-      let camY = 1.65;
-      let lookY = 1.05;
-      let fov = 44;
-      let lookAtBone: 'head' | 'chest' | 'body' = 'chest';
-      if (plan.framing === 'wide') {
-        dist = 5.8;
-        camY = 2.35;
-        lookY = 0.9;
-        fov = 48;
-        lookAtBone = 'body';
-      } else if (plan.framing === 'closeup') {
-        dist = 2.1;
-        camY = 1.5;
-        lookY = 1.38;
-        fov = 40;
-        lookAtBone = 'head';
-      } else if (plan.framing === 'lowAngle') {
-        dist = 3.2;
-        camY = 0.7;
-        lookY = 1.1;
-        fov = 42;
-      }
-
-      // Stage-space azimuth (0° = front +Z, 35° = three-quarter right, 85° = side, 180° = behind)
-      let azDeg = 28;
-      if (plan.side === 'front') azDeg = 10;
-      else if (plan.side === 'side') azDeg = 82;
-      else if (plan.side === 'behind') azDeg = 165;
-      const azRad = (azDeg * Math.PI) / 180;
-
       const camPos: [number, number, number] = plan.manualCamPos ?? [
         round3(plan.anchorPos[0] + Math.sin(azRad) * dist),
         round3(Math.max(0.5, plan.anchorPos[1] + camY)),
@@ -1301,9 +1605,15 @@ export function compileStoryboardStateMachine(
             ]
           : undefined;
 
+      const framingLabel =
+        plan.framing === 'mcu'
+          ? 'MCU'
+          : plan.framing === 'extremeCloseup'
+          ? 'ECU'
+          : plan.framing.toUpperCase();
       cam = {
         id: `cam_sb_${uid()}`,
-        name: `${plan.framing.toUpperCase()} (${plan.side})`,
+        name: `${framingLabel} (${plan.side})${plan.cameraMove !== 'static' ? ` · ${plan.cameraMove}` : ''}`,
         position: camPos,
         target: camTarget,
         fov,
@@ -1312,22 +1622,59 @@ export function compileStoryboardStateMachine(
         followOffset,
         lookAtBone,
         lookAtOffsetY: lookY,
-        dofEnabled: plan.framing === 'closeup',
+        dofEnabled:
+          plan.framing === 'mcu' ||
+          plan.framing === 'closeup' ||
+          plan.framing === 'extremeCloseup',
         visible: false, // Keep storyboard camera avatars hidden in viewport by default (still active in Scene & cuts)
       };
       nextCameras.push(cam);
       camReuseMap.set(reuseKey, cam);
     }
 
-    // Only emit a new camera cut cue if camera actually changed from previous cue (or first shot)
+    // Emit keyframed Cam & Look cues with explicit pose + ease (so pushIn/pullOut glide smoothly on timeline!)
+    const startCuePos: [number, number, number] = plan.manualCamPos
+      ? [...plan.manualCamPos]
+      : [...cam.position];
+    const startCueTarget: [number, number, number] = plan.manualCamTarget
+      ? [...plan.manualCamTarget]
+      : [...cam.target];
+
     const prevCue = cameraCues[cameraCues.length - 1];
-    if (!prevCue || prevCue.cameraId !== cam.id) {
+    if (!prevCue || prevCue.cameraId !== cam.id || plan.cameraMove === 'pushIn' || plan.cameraMove === 'pullOut') {
       cameraCues.push({
         id: `cue_${uid()}`,
         time: toNorm(plan.startSec),
         kind: 'camera',
         label: plan.label,
         cameraId: cam.id,
+        position: startCuePos,
+        target: startCueTarget,
+        fov: cam.fov,
+        ease: plan.cameraMove === 'static' ? 'hold' : 'smooth',
+      });
+    }
+
+    if (plan.cameraMove === 'pushIn' || plan.cameraMove === 'pullOut') {
+      const scale = plan.cameraMove === 'pushIn' ? 0.68 : 1.38;
+      const dx = startCuePos[0] - startCueTarget[0];
+      const dy = startCuePos[1] - startCueTarget[1];
+      const dz = startCuePos[2] - startCueTarget[2];
+      const endPos: [number, number, number] = [
+        round3(startCueTarget[0] + dx * scale),
+        round3(Math.max(0.5, startCueTarget[1] + dy * scale)),
+        round3(startCueTarget[2] + dz * scale),
+      ];
+      cameraCues.push({
+        id: `cue_${uid()}`,
+        time: toNorm(Math.max(plan.startSec + 0.25, plan.endSec - 0.05)),
+        kind: 'camera',
+        label: `${plan.label} (${plan.cameraMove === 'pushIn' ? 'In' : 'Out'})`,
+        cameraId: cam.id,
+        position: endPos,
+        target: startCueTarget,
+        fov: cam.fov,
+        ease: 'smooth',
       });
     }
   }

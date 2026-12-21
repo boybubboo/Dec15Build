@@ -8,11 +8,14 @@ import {
   Film,
   Loader2,
   Plus,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import type {
+  CoreMotionSlotBinding,
+  CustomMotionPreset,
   StorySceneState,
   StoryStoryboardDraft,
   StoryStoryboardShot,
@@ -35,6 +38,12 @@ interface StoryLeftStoryboardTabProps {
   onUpdateDraft: (next: StoryStoryboardDraft) => void;
   onSelectShot: (shotId: string) => void;
   onAndAction: () => void;
+  autoStageOnGenerate?: boolean;
+  onToggleAutoStageOnGenerate?: () => void;
+  onFocusCamLookTimeline?: () => void;
+  coreMotionBindings?: Record<string, CoreMotionSlotBinding>;
+  customMotionLibrary?: CustomMotionPreset[];
+  onOpenMotionChart?: () => void;
 }
 
 const SAMPLE_SCRIPT = `Our hero strolls into the clearing, looking around with a curious smirk.
@@ -48,31 +57,74 @@ export const StoryLeftStoryboardTab: React.FC<StoryLeftStoryboardTabProps> = ({
   onUpdateDraft,
   onSelectShot,
   onAndAction,
+  autoStageOnGenerate = true,
+  onToggleAutoStageOnGenerate,
+  onFocusCamLookTimeline,
+  coreMotionBindings,
+  customMotionLibrary,
+  onOpenMotionChart,
 }) => {
   const [subTab, setSubTab] = useState<'script' | 'board'>(
     draft.shots.length > 0 ? 'board' : 'script'
   );
   const [isGenerating, setIsGenerating] = useState(false);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
 
   const handleGenerateStoryboard = async () => {
     const trimmed = draft.scriptText.trim();
     if (!trimmed) return;
     setIsGenerating(true);
-    setStatusNote(null);
     try {
-      const res = await generateStoryboardFromScript(trimmed, sceneState);
+      const res = await generateStoryboardFromScript(trimmed, sceneState, {
+        coreMotionBindings,
+        customMotionLibrary,
+      });
       onUpdateDraft({
         scriptText: draft.scriptText,
         shots: res.shots,
+        generatedBy: res.usedAi ? 'ai' : 'local',
+        lastNote: res.note,
       });
-      setStatusNote(res.note ?? null);
       setSubTab('board');
       if (res.shots[0]) {
         onSelectShot(res.shots[0].id);
       }
     } finally {
       setIsGenerating(false);
+    }
+  };
+
+  const formatFraming = (f: StoryStoryboardShot['cameraFraming']): string => {
+    switch (f) {
+      case 'establishing':
+        return 'Est.';
+      case 'wide':
+        return 'Wide';
+      case 'medium':
+        return 'Med';
+      case 'mcu':
+        return 'MCU';
+      case 'closeup':
+        return 'CU';
+      case 'extremeCloseup':
+        return 'ECU';
+      case 'lowAngle':
+        return 'Low';
+      default:
+        return f;
+    }
+  };
+
+  const formatMove = (shot: StoryStoryboardShot): string => {
+    const move = shot.cameraMove ?? (shot.cameraFollow ? 'follow' : 'static');
+    switch (move) {
+      case 'follow':
+        return 'Follow';
+      case 'pushIn':
+        return 'Push In';
+      case 'pullOut':
+        return 'Pull Out';
+      default:
+        return 'Static';
     }
   };
 
@@ -215,6 +267,33 @@ export const StoryLeftStoryboardTab: React.FC<StoryLeftStoryboardTabProps> = ({
             className="w-full px-2.5 py-2 rounded-xl bg-[#E6F0E4] dark:bg-[#0B1710] border border-[#365B43] text-xs font-medium leading-relaxed resize-y focus:outline-none focus:border-[#F3C454]"
           />
 
+          {onToggleAutoStageOnGenerate && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoStageOnGenerate}
+              onClick={onToggleAutoStageOnGenerate}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[#E6F0E4]/70 dark:bg-[#0B1710] border border-[#365B43]/70 hover:border-[#4ADE80]/60 flex items-center justify-between gap-2 transition-colors"
+            >
+              <span className="text-[10px] font-bold text-slate-700 dark:text-[#C4D6CA]">
+                Auto-stage Shot 1 on generate
+              </span>
+              <span
+                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
+                  autoStageOnGenerate
+                    ? 'bg-[#2BB673] border-[#2BB673]'
+                    : 'bg-[#15251B] border-[#365B43]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-2.5 w-2.5 rounded-full bg-white transition-transform ${
+                    autoStageOnGenerate ? 'translate-x-3.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={isGenerating || !draft.scriptText.trim()}
@@ -237,12 +316,67 @@ export const StoryLeftStoryboardTab: React.FC<StoryLeftStoryboardTabProps> = ({
               </>
             )}
           </button>
+
+          {onOpenMotionChart && (() => {
+            const customCount = Object.values(coreMotionBindings ?? {}).filter(
+              (b) => b.sourceKind !== 'native'
+            ).length;
+            return (
+              <button
+                type="button"
+                onClick={onOpenMotionChart}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-transparent border border-[#365B43]/70 hover:border-[#4ADE80]/70 text-[10px] font-bold text-slate-600 dark:text-[#A6BAAF] hover:text-slate-900 dark:hover:text-white flex items-center justify-between gap-2 transition-colors"
+              >
+                <span>Core Motion Chart</span>
+                <span className="font-mono tabular-nums text-[10px] text-slate-500 dark:text-[#7E998B]">
+                  {customCount > 0 ? `${customCount} custom loaded` : 'Load Mixamo / ActorCore'}
+                </span>
+              </button>
+            );
+          })()}
         </div>
       ) : (
         <div className="space-y-2.5">
-          {statusNote && (
-            <div className="px-2.5 py-1.5 rounded-lg bg-[#15251B] border border-[#365B43] text-[10px] text-[#9CB0A3]">
-              {statusNote}
+          {(draft.generatedBy || draft.lastNote || draft.scriptText.trim()) && (
+            <div
+              className={`px-2.5 py-2 rounded-xl border flex flex-col gap-1 ${
+                draft.generatedBy === 'ai'
+                  ? 'bg-[#0C2618] border-[#2BB673]/70'
+                  : 'bg-[#261D0D] border-[#F3C454]/60'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider ${
+                    draft.generatedBy === 'ai' ? 'text-[#4ADE80]' : 'text-[#F3C454]'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      draft.generatedBy === 'ai' ? 'bg-[#4ADE80]' : 'bg-[#F3C454]'
+                    }`}
+                  />
+                  {draft.generatedBy === 'ai' ? 'AI Directed' : 'Local Draft'}
+                </span>
+                {draft.scriptText.trim() && (
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => void handleGenerateStoryboard()}
+                    className="px-2 py-0.5 rounded-md bg-black/30 border border-white/15 text-[9px] font-black text-white/90 hover:border-[#F3C454] inline-flex items-center gap-1 disabled:opacity-50"
+                  >
+                    {isGenerating ? (
+                      <Loader2 size={9} className="animate-spin" />
+                    ) : (
+                      <RefreshCw size={9} />
+                    )}
+                    <span>Re-direct</span>
+                  </button>
+                )}
+              </div>
+              {draft.lastNote && (
+                <p className="text-[10px] text-[#DCE8DC]/85 leading-snug">{draft.lastNote}</p>
+              )}
             </div>
           )}
 
@@ -353,12 +487,12 @@ export const StoryLeftStoryboardTab: React.FC<StoryLeftStoryboardTabProps> = ({
                       </div>
                     </div>
 
-                    {/* Tagged Pills: Camera, Motion, Emotion */}
+                    {/* Tagged Chips: Camera + Move, Motion, Emotion, Distance/Gaze */}
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       <span className="px-1.5 py-0.5 rounded bg-[#0E2838] border border-[#38BDF8]/50 text-[9px] font-bold text-[#7DD3FC] inline-flex items-center gap-0.5">
                         <Camera size={9} />
                         <span>
-                          {shot.cameraFraming} · {shot.cameraSide}
+                          {formatFraming(shot.cameraFraming)} · {formatMove(shot)}
                         </span>
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-[#0E2619] border border-[#2BB673]/50 text-[9px] font-bold text-[#86EFAC]">
@@ -367,6 +501,16 @@ export const StoryLeftStoryboardTab: React.FC<StoryLeftStoryboardTabProps> = ({
                       <span className="px-1.5 py-0.5 rounded bg-[#2E1324] border border-[#F472B6]/50 text-[9px] font-bold text-[#F9A8D4]">
                         {expLabel}
                       </span>
+                      {shot.distanceSteps && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#29200C] border border-[#F3C454]/50 text-[9px] font-bold text-[#FDE68A]">
+                          ~{shot.distanceSteps} steps
+                        </span>
+                      )}
+                      {shot.turnToLook && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#182338] border border-[#93C5FD]/50 text-[9px] font-bold text-[#BFDBFE]">
+                          Turn to cam
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -397,6 +541,16 @@ export const StoryLeftStoryboardTab: React.FC<StoryLeftStoryboardTabProps> = ({
                 <Clapperboard size={14} />
                 <span>AND ACTION! (Send to Timeline)</span>
               </button>
+              {onFocusCamLookTimeline && (
+                <button
+                  type="button"
+                  onClick={onFocusCamLookTimeline}
+                  className="w-full py-1.5 px-2.5 rounded-lg bg-[#0E2838] border border-[#38BDF8]/60 hover:border-[#38BDF8] text-[#7DD3FC] text-[10px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Camera size={11} />
+                  <span>Open Cam &amp; Look Timeline</span>
+                </button>
+              )}
             </div>
           )}
         </div>

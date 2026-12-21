@@ -77,6 +77,8 @@ interface StoryLeftPanelProps {
   onAddLightShaft?: () => void;
   onAddCamera: () => void;
   onSwitchToCamera: (camId: string) => void;
+  switchLiveOnAdd?: boolean;
+  onToggleSwitchLiveOnAdd?: () => void;
   onSelectAsset: (asset: StoryAssetPreviewTarget) => void;
   onAddAssetToScene: (asset: StoryAssetPreviewTarget, position?: [number, number, number]) => void;
   onStartDragAsset: (asset: StoryAssetPreviewTarget) => void;
@@ -159,6 +161,11 @@ interface StoryLeftPanelProps {
   onUpdateStoryboardDraft?: (next: StoryStoryboardDraft) => void;
   onSelectStoryboardShot?: (shotId: string) => void;
   onAndActionStoryboard?: () => void;
+  autoStageOnGenerate?: boolean;
+  onToggleAutoStageOnGenerate?: () => void;
+  onFocusCamLookTimeline?: () => void;
+  onOpenMotionChart?: () => void;
+  onOpenFullVisualBrowser?: () => void;
   springBoneDrawMode?: boolean;
   springBoneDrawSegments?: number;
   onChangeSpringBoneDrawSegments?: (segments: number) => void;
@@ -205,6 +212,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onAddLightShaft,
   onAddCamera,
   onSwitchToCamera,
+  switchLiveOnAdd = false,
+  onToggleSwitchLiveOnAdd,
   onSelectAsset,
   onAddAssetToScene,
   onStartDragAsset,
@@ -277,6 +286,11 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
   onUpdateStoryboardDraft,
   onSelectStoryboardShot,
   onAndActionStoryboard,
+  autoStageOnGenerate = true,
+  onToggleAutoStageOnGenerate,
+  onFocusCamLookTimeline,
+  onOpenMotionChart,
+  onOpenFullVisualBrowser,
   springBoneDrawMode,
   springBoneDrawSegments,
   onChangeSpringBoneDrawSegments,
@@ -390,6 +404,8 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onAddLightShaft={onAddLightShaft}
             onAddCamera={onAddCamera}
             onSwitchToCamera={onSwitchToCamera}
+            switchLiveOnAdd={switchLiveOnAdd}
+            onToggleSwitchLiveOnAdd={onToggleSwitchLiveOnAdd}
             onAddBeatAtPlayhead={onAddBeatAtPlayhead}
             onJumpToBeat={onJumpToBeat}
             onSelectBeat={onSelectBeat}
@@ -426,6 +442,7 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onStartDragAsset={onStartDragAsset}
             isPickingMixSlotB={isPickingMixSlotB}
             onPickAnimForMixSlotB={onPickAnimForMixSlotB}
+            onOpenFullVisualBrowser={onOpenFullVisualBrowser}
           />
         )}
 
@@ -530,6 +547,12 @@ export const StoryLeftPanel: React.FC<StoryLeftPanelProps> = ({
             onUpdateDraft={onUpdateStoryboardDraft}
             onSelectShot={onSelectStoryboardShot}
             onAndAction={onAndActionStoryboard}
+            autoStageOnGenerate={autoStageOnGenerate}
+            onToggleAutoStageOnGenerate={onToggleAutoStageOnGenerate}
+            onFocusCamLookTimeline={onFocusCamLookTimeline}
+            coreMotionBindings={store.currentProject?.coreMotionBindings}
+            customMotionLibrary={store.currentProject?.customMotionLibrary}
+            onOpenMotionChart={onOpenMotionChart}
           />
         )}
       </div>

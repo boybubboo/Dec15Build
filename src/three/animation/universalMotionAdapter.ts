@@ -575,10 +575,10 @@ function createVirtualInstanceWrapper(opts: {
       controller.setSpeechOwnerKey(ownerKey);
     },
     isDrinkPropVisible: () => controller.isDrinkPropVisible(),
-    evaluateMaskedOverlay: (slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride, mixControl) => {
-      controller.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride, mixControl);
+    evaluateMaskedOverlay: (slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride, mixControl, presetIdOverride) => {
+      controller.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride, mixControl, presetIdOverride);
     },
-    crossfadeScrubFrom: (fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop, fromMixControl) => {
+    crossfadeScrubFrom: (fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop, fromMixControl, fromPresetId) => {
       controller.crossfadeScrubPoseFrom(
         fromSlot,
         fromTimeSec,
@@ -588,10 +588,11 @@ function createVirtualInstanceWrapper(opts: {
         blendAlpha,
         fromWalkGait,
         fromLoop,
-        fromMixControl
+        fromMixControl,
+        fromPresetId
       );
     },
-    evaluateDeterministicAtTime: (slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride, mixControl) => {
+    evaluateDeterministicAtTime: (slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride, mixControl, presetIdOverride) => {
       controller.evaluateSlotDeterministicAtTime(
         slot,
         scaledTimeSec,
@@ -601,7 +602,8 @@ function createVirtualInstanceWrapper(opts: {
         loop,
         realDt,
         walkGaitOverride,
-        mixControl
+        mixControl,
+        presetIdOverride
       );
     },
     applyStoryPostPoseFaceAndLook: (realDt, opts) => {

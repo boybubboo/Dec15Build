@@ -2015,6 +2015,13 @@ export function useMakerStore() {
           | 'blendInSec'
           | 'blendOutSec'
           | 'tags'
+          | 'coreCategory'
+          | 'aiActionRole'
+          | 'aiMood'
+          | 'aiSummary'
+          | 'aiStance'
+          | 'aiEnergy'
+          | 'aiCatalogedAt'
         >
       >
     ) => {

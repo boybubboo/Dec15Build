@@ -104,6 +104,11 @@ import {
   STORYBOOK_ALL_SKILL_SLOTS,
 } from '../../data/storybookAnimalSkills';
 import { MOTION_SLOT_METADATA } from '../../data/motionLibrary';
+import {
+  inferUnifiedCoreCategory,
+  mapCoreCategoryToLegacyCategory,
+  sortMotionLibraryWithAi,
+} from '../project/motionAiClassifier';
 import type {
   BonePoseAngles,
   CustomAssetMeta,
@@ -7903,6 +7908,25 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             if (savedPresetId === presetId) {
               setDraft((prev) => ({ ...prev, ...patch }));
             }
+          }}
+          onAiSortAll={async () => {
+            const lib = store.currentProject?.customMotionLibrary ?? [];
+            if (lib.length === 0) return;
+            const { presets, usedAi, aiUpdatedCount } = await sortMotionLibraryWithAi(lib);
+            const normalized = presets.map((p) => {
+              const cc = inferUnifiedCoreCategory(p);
+              return {
+                ...p,
+                coreCategory: cc,
+                category: mapCoreCategoryToLegacyCategory(cc),
+              };
+            });
+            store.importMotionPresetsBulk(normalized);
+            flashToast(
+              usedAi
+                ? `AI sorted ${aiUpdatedCount} motions into unified categories`
+                : `Auto-sorted ${normalized.length} motions by title & mood`
+            );
           }}
           onDecategorizeAllMixamo={() => {
             const count = store.decategorizeAllMixamoMotions();

@@ -72,7 +72,10 @@ export type StoryHelpId =
   | 'tlFps'
   | 'tlDuration'
   | 'tlZoom'
-  | 'tlFit';
+  | 'tlFit'
+  | 'tlCameraSelect'
+  | 'tlCameraKey'
+  | 'tlLookCue';
 
 export const STORY_TOOL_HELP: Record<StoryHelpId, ToolHelpEntry> = {
   // Top Toolbar
@@ -608,5 +611,29 @@ export const STORY_TOOL_HELP: Record<StoryHelpId, ToolHelpEntry> = {
     summary: 'Resets timeline zoom back to 100% and scrolls to the beginning so you can see the entire scene end to end.',
     tip: 'Useful after zooming deep into a tricky lip-sync line.',
     accent: 'sky',
+  },
+  tlCameraSelect: {
+    title: 'Active Camera Selector',
+    tag: 'Live Camera',
+    summary:
+      'Pick any preset camera to immediately go Live through its lens in the 3D viewport—synced directly with the Live button in the Scene tab.',
+    tip: 'Frame your starting view, press the blue Camera icon to drop Key 1, move the playhead, zoom/orbit, then press it again for a smooth moving shot.',
+    accent: 'sky',
+  },
+  tlCameraKey: {
+    title: 'Key Camera View at Playhead',
+    tag: 'Camera Keyframe',
+    summary:
+      'Saves the active camera’s exact live position, aim, and zoom (FOV) right at the playhead. Two keys on the same camera automatically connect into a smooth Moving shot!',
+    tip: 'When this button glows amber, you have zoomed or moved the camera since your last key—click it to stamp the new shot.',
+    accent: 'emerald',
+  },
+  tlLookCue: {
+    title: 'Add Look / Mood Cue',
+    tag: 'Lighting Cue',
+    summary:
+      'Drops a lighting mood marker at the playhead so your scene can shift look presets (like Daylight to Golden Hour) right on cue during playback.',
+    tip: 'Click any yellow Sun marker on the timeline to change which Look preset it triggers.',
+    accent: 'gold',
   },
 };

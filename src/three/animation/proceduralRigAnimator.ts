@@ -3710,7 +3710,8 @@ export class ProceduralRigController {
     mirror: boolean,
     timeAlreadyScaled = false,
     walkGaitOverride?: StoryWalkGaitSettings | null,
-    loopOverride?: boolean
+    loopOverride?: boolean,
+    presetIdOverride?: string | null
   ) {
     const prevElapsed = this.elapsed;
     const prevSlotElapsed = this.slotElapsed;
@@ -3735,7 +3736,9 @@ export class ProceduralRigController {
     this.resetToRestPose();
     const isLoco = slot === 'walk' || slot === 'run';
     const customPreset =
-      isLoco && this.activeWalkGaitOverride ? null : this.getDefaultPresetForSlot(slot);
+      (presetIdOverride
+        ? this.customAnimations.find((p) => p.id === presetIdOverride)
+        : undefined) ?? this.getDefaultPresetForSlot(slot);
     if (customPreset) {
       const dur = Math.max(0.15, customPreset.duration);
       const rawNorm = effTime / dur;
@@ -3748,6 +3751,9 @@ export class ProceduralRigController {
       this.applyCustomPresetAtTime(customPreset, tNorm);
       if (customPreset.calibration) {
         this.applyMotionImportCalibration(customPreset.calibration);
+      }
+      if (isLoco && this.activeWalkGaitOverride) {
+        this.applyAdditiveWalkGait(this.activeWalkGaitOverride, effTime, slot);
       }
     } else {
       if (isLoco) {
@@ -3915,6 +3921,121 @@ export class ProceduralRigController {
         left: cal.handPoses.left ? { ...cal.handPoses.left } : this.activePresetHandPoses?.left,
         right: cal.handPoses.right ? { ...cal.handPoses.right } : this.activePresetHandPoses?.right,
       };
+    }
+  }
+
+  /**
+   * Layers expressive Story Mode Walk Gait settings additively on top of any imported
+   * Mixamo / ActorCore / custom locomotion clip so users retain full gait control
+   * without losing mocap quality.
+   * All deltas are zero-centered on DEFAULT_STORY_WALK_GAIT.
+   */
+  public applyAdditiveWalkGait(
+    gait: StoryWalkGaitSettings | null | undefined,
+    effTime: number,
+    slot: CustomClipSlot
+  ) {
+    if (!gait) return;
+
+    const bob = THREE.MathUtils.clamp(gait.bob ?? 1.0, 0, 2.0);
+    const sway = THREE.MathUtils.clamp(gait.sway ?? 0.45, 0, 2.0);
+    const posture = THREE.MathUtils.clamp(gait.posture ?? 0, -1, 1);
+    const shouldersBack = THREE.MathUtils.clamp(gait.shouldersBack ?? 0.15, -1, 1);
+    const armSwing = THREE.MathUtils.clamp(gait.armSwing ?? 1.0, 0, 1.85);
+    const kneeLift = THREE.MathUtils.clamp(gait.kneeLift ?? 1.0, 0.4, 1.7);
+    const feetSpreadDeg = THREE.MathUtils.clamp(gait.feetSpreadDeg ?? -2, -16, 16);
+    const headTilt = THREE.MathUtils.clamp(gait.headTilt ?? 0, -1, 1);
+
+    const dShoulders = shouldersBack - 0.15;
+    const dSway = sway - 0.45;
+    const dSpreadDeg = feetSpreadDeg - -2;
+
+    const hipsCap = this.resolvePresetBoneTarget('hips');
+    if (hipsCap && Math.abs(bob - 1.0) > 0.01) {
+      const dy = hipsCap.node.position.y - hipsCap.restPos.y;
+      hipsCap.node.position.y = hipsCap.restPos.y + dy * bob;
+    }
+
+    // Posture slump/upright + open chest from shouldersBack
+    const leanDeg = posture * 12.6;
+    const chestOpenDeg = -dShoulders * 6.9;
+    if (Math.abs(leanDeg) > 0.05 || Math.abs(chestOpenDeg) > 0.05) {
+      this.applyCharSpaceAdditiveBoneAngles('spine', [
+        leanDeg * 0.58 + chestOpenDeg * 0.35,
+        0,
+        0,
+      ]);
+      this.applyCharSpaceAdditiveBoneAngles('chest', [
+        leanDeg * 0.42 + chestOpenDeg * 0.65,
+        0,
+        0,
+      ]);
+    }
+
+    // Clavicles pulled back (optimistic/proud) or rolled forward (slumped)
+    if (Math.abs(dShoulders) > 0.01) {
+      this.applyCharSpaceAdditiveBoneAngles('leftShoulder', [
+        -dShoulders * 4.0,
+        dShoulders * 9.0,
+        -dShoulders * 2.8,
+      ]);
+      this.applyCharSpaceAdditiveBoneAngles('rightShoulder', [
+        -dShoulders * 4.0,
+        -dShoulders * 9.0,
+        dShoulders * 2.8,
+      ]);
+    }
+
+    // Head mood tilt (positive = chin up/optimistic, negative = chin down/sad)
+    const headPitchDeg = -headTilt * 13.75;
+    if (Math.abs(headPitchDeg) > 0.05) {
+      this.applyCharSpaceAdditiveBoneAngles('neck', [headPitchDeg * 0.35, 0, 0]);
+      this.applyCharSpaceAdditiveBoneAngles('head', [headPitchDeg * 0.65, 0, 0]);
+    }
+
+    // Subtle sinusoidal hip & shoulder sway delta synced to walk/run cadence
+    if (Math.abs(dSway) > 0.02) {
+      const freq = slot === 'run' ? 7.8 : 4.8;
+      const swingSin = Math.cos(effTime * freq);
+      const hipsRollDeg = swingSin * 2.4 * dSway;
+      const shoulderCounterDeg = -swingSin * 2.1 * dSway;
+      this.applyCharSpaceAdditiveBoneAngles('hips', [0, 0, hipsRollDeg]);
+      this.applyCharSpaceAdditiveBoneAngles('spine', [0, 0, shoulderCounterDeg * 0.5]);
+      this.applyCharSpaceAdditiveBoneAngles('chest', [0, 0, shoulderCounterDeg * 0.7]);
+    }
+
+    // Scale arm swing deviation around rest pose softly
+    if (Math.abs(armSwing - 1.0) > 0.02) {
+      for (const armRole of ['leftUpperArm', 'rightUpperArm'] as const) {
+        const cap = this.resolvePresetBoneTarget(armRole);
+        if (!cap) continue;
+        this.scaleBoneQuatFromRest(cap.restQuat, cap.node.quaternion, armSwing, _qPoseA);
+        cap.node.quaternion.copy(_qPoseA);
+      }
+    }
+
+    // Scale knee flexion around rest pose softly for higher step / flatter shuffle
+    if (Math.abs(kneeLift - 1.0) > 0.02) {
+      for (const kneeRole of ['leftLowerLeg', 'rightLowerLeg'] as const) {
+        const cap = this.resolvePresetBoneTarget(kneeRole);
+        if (!cap) continue;
+        this.scaleBoneQuatFromRest(cap.restQuat, cap.node.quaternion, kneeLift, _qPoseA);
+        cap.node.quaternion.copy(_qPoseA);
+      }
+    }
+
+    // Foot track spread offset respecting rig bone polarity
+    if (Math.abs(dSpreadDeg) > 0.1) {
+      const lLegCap = this.settings.boneMap.leftUpperLeg
+        ? this.allBones.get(this.settings.boneMap.leftUpperLeg)
+        : undefined;
+      const rLegCap = this.settings.boneMap.rightUpperLeg
+        ? this.allBones.get(this.settings.boneMap.rightUpperLeg)
+        : undefined;
+      const lSign = lLegCap && Math.abs(lLegCap.charPosX) > 0.01 ? Math.sign(lLegCap.charPosX) : 1;
+      const rSign = rLegCap && Math.abs(rLegCap.charPosX) > 0.01 ? Math.sign(rLegCap.charPosX) : -1;
+      this.applyCharSpaceAdditiveBoneAngles('leftUpperLeg', [0, 0, lSign * dSpreadDeg]);
+      this.applyCharSpaceAdditiveBoneAngles('rightUpperLeg', [0, 0, rSign * dSpreadDeg]);
     }
   }
 
@@ -4573,7 +4694,8 @@ export class ProceduralRigController {
     loop: boolean,
     realDt: number,
     walkGaitOverride?: StoryWalkGaitSettings | null,
-    mixControl?: StoryMotionClipControls | null
+    mixControl?: StoryMotionClipControls | null,
+    presetIdOverride?: string | null
   ) {
     if (this.allBones.size === 0) return;
     const safeDt = Math.min(0.08, Math.max(0, realDt));
@@ -4586,7 +4708,8 @@ export class ProceduralRigController {
       mirror,
       true,
       walkGaitOverride,
-      loop
+      loop,
+      presetIdOverride
     );
     if (mixControl) {
       this.applyMixControlModifiersToCurrentPose(mixControl, true);
@@ -4636,7 +4759,8 @@ export class ProceduralRigController {
     mirror = false,
     holdPose = false,
     walkGaitOverride?: StoryWalkGaitSettings | null,
-    mixControl?: StoryMotionClipControls | null
+    mixControl?: StoryMotionClipControls | null,
+    presetIdOverride?: string | null
   ) {
     const w = THREE.MathUtils.clamp(weight, 0, 1);
     if (w <= 0.001 || this.allBones.size === 0) return;
@@ -4665,7 +4789,9 @@ export class ProceduralRigController {
       holdPose,
       mirror,
       true,
-      walkGaitOverride
+      walkGaitOverride,
+      undefined,
+      presetIdOverride
     );
     if (mixControl) {
       // Scale intensity, offsets, and root locks before blending with base pose
@@ -4736,7 +4862,8 @@ export class ProceduralRigController {
     blendAlpha: number,
     fromWalkGait?: StoryWalkGaitSettings | null,
     fromLoop?: boolean,
-    fromMixControl?: StoryMotionClipControls | null
+    fromMixControl?: StoryMotionClipControls | null,
+    fromPresetId?: string | null
   ) {
     const a = smooth01(THREE.MathUtils.clamp(blendAlpha, 0, 1));
     if (a >= 0.999 || this.allBones.size === 0) return;
@@ -4766,7 +4893,8 @@ export class ProceduralRigController {
       fromMirror,
       true,
       fromWalkGait,
-      fromLoop
+      fromLoop,
+      fromPresetId
     );
     if (fromMixControl) {
       this.applyMixControlModifiersToCurrentPose(fromMixControl, true);
@@ -7210,6 +7338,12 @@ export class ProceduralRigController {
       const rawNorm = tSec / dur;
       const tNorm = customPreset.loop ? rawNorm % 1 : Math.min(1, rawNorm);
       this.applyCustomPresetAtTime(customPreset, tNorm);
+      if (
+        (targetStep.slot === 'walk' || targetStep.slot === 'run') &&
+        this.activeWalkGaitOverride
+      ) {
+        this.applyAdditiveWalkGait(this.activeWalkGaitOverride, tSec, targetStep.slot);
+      }
       if (targetStep.slot === 'drink') this.drinkPropVisible = true;
     } else {
       this.evaluateProceduralSlotRaw(targetStep.slot, tSec, stepDt, speed);
@@ -7592,6 +7726,12 @@ export class ProceduralRigController {
         const rawNorm = this.slotElapsed / dur;
         const tNorm = customPreset.loop ? rawNorm % 1 : Math.min(1, rawNorm);
         this.applyCustomPresetAtTime(customPreset, tNorm);
+        if (
+          (slot === 'walk' || slot === 'run') &&
+          this.activeWalkGaitOverride
+        ) {
+          this.applyAdditiveWalkGait(this.activeWalkGaitOverride, this.slotElapsed, slot);
+        }
         this.applyActivePoseTransition(clampedDt);
         const smoothLambda = isCombatAttackSlot
           ? (this.transitionDuration > 0 ? 44 : 36)

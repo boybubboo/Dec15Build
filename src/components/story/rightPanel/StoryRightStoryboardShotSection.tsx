@@ -51,6 +51,7 @@ import { SliderNumericPair } from './StoryRightShared';
 interface StoryRightStoryboardShotSectionProps {
   sceneState: StorySceneState;
   shot: StoryStoryboardShot;
+  allShots?: StoryStoryboardShot[];
   characters: StorySceneItem[];
   isPreviewingShot: boolean;
   loopPreviewShot?: boolean;
@@ -65,6 +66,9 @@ interface StoryRightStoryboardShotSectionProps {
   transformTool?: StoryTransformTool;
   onChangeTransformTool?: (tool: StoryTransformTool) => void;
   onOpenPinPathPlanner?: (charId: string, targetPropId?: string | null) => void;
+  coreMotionBindings?: Record<string, import('../../../types/motion').CoreMotionSlotBinding>;
+  customMotionLibrary?: import('../../../types/motion').CustomMotionPreset[];
+  onOpenFullVisualBrowser?: () => void;
 }
 
 const KEY_COLOR_MAP: Record<StoryShotKeyCategory, { dot: string; badge: string; label: string }> = {
@@ -99,6 +103,7 @@ export const StoryRightStoryboardShotSection: React.FC<
 > = ({
   sceneState,
   shot,
+  allShots,
   characters,
   isPreviewingShot,
   loopPreviewShot = false,
@@ -113,6 +118,9 @@ export const StoryRightStoryboardShotSection: React.FC<
   transformTool = 'move',
   onChangeTransformTool,
   onOpenPinPathPlanner,
+  coreMotionBindings,
+  customMotionLibrary,
+  onOpenFullVisualBrowser,
 }) => {
   const [refineText, setRefineText] = useState('');
   const [isRefining, setIsRefining] = useState(false);
@@ -166,6 +174,7 @@ export const StoryRightStoryboardShotSection: React.FC<
       ...(first
         ? {
             motionPresetId: first.motionPresetId,
+            customMotionPresetId: first.customMotionPresetId,
             motionSpeed: first.speed,
             walkDirection: first.walkDirection,
             walkStyle: first.walkStyle,
@@ -299,7 +308,10 @@ export const StoryRightStoryboardShotSection: React.FC<
     if (!instr) return;
     setIsRefining(true);
     try {
-      const updated = await refineStoryboardShot(shot, instr, sceneState);
+      const updated = await refineStoryboardShot(shot, instr, sceneState, allShots, {
+        coreMotionBindings,
+        customMotionLibrary,
+      });
       onUpdateShot(shot.id, updated);
       setRefineText('');
     } finally {
@@ -694,7 +706,11 @@ export const StoryRightStoryboardShotSection: React.FC<
           {actions.map((cap, idx) => {
             const expanded = expandedCapIds[cap.id] ?? idx === 0;
             const capLoco = isLocoPreset(cap.motionPresetId);
+            const selectedCustomClip = cap.customMotionPresetId
+              ? customMotionLibrary?.find((m) => m.id === cap.customMotionPresetId)
+              : undefined;
             const capPresetLabel =
+              selectedCustomClip?.name ??
               STORY_MOTION_PRESETS.find((m) => m.id === cap.motionPresetId)?.label ??
               cap.motionPresetId;
             const capGait: StoryWalkGaitSettings = {
@@ -792,6 +808,61 @@ export const StoryRightStoryboardShotSection: React.FC<
                         onChange={(durationSec) => updateCapsule(cap.id, { durationSec }, true)}
                       />
                     </div>
+
+                    {((customMotionLibrary && customMotionLibrary.length > 0) ||
+                      onOpenFullVisualBrowser) && (
+                      <div className="flex items-end gap-1.5">
+                        {customMotionLibrary && customMotionLibrary.length > 0 && (
+                          <label className="flex-1 min-w-0 space-y-0.5 text-[9px] font-bold">
+                            <span className="text-slate-600 dark:text-[#9CB0A3]">
+                              Library Clip Variant ({customMotionLibrary.length})
+                            </span>
+                            <select
+                              value={cap.customMotionPresetId ?? ''}
+                              onChange={(e) => {
+                                const clipId = e.target.value || undefined;
+                                const picked = clipId
+                                  ? customMotionLibrary.find((m) => m.id === clipId)
+                                  : undefined;
+                                updateCapsule(cap.id, {
+                                  customMotionPresetId: clipId,
+                                  ...(picked && picked.duration > 0.25
+                                    ? { durationSec: Number(Math.min(12, Math.max(0.4, picked.duration)).toFixed(2)) }
+                                    : {}),
+                                }, Boolean(picked));
+                              }}
+                              className="w-full px-1.5 py-1 rounded bg-[#F3F8F1] dark:bg-[#0B1710] border border-[#365B43] text-[10px] font-bold truncate"
+                            >
+                              <option value="">
+                                Auto / Procedural ({STORY_MOTION_PRESETS.find((m) => m.id === cap.motionPresetId)?.label ?? cap.motionPresetId})
+                              </option>
+                              {customMotionLibrary.map((clip) => {
+                                const moodStr =
+                                  clip.aiMood && clip.aiMood !== 'neutral'
+                                    ? ` · ${clip.aiMood}`
+                                    : '';
+                                const roleStr = clip.aiActionRole ?? clip.slot;
+                                return (
+                                  <option key={clip.id} value={clip.id}>
+                                    {clip.name} ({roleStr}{moodStr} · {clip.duration.toFixed(1)}s)
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </label>
+                        )}
+                        {onOpenFullVisualBrowser && (
+                          <button
+                            type="button"
+                            onClick={onOpenFullVisualBrowser}
+                            title="Open Full Visual Motion Library & Sorter"
+                            className="px-2 py-1 rounded bg-[#0B1710] border border-[#365B43] text-[10px] font-bold text-[#9CB0A3] hover:text-white whitespace-nowrap shrink-0"
+                          >
+                            Browse
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {capLoco ? (
                       <div className="space-y-2">
@@ -1104,7 +1175,7 @@ export const StoryRightStoryboardShotSection: React.FC<
         </div>
 
         {!shot.cameraId && (
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-3 gap-1.5">
             <label className="space-y-0.5 text-[9px] font-bold">
               <span className="text-slate-600 dark:text-[#9CB0A3]">Framing</span>
               <select
@@ -1112,13 +1183,17 @@ export const StoryRightStoryboardShotSection: React.FC<
                 onChange={(e) =>
                   onUpdateShot(shot.id, {
                     cameraFraming: e.target.value as StoryStoryboardShot['cameraFraming'],
+                    explicitCameraCut: true,
                   })
                 }
-                className="w-full px-1.5 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold"
+                className="w-full px-1 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[10px] font-bold"
               >
+                <option value="establishing">Establishing</option>
                 <option value="wide">Wide</option>
                 <option value="medium">Medium</option>
+                <option value="mcu">Head &amp; Shoulders</option>
                 <option value="closeup">Close-Up</option>
+                <option value="extremeCloseup">Extreme CU</option>
                 <option value="lowAngle">Low Angle</option>
               </select>
             </label>
@@ -1129,14 +1204,36 @@ export const StoryRightStoryboardShotSection: React.FC<
                 onChange={(e) =>
                   onUpdateShot(shot.id, {
                     cameraSide: e.target.value as StoryStoryboardShot['cameraSide'],
+                    explicitCameraCut: true,
                   })
                 }
-                className="w-full px-1.5 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[11px] font-bold"
+                className="w-full px-1 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[10px] font-bold"
               >
                 <option value="front">Front</option>
                 <option value="threeQuarter">3/4 View</option>
                 <option value="side">Side</option>
                 <option value="behind">Behind</option>
+              </select>
+            </label>
+            <label className="space-y-0.5 text-[9px] font-bold">
+              <span className="text-slate-600 dark:text-[#9CB0A3]">Move</span>
+              <select
+                value={shot.cameraMove ?? (shot.cameraFollow ? 'follow' : 'static')}
+                onChange={(e) => {
+                  const move = e.target.value as NonNullable<StoryStoryboardShot['cameraMove']>;
+                  onUpdateShot(shot.id, {
+                    cameraMove: move,
+                    cameraFollow: move === 'follow',
+                    cameraMode: move === 'follow' ? 'autoFollow' : shot.cameraMode === 'manual' ? 'manual' : 'static',
+                    explicitCameraCut: true,
+                  });
+                }}
+                className="w-full px-1 py-1 rounded bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-[10px] font-bold"
+              >
+                <option value="static">Static</option>
+                <option value="follow">Follow</option>
+                <option value="pushIn">Push In</option>
+                <option value="pullOut">Pull Out</option>
               </select>
             </label>
           </div>

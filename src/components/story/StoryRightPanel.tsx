@@ -209,6 +209,7 @@ interface StoryRightPanelProps {
   onDuplicateKeyframe: (itemId: string, kfId: string) => void;
   onDeleteKeyframe: (itemId: string, kfId: string) => void;
   onUpdateCameraLookCue: (cueId: string, patch: Partial<StoryCameraLookCue>) => void;
+  onUpdateCameraCueFromLive?: (cueId: string) => void;
   onDeleteCameraLookCue: (cueId: string) => void;
   onUpdateBeat: (beatId: string, patch: Partial<StoryBeatMarker>) => void;
   onJumpToBeat: (beat: StoryBeatMarker) => void;
@@ -325,6 +326,7 @@ interface StoryRightPanelProps {
   ) => CustomMotionPreset;
   onSavedMixedMotion?: (preset: CustomMotionPreset) => void;
   onAddMixedToTimeline?: (charId: string, preset: CustomMotionPreset) => void;
+  onOpenFullVisualBrowser?: () => void;
 }
 
 export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
@@ -383,6 +385,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onDuplicateKeyframe,
   onDeleteKeyframe,
   onUpdateCameraLookCue,
+  onUpdateCameraCueFromLive,
   onDeleteCameraLookCue,
   onUpdateBeat,
   onJumpToBeat,
@@ -416,6 +419,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
   onDoneEditingSpringBone,
   onUpdateLook,
   onApplyCinemaPreset,
+  onOpenFullVisualBrowser,
   renderExportSettings,
   stillPreview,
   isRenderingStill,
@@ -947,6 +951,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             sceneState={sceneState}
             cueId={resolvedContext.cueId}
             onUpdateCameraLookCue={onUpdateCameraLookCue}
+            onUpdateCameraCueFromLive={onUpdateCameraCueFromLive}
             onDeleteCameraLookCue={onDeleteCameraLookCue}
           />
         )}
@@ -980,6 +985,7 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
             <StoryRightStoryboardShotSection
               sceneState={sceneState}
               shot={shot}
+              allShots={storyboardShots}
               characters={characters}
               isPreviewingShot={isPreviewingStoryboardShot}
               loopPreviewShot={loopStoryboardShotPreview}
@@ -993,6 +999,9 @@ export const StoryRightPanel: React.FC<StoryRightPanelProps> = ({
               transformTool={transformTool}
               onChangeTransformTool={onChangeTransformTool}
               onOpenPinPathPlanner={onOpenPinPathPlanner}
+              coreMotionBindings={store.currentProject?.coreMotionBindings}
+              customMotionLibrary={store.currentProject?.customMotionLibrary}
+              onOpenFullVisualBrowser={onOpenFullVisualBrowser}
             />
           );
         })()}

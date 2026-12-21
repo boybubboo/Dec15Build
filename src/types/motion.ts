@@ -841,7 +841,38 @@ export interface CustomMotionPreset {
   events?: MotionEventMarker[];
   /** Optional saved prop placement & grip override tuned for this specific motion */
   propPlacement?: import('./inventory').PropGripTransform & { heldObjectId?: string };
+  /** Categorized Core Motion bucket assigned by Smart Sort / AI Sort */
+  coreCategory?: CoreMotionCategoryId;
+  /** High-level behavioral role understood by the AI Board Builder */
+  aiActionRole?: MotionAiActionRole;
+  /** Emotional tone or style descriptor (e.g. 'happy', 'sad', 'confident', 'angry') */
+  aiMood?: string;
+  /** Concise 1-line description of what this clip looks like & when to cast it */
+  aiSummary?: string;
+  /** Primary body stance for transition & continuity planning */
+  aiStance?: CoreMotionStance;
+  /** Estimated energy level 0..1 */
+  aiEnergy?: number;
+  /** ISO timestamp when this clip was last cataloged/sorted */
+  aiCatalogedAt?: string;
 }
+
+export type MotionAiActionRole =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'turn'
+  | 'sit'
+  | 'stand_up'
+  | 'jump'
+  | 'crouch'
+  | 'sleep'
+  | 'gesture'
+  | 'reaction'
+  | 'combat'
+  | 'dance'
+  | 'prop'
+  | 'other';
 
 export interface SavedPosePreset {
   id: string;
@@ -922,3 +953,83 @@ export interface ContextualObjectMotionBinding {
   notes?: string;
   updatedAt: string;
 }
+
+export type CoreMotionCategoryId =
+  | 'anchors_idles'
+  | 'locomotion_transitions'
+  | 'travel_cycles'
+  | 'elevation_obstacles'
+  | 'rest_sleep_floor'
+  | 'seated_props'
+  | 'dialogue_beats'
+  | 'reactions_drama'
+  | 'social_two_person';
+
+export type CoreMotionStance =
+  | 'stand_square'
+  | 'stand_weight_l'
+  | 'stand_weight_r'
+  | 'sit_chair'
+  | 'sit_ground'
+  | 'lie_back'
+  | 'lie_side'
+  | 'crouch'
+  | 'moving_fwd'
+  | 'moving_back'
+  | 'hang_ledge'
+  | 'airborne'
+  | 'floor_prone'
+  | 'floor_supine';
+
+export type CoreMotionRootMode = 'in_place' | 'root_motion';
+export type CoreMotionMaskCompat = 'full_body' | 'upper_only' | 'additive_head_arms';
+export type CoreMotionSourceKind = 'empty' | 'native' | 'mixamo' | 'actorcore' | 'custom';
+
+export interface CoreMotionCategoryMeta {
+  id: CoreMotionCategoryId;
+  label: string;
+  shortLabel: string;
+  accent: string;
+  description: string;
+}
+
+export interface CoreMotionManifestEntry {
+  id: string;
+  label: string;
+  category: CoreMotionCategoryId;
+  /** Recommended Mixamo or ActorCore clip archetype name to search for */
+  sourceHint: string;
+  durationSec: number;
+  isLoop: boolean;
+  /** Travel/acting clips default to in_place so the path planner drives XZ safely */
+  rootMode: CoreMotionRootMode;
+  stanceIn: CoreMotionStance;
+  stanceOut: CoreMotionStance;
+  maskCompatibility: CoreMotionMaskCompat;
+  /** 0.0 (drained / slow) to 1.0 (urgent / exaggerated) */
+  energyBand: number;
+  trimFrames: { in: number; out: number };
+  /** Natural-language verbs/adverbs matched by the AI Board Builder & chain planner */
+  scriptTags: string[];
+  /** Built-in Story/Motion slot fallback so projects work before importing clips */
+  nativeFallbackSlot?: CustomClipSlot;
+  /** Optional Story motion preset ID fallback (e.g. 'mot_walk', 'mot_sit') */
+  nativeFallbackPresetId?: string;
+  /** Optional flag marking start/stop/turn clips used automatically when filled */
+  isOptionalBridge?: boolean;
+  description?: string;
+}
+
+export interface CoreMotionSlotBinding {
+  sourceKind: Exclude<CoreMotionSourceKind, 'empty'>;
+  /** ID of the CustomMotionPreset in project.customMotionLibrary (or native fallback) */
+  presetId?: string;
+  /** Display name of the imported Mixamo / ActorCore / custom clip */
+  sourceLabel?: string;
+  durationSec?: number;
+  isLoop?: boolean;
+  rootMode?: CoreMotionRootMode;
+  trimFrames?: { in: number; out: number };
+  updatedAt: string;
+}
+

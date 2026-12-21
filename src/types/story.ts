@@ -550,6 +550,8 @@ export interface StorySceneKeyframe {
   faceHeadPose?: StoryFaceHeadPose;
 }
 
+export type StoryCameraEase = 'smooth' | 'linear' | 'hold';
+
 export interface StoryCameraLookCue {
   id: string;
   time: number; // 0..1 normalized
@@ -557,6 +559,12 @@ export interface StoryCameraLookCue {
   label: string;
   cameraId?: string;
   lookPresetId?: string;
+  /** Optional captured lens pose for keyframed camera movement on the same camera */
+  position?: [number, number, number];
+  target?: [number, number, number];
+  fov?: number;
+  /** Transition easing to the next cue of the same camera (default: 'smooth') */
+  ease?: StoryCameraEase;
 }
 
 export interface StoryBeatMarker {
@@ -746,6 +754,8 @@ export type StoryShotCameraMode = 'static' | 'manual' | 'autoFollow';
 export interface StoryShotActionCapsule {
   id: string;
   motionPresetId: string;
+  /** Optional specific imported CustomMotionPreset.id (e.g. Mixamo Happy Walk) */
+  customMotionPresetId?: string;
   durationSec: number;
   speed: number;
   walkDirection?: 'forward' | 'backward';
@@ -793,6 +803,14 @@ export interface StoryStoryboardShot {
   propSide?: 'onTop' | 'front' | 'behind' | 'left' | 'right';
   propOffset?: [number, number, number];
   motionPresetId: string;
+  /** Optional specific imported CustomMotionPreset.id from the Extra/Mixamo library (e.g. 'Happy Walk') */
+  customMotionPresetId?: string;
+  /** Optional Core Performance Motion Chart slot ID (e.g. 'walk_casual', 'fall_asleep_seated') */
+  coreMotionSlotId?: string;
+  /** Optional upper-body / additive beat layered cleanly over the base motion */
+  overlayMotionSlotId?: string;
+  /** Optional specific imported CustomMotionPreset.id layered over the base motion */
+  overlayCustomPresetId?: string;
   /** Optional compartmentalized sequence of actions inside this single shot */
   actions?: StoryShotActionCapsule[];
   walkStyle?: string;
@@ -815,9 +833,26 @@ export interface StoryStoryboardShot {
   /** Explicit single camera assigned to this shot */
   cameraId?: string | null;
   cameraMode?: StoryShotCameraMode;
-  cameraFraming: 'wide' | 'medium' | 'closeup' | 'lowAngle';
+  cameraFraming:
+    | 'establishing'
+    | 'wide'
+    | 'medium'
+    | 'mcu'
+    | 'closeup'
+    | 'extremeCloseup'
+    | 'lowAngle';
   cameraSide: 'front' | 'threeQuarter' | 'side' | 'behind';
+  cameraMove?: 'static' | 'follow' | 'pushIn' | 'pullOut';
   cameraFollow: boolean;
+  /** Marks framing/angle/move explicitly requested in script so continuity preserves it */
+  explicitCameraCut?: boolean;
+  /** Optional prop-less travel blocking intent */
+  travelMode?: 'none' | 'towardCamera' | 'awayFromCamera' | 'forward';
+  distanceSteps?: number;
+  distanceMeters?: number;
+  startInDistance?: boolean;
+  /** Rotate head or body toward lookAtTargetName for this shot */
+  turnToLook?: boolean;
   lookAtTargetName?: string | null;
   thumbnailUrl?: string;
 }
@@ -825,6 +860,8 @@ export interface StoryStoryboardShot {
 export interface StoryStoryboardDraft {
   scriptText: string;
   shots: StoryStoryboardShot[];
+  generatedBy?: 'ai' | 'local';
+  lastNote?: string;
 }
 
 export interface StoryPinPathPlan {

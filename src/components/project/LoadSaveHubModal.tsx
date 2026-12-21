@@ -46,6 +46,7 @@ import {
 import { serializeSavePresetsFile } from '../../utils/vaults/presetVault';
 import { enrichCustomAssetVoiceMeta } from '../../three/animation/voiceDirector';
 import { formatRelativeTime } from '../ui/MakerUI';
+import { CoreMotionChartLoader } from './CoreMotionChartLoader';
 
 export type LoadSaveHubCategory =
   | 'character'
@@ -199,6 +200,7 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
   }, [initialCategory, store.selectedTab]);
 
   const [category, setCategory] = useState<LoadSaveHubCategory>(defaultCategory);
+  const [animSubView, setAnimSubView] = useState<'packs' | 'chart'>('packs');
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     kind: 'ok' | 'error';
@@ -1114,7 +1116,9 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-3xl rounded-2xl bg-white dark:bg-[#171A23] border border-slate-200/80 dark:border-white/[0.1] shadow-2xl overflow-hidden flex flex-col max-h-[90dvh]"
+        className={`w-full ${
+          category === 'animation' && animSubView === 'chart' ? 'max-w-6xl h-[88dvh]' : 'max-w-3xl max-h-[90dvh]'
+        } rounded-2xl bg-white dark:bg-[#171A23] border border-slate-200/80 dark:border-white/[0.1] shadow-2xl overflow-hidden flex flex-col transition-[max-width] duration-150`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Modal Header */}
@@ -1741,7 +1745,54 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
 
           {/* ===================== 3. ANIMATION ===================== */}
           {category === 'animation' && (
-            <div className="space-y-4">
+            <div className={animSubView === 'chart' ? 'flex flex-col h-full min-h-0 space-y-4' : 'space-y-4'}>
+              {/* Clean Sub-View Switch: Story & Packs | Core Motion Chart */}
+              <div className="flex items-center justify-between gap-3 shrink-0">
+                <div
+                  role="tablist"
+                  aria-label="Animation library view"
+                  className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-[#12151E] border border-slate-200/80 dark:border-white/[0.06]"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={animSubView === 'packs'}
+                    onClick={() => setAnimSubView('packs')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      animSubView === 'packs'
+                        ? 'bg-white dark:bg-[#232838] text-slate-900 dark:text-slate-100 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Story &amp; Packs
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={animSubView === 'chart'}
+                    onClick={() => setAnimSubView('chart')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      animSubView === 'chart'
+                        ? 'bg-white dark:bg-[#232838] text-slate-900 dark:text-slate-100 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Core Motion Chart
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:inline">
+                  {animSubView === 'chart'
+                    ? 'Bind Mixamo, ActorCore, or GLB clips directly to the AI Board Builder'
+                    : 'Save or load full story scenes and reusable motion packs'}
+                </span>
+              </div>
+
+              {animSubView === 'chart' ? (
+                <div className="flex-1 min-h-0">
+                  <CoreMotionChartLoader store={store} onCloseHost={onClose} />
+                </div>
+              ) : (
+              <>
               {/* Save Current Story Animation Section */}
               <section className="rounded-xl border border-[#20B46A]/35 bg-[#20B46A]/[0.06] dark:bg-[#101C18] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2010,6 +2061,8 @@ export const LoadSaveHubModal: React.FC<LoadSaveHubModalProps> = ({
                   </span>
                 </button>
               </section>
+              </>
+              )}
             </div>
           )}
 

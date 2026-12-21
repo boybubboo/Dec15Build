@@ -88,6 +88,13 @@ import type {
   StoryMotionMixerCatalogItem,
 } from '../story/rightPanel/StoryMotionMixerPanel';
 import { compileStoryboardToScene } from '../story/storyStoryboarder';
+import { MotionBrowserPanel } from '../motion/MotionBrowserPanel';
+import {
+  inferUnifiedCoreCategory,
+  mapCoreCategoryToLegacyCategory,
+  sortMotionLibraryWithAi,
+} from '../project/motionAiClassifier';
+import { CoreMotionChartLoader } from '../project/CoreMotionChartLoader';
 import {
   bakeSingleStoryboardShotToScene,
   compileStoryboardStateMachine,
@@ -158,6 +165,7 @@ import {
   STORY_BACKDROPS,
   STORY_CINEMA_PRESETS,
   STORY_LOOK_PRESETS,
+  STORY_MOTION_PRESETS,
   STORY_PUPPET_PARTS,
   type StoryAssetPreviewTarget,
   type StoryCameraFramingPreset,
@@ -633,6 +641,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         measureItemBounds: (id) => viewportActionsRef.current?.measureItemBounds(id) ?? null,
         sampleGroundY: (x, z, excludePropId) =>
           viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, excludePropId) ?? 0,
+        coreMotionBindings: currentProject?.coreMotionBindings,
+        customMotionLibrary: currentProject?.customMotionLibrary,
       });
       const totalDur = Math.max(0.5, nextScene.duration);
       let startSec = 0;
@@ -656,6 +666,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     sceneState.items,
     sceneState.cameras,
     sceneState.pinPathPlans,
+    currentProject?.coreMotionBindings,
+    currentProject?.customMotionLibrary,
   ]);
 
   useEffect(() => {
@@ -711,24 +723,91 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [sceneState.storyboardDraft]
   );
 
+  const [showMotionChartModal, setShowMotionChartModal] = useState(false);
+  const [showFullMotionBrowser, setShowFullMotionBrowser] = useState(false);
+  const nativeStoryLibrary = useMemo(() => buildNativeStoryAnimationLibrary(), []);
+  const [autoStageOnGenerate, setAutoStageOnGenerate] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('story_auto_stage_on_generate') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const handleToggleAutoStageOnGenerate = useCallback(() => {
+    setAutoStageOnGenerate((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('story_auto_stage_on_generate', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleFocusCamLookTimeline = useCallback(() => {
+    setIsPlaying(false);
+    setPlayhead(0);
+    lastCueSyncPlayheadRef.current = 0;
+    const firstCue = (sceneState.cameraLookCues ?? [])
+      .filter((c) => c.kind === 'camera')
+      .sort((a, b) => a.time - b.time)[0];
+    if (firstCue) {
+      setModifyContext({ kind: 'cameraLookCue', cueId: firstCue.id });
+    }
+    if (firstCue?.cameraId) {
+      activeCameraIdRef.current = firstCue.cameraId;
+      viewportActionsRef.current?.clearCameraPoseOverride();
+      setCameraPoseDirty(false);
+    }
+    updateStoryScene(
+      (prev) => ({
+        ...prev,
+        timelineZoom: 1,
+        timelineVisibleTracks: {
+          ...(prev.timelineVisibleTracks ?? {}),
+          camLook: true,
+        },
+        ...(firstCue?.cameraId ? { activeCameraId: firstCue.cameraId } : {}),
+      }),
+      false
+    );
+  }, [sceneState.cameraLookCues, updateStoryScene]);
+
   const handleAndActionStoryboard = useCallback(() => {
     const shots = sceneState.storyboardDraft?.shots ?? [];
     if (shots.length === 0) return;
     setIsPreviewingStoryboardShot(false);
     setViewportPreviewSource('main');
     updateStoryScene(
-      (prev) =>
-        compileStoryboardToScene(shots, prev, {
+      (prev) => {
+        const compiled = compileStoryboardToScene(shots, prev, {
           measureItemBounds: (id) =>
             viewportActionsRef.current?.measureItemBounds(id) ?? null,
           sampleGroundY: (x, z, excludePropId) =>
             viewportActionsRef.current?.getSurfaceHeightBelow(x, z, 20, excludePropId) ?? 0,
-        }).nextScene,
+          coreMotionBindings: currentProject?.coreMotionBindings,
+          customMotionLibrary: currentProject?.customMotionLibrary,
+        }).nextScene;
+        return {
+          ...compiled,
+          timelineZoom: 1,
+          timelineVisibleTracks: {
+            ...(compiled.timelineVisibleTracks ?? {}),
+            camLook: true,
+          },
+        };
+      },
       { label: 'AND ACTION! (Compile Storyboard)' }
     );
     setPlayhead(0);
     setIsPlaying(true);
-  }, [sceneState.storyboardDraft, updateStoryScene]);
+  }, [
+    sceneState.storyboardDraft,
+    updateStoryScene,
+    currentProject?.coreMotionBindings,
+    currentProject?.customMotionLibrary,
+  ]);
 
   const handleAddStoryboardShotToTimeline = useCallback(
     (shotId: string) => {
@@ -825,6 +904,25 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [activeViewportFov, setActiveViewportFov] = useState(45);
+  const [cameraPoseDirty, setCameraPoseDirty] = useState(false);
+  const [switchLiveOnAdd, setSwitchLiveOnAdd] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('story_switch_live_on_add') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleSwitchLiveOnAdd = useCallback(() => {
+    setSwitchLiveOnAdd((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('story_switch_live_on_add', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   // Live Puppet Record state
   const [isRecording, setIsRecording] = useState(false);
@@ -1473,6 +1571,22 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   const activeCameraIdRef = useRef(sceneState.activeCameraId);
   activeCameraIdRef.current = sceneState.activeCameraId;
+  const lastCueSyncPlayheadRef = useRef(playhead);
+
+  const handleSelectActiveCamera = useCallback(
+    (camId: string) => {
+      setActiveViewAngle(null);
+      lastCueSyncPlayheadRef.current = playheadRef.current;
+      activeCameraIdRef.current = camId;
+      viewportActionsRef.current?.clearCameraPoseOverride();
+      setCameraPoseDirty(false);
+      updateStoryScene(
+        (prev) => (prev.activeCameraId === camId ? prev : { ...prev, activeCameraId: camId }),
+        false
+      );
+    },
+    [updateStoryScene]
+  );
 
   // Timeline playback loop + multi-track audio triggers + Camera/Look Cues
   useEffect(() => {
@@ -1675,9 +1789,12 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     handleApplyLookPreset,
   ]);
 
-  // Also sync director camera cuts when scrubbing the playhead (keeps Free Studio Cam untouched)
+  // Sync director camera cuts ONLY when scrubbing the playhead (never override manual camera switching!)
   useEffect(() => {
-    if (isPlaying || sceneState.activeCameraId === 'studio') return;
+    const playheadMoved = Math.abs(playhead - lastCueSyncPlayheadRef.current) > 0.0005;
+    if (!playheadMoved) return;
+    lastCueSyncPlayheadRef.current = playhead;
+    if (isPlaying || activeCameraIdRef.current === 'studio') return;
     const camCues = (sceneState.cameraLookCues ?? [])
       .filter((c) => c.kind === 'camera' && c.cameraId)
       .sort((a, b) => a.time - b.time);
@@ -1686,12 +1803,15 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     for (const c of camCues) {
       if (c.time <= playhead + 0.0005) desiredCamId = c.cameraId!;
     }
-    if (desiredCamId && desiredCamId !== sceneState.activeCameraId) {
-      updateStoryScene((prev) =>
-        prev.activeCameraId === desiredCamId ? prev : { ...prev, activeCameraId: desiredCamId! }
+    if (desiredCamId && desiredCamId !== activeCameraIdRef.current) {
+      activeCameraIdRef.current = desiredCamId;
+      updateStoryScene(
+        (prev) =>
+          prev.activeCameraId === desiredCamId ? prev : { ...prev, activeCameraId: desiredCamId! },
+        false
       );
     }
-  }, [playhead, isPlaying, sceneState.activeCameraId, sceneState.cameraLookCues, updateStoryScene]);
+  }, [playhead, isPlaying, sceneState.cameraLookCues, updateStoryScene]);
 
   const handleViewportSelectIds = useCallback(
     (ids: string[]) => {
@@ -2117,17 +2237,25 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       dofEnabled: false,
       lookAtItemId: null,
     };
+    if (switchLiveOnAdd) {
+      setActiveViewAngle(null);
+      lastCueSyncPlayheadRef.current = playheadRef.current;
+      activeCameraIdRef.current = newId;
+      viewportActionsRef.current?.clearCameraPoseOverride();
+      setCameraPoseDirty(false);
+    }
     updateStoryScene(
       (prev) => ({
         ...prev,
         cameras: [...prev.cameras, newCam],
+        ...(switchLiveOnAdd ? { activeCameraId: newId } : {}),
       }),
       true
     );
     setSelectedIds([newId]);
     setModifyContext({ kind: 'camera', cameraId: newId });
     setLeftTab('scene');
-  }, [sceneState.cameras.length, updateStoryScene]);
+  }, [sceneState.cameras.length, switchLiveOnAdd, updateStoryScene]);
 
   const handleMatchCameraToCurrentView = useCallback(
     (camId: string) => {
@@ -3521,21 +3649,86 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   // Camera & Look Cues + Story Beats
   const handleAddCameraLookCue = useCallback(
     (kind: 'camera' | 'look') => {
+      const cueTime = clampNum(playhead, 0, 1);
+      if (kind === 'camera') {
+        const activeCamId = sceneState.activeCameraId;
+        const cam =
+          activeCamId === 'studio'
+            ? sceneState.cameras[0]
+            : sceneState.cameras.find((c) => c.id === activeCamId);
+        const targetCamId = cam?.id ?? 'studio';
+        const targetLabel = cam?.name ?? 'Studio Orbit';
+        const livePose = viewportActionsRef.current?.getCameraPose() ?? null;
+        const posePatch = livePose
+          ? {
+              position: livePose.position,
+              target: livePose.target,
+              fov: livePose.fov,
+            }
+          : cam
+          ? {
+              position: cam.position,
+              target: cam.target,
+              fov: cam.fov,
+            }
+          : {};
+
+        let resultCueId = `cue_${uid()}`;
+        updateStoryScene(
+          (prev) => {
+            const existing = (prev.cameraLookCues ?? []).find(
+              (c) =>
+                c.kind === 'camera' &&
+                c.cameraId === targetCamId &&
+                Math.abs(c.time - cueTime) < 0.004
+            );
+            if (existing) {
+              resultCueId = existing.id;
+              return {
+                ...prev,
+                cameraLookCues: (prev.cameraLookCues ?? [])
+                  .map((c) =>
+                    c.id === existing.id
+                      ? { ...c, label: targetLabel, ...posePatch }
+                      : c
+                  )
+                  .sort((a, b) => a.time - b.time),
+              };
+            }
+            const newCue: StoryCameraLookCue = {
+              id: resultCueId,
+              time: cueTime,
+              kind: 'camera',
+              label: targetLabel,
+              cameraId: targetCamId,
+              ease: 'smooth',
+              ...posePatch,
+            };
+            return {
+              ...prev,
+              cameraLookCues: [...(prev.cameraLookCues ?? []), newCue].sort(
+                (a, b) => a.time - b.time
+              ),
+            };
+          },
+          { label: 'Key Camera View' }
+        );
+        viewportActionsRef.current?.clearCameraPoseOverride();
+        setCameraPoseDirty(false);
+        setModifyContext({ kind: 'cameraLookCue', cueId: resultCueId });
+        return;
+      }
+
       const cueId = `cue_${uid()}`;
-      const cam =
-        sceneState.activeCameraId === 'studio'
-          ? sceneState.cameras[0]
-          : sceneState.cameras.find((c) => c.id === sceneState.activeCameraId);
       const lp =
         STORY_LOOK_PRESETS.find((p) => p.id === sceneState.look.presetId) ??
         STORY_LOOK_PRESETS[0];
       const cue: StoryCameraLookCue = {
         id: cueId,
-        time: clampNum(playhead, 0, 1),
-        kind,
-        label: kind === 'camera' ? cam?.name ?? 'Studio Orbit' : lp.label,
-        cameraId: kind === 'camera' ? cam?.id ?? 'studio' : undefined,
-        lookPresetId: kind === 'look' ? lp.id : undefined,
+        time: cueTime,
+        kind: 'look',
+        label: lp.label,
+        lookPresetId: lp.id,
       };
       updateStoryScene(
         (prev) => ({
@@ -3549,6 +3742,32 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       setModifyContext({ kind: 'cameraLookCue', cueId });
     },
     [playhead, sceneState.activeCameraId, sceneState.cameras, sceneState.look.presetId, updateStoryScene]
+  );
+
+  const handleUpdateCameraCueFromLive = useCallback(
+    (cueId: string) => {
+      const livePose = viewportActionsRef.current?.getCameraPose();
+      if (!livePose) return;
+      updateStoryScene(
+        (prev) => ({
+          ...prev,
+          cameraLookCues: (prev.cameraLookCues ?? []).map((c) =>
+            c.id === cueId && c.kind === 'camera'
+              ? {
+                  ...c,
+                  position: livePose.position,
+                  target: livePose.target,
+                  fov: livePose.fov,
+                }
+              : c
+          ),
+        }),
+        { label: 'Update Camera Key' }
+      );
+      viewportActionsRef.current?.clearCameraPoseOverride();
+      setCameraPoseDirty(false);
+    },
+    [updateStoryScene]
   );
 
   const handleMoveCameraLookCue = useCallback(
@@ -6181,10 +6400,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           onAddCamera={handleAddCamera}
           cameras={sceneState.cameras}
           activeCameraId={sceneState.activeCameraId}
-          onSelectCamera={(camId) => {
-            setActiveViewAngle(null);
-            updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }));
-          }}
+          onSelectCamera={handleSelectActiveCamera}
           worldImported={sceneState.worldImported}
           onToggleWorldImport={() =>
             updateStoryScene(
@@ -6280,9 +6496,9 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onAddLight={handleAddLight}
               onAddLightShaft={handleAddStandaloneLightShaft}
               onAddCamera={handleAddCamera}
-              onSwitchToCamera={(camId) =>
-                updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
-              }
+              onSwitchToCamera={handleSelectActiveCamera}
+              switchLiveOnAdd={switchLiveOnAdd}
+              onToggleSwitchLiveOnAdd={handleToggleSwitchLiveOnAdd}
               onSelectAsset={(asset) => setModifyContext({ kind: 'asset', asset })}
               onAddAssetToScene={(asset, pos) => handleAddAssetToScene(asset, pos)}
               onStartDragAsset={(asset) => {
@@ -6492,7 +6708,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     const prevFirstId = prev.storyboardDraft?.shots?.[0]?.id ?? null;
                     const nextFirst = nextDraft.shots[0] ?? null;
                     let updated: StorySceneState = { ...prev, storyboardDraft: nextDraft };
-                    if (nextFirst && nextFirst.id !== prevFirstId) {
+                    if (autoStageOnGenerate && nextFirst && nextFirst.id !== prevFirstId) {
                       updated = stageCharacterForFirstStoryboardShot(nextFirst, updated, {
                         measureItemBounds: (id) =>
                           viewportActionsRef.current?.measureItemBounds(id) ?? null,
@@ -6512,6 +6728,11 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               }
               onSelectStoryboardShot={handleSelectStoryboardShot}
               onAndActionStoryboard={handleAndActionStoryboard}
+              autoStageOnGenerate={autoStageOnGenerate}
+              onToggleAutoStageOnGenerate={handleToggleAutoStageOnGenerate}
+              onFocusCamLookTimeline={handleFocusCamLookTimeline}
+              onOpenMotionChart={() => setShowMotionChartModal(true)}
+              onOpenFullVisualBrowser={() => setShowFullMotionBrowser(true)}
               springBoneDrawMode={springBoneDrawMode}
               springBoneDrawSegments={springBoneDrawSegments}
               onChangeSpringBoneDrawSegments={setSpringBoneDrawSegments}
@@ -6552,6 +6773,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onUpdateLight={handleUpdateLight}
             onUpdateLightShaft={handleUpdateLightShaft}
             onUpdateCamera={handleUpdateCamera}
+            onCameraPoseDirtyChange={setCameraPoseDirty}
             onUserOrbitStart={() => setActiveViewAngle(null)}
             onStatsChange={setViewportStats}
             viewportStats={viewportStats}
@@ -7001,9 +7223,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               }}
               onUpdateLight={handleUpdateLight}
               onUpdateCamera={handleUpdateCamera}
-              onSwitchToCamera={(camId) =>
-                updateStoryScene((prev) => ({ ...prev, activeCameraId: camId }))
-              }
+              onSwitchToCamera={handleSelectActiveCamera}
               onMatchCameraToCurrentView={handleMatchCameraToCurrentView}
               onApplyMotionToCharacter={handleApplyMotionToCharacter}
               onAddMotionToChain={handleAddMotionToChain}
@@ -7124,6 +7344,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               onDuplicateKeyframe={handleDuplicateKeyframe}
               onDeleteKeyframe={handleDeleteKeyframe}
               onUpdateCameraLookCue={handleUpdateCameraLookCue}
+              onUpdateCameraCueFromLive={handleUpdateCameraCueFromLive}
               onDeleteCameraLookCue={handleDeleteCameraLookCue}
               onUpdateBeat={handleUpdateBeat}
               onJumpToBeat={handleJumpToBeat}
@@ -7203,6 +7424,7 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               }}
               onUpdateLook={handleUpdateLook}
               onApplyCinemaPreset={handleApplyCinemaPreset}
+              onOpenFullVisualBrowser={() => setShowFullMotionBrowser(true)}
               renderExportSettings={renderExportSettings}
               stillPreview={stillPreview}
               isRenderingStill={isRenderingStill}
@@ -7366,6 +7588,8 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onDeleteSceneItem={(id) => handleDeleteSceneEntity(id, 'sceneItem')}
             onDuplicateAudioClip={handleDuplicateAudioClip}
             onAddCameraLookCue={handleAddCameraLookCue}
+            onSelectActiveCamera={handleSelectActiveCamera}
+            cameraPoseDirty={cameraPoseDirty}
             onMoveCameraLookCue={handleMoveCameraLookCue}
             onDeleteCameraLookCue={handleDeleteCameraLookCue}
             onAddBeatAtPlayhead={handleAddBeatAtPlayhead}
@@ -7425,6 +7649,189 @@ export const StoryStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               <span>Edit (Esc)</span>
             </button>
           </div>
+        )}
+
+        {/* Core Performance Motion Chart Loader Modal */}
+        {showMotionChartModal && (
+          <div
+            className="fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-3 sm:p-4"
+            onClick={() => setShowMotionChartModal(false)}
+          >
+            <div
+              className="w-full max-w-6xl h-[86dvh] rounded-2xl bg-white dark:bg-[#171A23] border border-slate-200 dark:border-white/[0.1] shadow-2xl p-5 flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-end -mb-1 shrink-0">
+                <button
+                  type="button"
+                  aria-label="Close Core Motion Chart"
+                  onClick={() => setShowMotionChartModal(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0">
+                <CoreMotionChartLoader
+                  store={store}
+                  onCloseHost={() => setShowMotionChartModal(false)}
+                  onOpenFullVisualBrowser={() => {
+                    setShowMotionChartModal(false);
+                    setShowFullMotionBrowser(true);
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Full-Page Bird's-Eye Visual Motion Library & Sorter */}
+        {showFullMotionBrowser && (
+          <MotionBrowserPanel
+            projectName={currentProject?.name ?? 'Story'}
+            customLibrary={currentProject?.customMotionLibrary ?? []}
+            savedSequences={currentProject?.motionSequences ?? []}
+            builtInChains={[]}
+            builtInPresetsOverride={nativeStoryLibrary}
+            activePresetId={
+              modifyContext?.kind === 'asset' && modifyContext.asset.kind === 'animation'
+                ? modifyContext.asset.preset.id
+                : null
+            }
+            activeSlot={activeCharacter?.animSlot ?? 'idle'}
+            assignLabel={activeStoryboardShot ? 'Use on Shot' : 'Add to Timeline'}
+            chainLabel="Timeline"
+            importLabel="Bulk Import / Chart"
+            onPreviewPreset={(preset) => {
+              const badge = resolveAnimationFormatBadge(preset);
+              setModifyContext({
+                kind: 'asset',
+                asset: {
+                  kind: 'animation',
+                  id: `anim_${preset.id}`,
+                  name: preset.name,
+                  subtitle: `${preset.duration.toFixed(1)}s · ${preset.slot}`,
+                  preset,
+                  formatBadge: badge,
+                  imported: badge !== 'NATIVE',
+                },
+              });
+            }}
+            onAssignPreset={(preset) => {
+              const badge = resolveAnimationFormatBadge(preset);
+              if (activeStoryboardShot) {
+                const isNative = badge === 'NATIVE';
+                const nativeMotionId = isNative
+                  ? STORY_MOTION_PRESETS.find((m) => m.slot === preset.slot)?.id
+                  : undefined;
+                const dur = Math.min(
+                  12,
+                  Math.max(0.5, Number((preset.duration || 2.0).toFixed(2)))
+                );
+                updateStoryScene((prev) => {
+                  const curDraft = prev.storyboardDraft ?? { scriptText: '', shots: [] };
+                  return {
+                    ...prev,
+                    storyboardDraft: {
+                      ...curDraft,
+                      shots: curDraft.shots.map((s) => {
+                        if (s.id !== activeStoryboardShot.id) return s;
+                        const baseActions =
+                          s.actions && s.actions.length > 0
+                            ? s.actions
+                            : [
+                                {
+                                  id: `cap_${uid()}`,
+                                  motionPresetId: s.motionPresetId,
+                                  durationSec: s.durationSec,
+                                  speed: s.motionSpeed,
+                                  walkDirection: s.walkDirection ?? 'forward',
+                                  walkStyle: s.walkStyle ?? 'casual',
+                                  autoSyncWalkPace: s.autoSyncWalkPace !== false,
+                                },
+                              ];
+                        const nextActions = baseActions.map((a, idx) =>
+                          idx === 0
+                            ? {
+                                ...a,
+                                ...(nativeMotionId ? { motionPresetId: nativeMotionId } : {}),
+                                customMotionPresetId: isNative ? undefined : preset.id,
+                                durationSec: dur,
+                              }
+                            : a
+                        );
+                        return {
+                          ...s,
+                          ...(nativeMotionId ? { motionPresetId: nativeMotionId } : {}),
+                          customMotionPresetId: isNative ? undefined : preset.id,
+                          actions: nextActions,
+                        };
+                      }),
+                    },
+                  };
+                });
+              } else {
+                handleAddAssetToScene({
+                  kind: 'animation',
+                  id: `anim_${preset.id}`,
+                  name: preset.name,
+                  subtitle: `${preset.duration.toFixed(1)}s · ${preset.slot}`,
+                  preset,
+                  formatBadge: badge,
+                  imported: badge !== 'NATIVE',
+                });
+              }
+            }}
+            onAddPresetToChain={(preset) => {
+              const badge = resolveAnimationFormatBadge(preset);
+              handleAddAssetToScene({
+                kind: 'animation',
+                id: `anim_${preset.id}`,
+                name: preset.name,
+                subtitle: `${preset.duration.toFixed(1)}s · ${preset.slot}`,
+                preset,
+                formatBadge: badge,
+                imported: badge !== 'NATIVE',
+              });
+            }}
+            onDeletePreset={(presetId) => {
+              void store.deleteUniversalMotionPreset(
+                presetId,
+                activeCharacter?.actorTarget ?? {
+                  kind: 'standardHumanoid',
+                  category: 'hero',
+                  label: 'Standard Humanoid',
+                }
+              );
+            }}
+            onUpdatePresetMeta={(presetId, patch) => {
+              store.updateMotionPresetMeta(presetId, patch);
+            }}
+            onAiSortAll={async () => {
+              const lib = currentProject?.customMotionLibrary ?? [];
+              if (lib.length === 0) return;
+              const { presets } = await sortMotionLibraryWithAi(lib);
+              const normalized = presets.map((p) => {
+                const cc = inferUnifiedCoreCategory(p);
+                return {
+                  ...p,
+                  coreCategory: cc,
+                  category: mapCoreCategoryToLegacyCategory(cc),
+                };
+              });
+              store.importMotionPresetsBulk(normalized);
+            }}
+            onOpenBulkImport={() => {
+              setShowFullMotionBrowser(false);
+              setShowMotionChartModal(true);
+            }}
+            onImportMotionPack={(presets, sequences) => {
+              store.importMotionPresetsBulk(presets, sequences);
+            }}
+            onLoadSequence={() => {}}
+            onDeleteSequence={(seqId) => store.deleteMotionSequence(seqId)}
+            onClose={() => setShowFullMotionBrowser(false)}
+          />
         )}
       </div>
     </div>

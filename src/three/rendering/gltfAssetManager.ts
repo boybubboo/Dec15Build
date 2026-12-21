@@ -112,7 +112,8 @@ export interface CustomModelInstance {
     mirror?: boolean,
     holdPose?: boolean,
     walkGaitOverride?: import('../../types/maker').StoryWalkGaitSettings | null,
-    mixControl?: import('../../types/maker').StoryMotionClipControls | null
+    mixControl?: import('../../types/maker').StoryMotionClipControls | null,
+    presetIdOverride?: string | null
   ) => void;
   crossfadeScrubFrom?: (
     fromSlot: CustomClipSlot,
@@ -123,7 +124,8 @@ export interface CustomModelInstance {
     blendAlpha: number,
     fromWalkGait?: import('../../types/maker').StoryWalkGaitSettings | null,
     fromLoop?: boolean,
-    fromMixControl?: import('../../types/maker').StoryMotionClipControls | null
+    fromMixControl?: import('../../types/maker').StoryMotionClipControls | null,
+    fromPresetId?: string | null
   ) => void;
   evaluateDeterministicAtTime?: (
     slot: CustomClipSlot,
@@ -134,7 +136,8 @@ export interface CustomModelInstance {
     loop: boolean,
     realDt: number,
     walkGaitOverride?: import('../../types/maker').StoryWalkGaitSettings | null,
-    mixControl?: import('../../types/maker').StoryMotionClipControls | null
+    mixControl?: import('../../types/maker').StoryMotionClipControls | null,
+    presetIdOverride?: string | null
   ) => void;
   applyStoryPostPoseFaceAndLook?: (
     realDt: number,
@@ -1786,10 +1789,10 @@ function instantiateFromCached(
     isDrinkPropVisible() {
       return proceduralRig?.isDrinkPropVisible() ?? false;
     },
-    evaluateMaskedOverlay(slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride, mixControl) {
-      proceduralRig?.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride, mixControl);
+    evaluateMaskedOverlay(slot, timeSec, speed, mask, weight, mirror = false, holdPose = false, walkGaitOverride, mixControl, presetIdOverride) {
+      proceduralRig?.evaluateSlotAtTimeForMask(slot, timeSec, speed, mask, weight, mirror, holdPose, walkGaitOverride, mixControl, presetIdOverride);
     },
-    crossfadeScrubFrom(fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop, fromMixControl) {
+    crossfadeScrubFrom(fromSlot, fromTimeSec, fromSpeed, fromHoldPose, fromMirror, blendAlpha, fromWalkGait, fromLoop, fromMixControl, fromPresetId) {
       proceduralRig?.crossfadeScrubPoseFrom(
         fromSlot,
         fromTimeSec,
@@ -1799,10 +1802,11 @@ function instantiateFromCached(
         blendAlpha,
         fromWalkGait,
         fromLoop,
-        fromMixControl
+        fromMixControl,
+        fromPresetId
       );
     },
-    evaluateDeterministicAtTime(slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride, mixControl) {
+    evaluateDeterministicAtTime(slot, scaledTimeSec, speed, holdPose, mirror, loop, realDt, walkGaitOverride, mixControl, presetIdOverride) {
       proceduralRig?.evaluateSlotDeterministicAtTime(
         slot,
         scaledTimeSec,
@@ -1812,7 +1816,8 @@ function instantiateFromCached(
         loop,
         realDt,
         walkGaitOverride,
-        mixControl
+        mixControl,
+        presetIdOverride
       );
     },
     applyStoryPostPoseFaceAndLook(realDt, opts) {

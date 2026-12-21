@@ -963,6 +963,7 @@ export interface EvaluatedMotionOverlayClip {
 
 export interface EvaluatedOutgoingBaseClip {
   slot: StorySceneItem['animSlot'];
+  presetId?: string | null;
   speed: number;
   mirror: boolean;
   holdPose: boolean;
@@ -1023,6 +1024,7 @@ export function evaluateLayeredCharacterMotionAndFace(
           Math.max(0, (sampledPrevNorm - prevSpan.startTime) * safeDur * Math.max(0.1, prevSpan.step.speed));
         outgoingBase = {
           slot: prevSpan.step.slot,
+          presetId: prevSpan.step.presetId ?? null,
           speed: prevSpan.step.speed,
           mirror: prevSpan.step.mirror,
           holdPose: Boolean(prevSpan.step.holdPose),
@@ -1058,6 +1060,7 @@ export function evaluateLayeredCharacterMotionAndFace(
         Math.max(0, prevSpan.durationNorm * safeDur * Math.max(0.1, prevSpan.step.speed));
       outgoingBase = {
         slot: prevSpan.step.slot,
+        presetId: prevSpan.step.presetId ?? null,
         speed: prevSpan.step.speed,
         mirror: prevSpan.step.mirror,
         holdPose: Boolean(prevSpan.step.holdPose),

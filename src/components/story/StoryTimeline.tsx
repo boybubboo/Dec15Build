@@ -94,6 +94,7 @@ import {
   useAudioClipWaveforms,
 } from './storySpeechEnhancements';
 import { useStoryToolHelp } from './StoryToolHelpContext';
+import { buildCameraTimelineSpans } from './storyCameraTimeline';
 
 export type TimelineSelectionTarget = TimelineSelectableTarget | null;
 
@@ -148,6 +149,8 @@ interface StoryTimelineProps {
   onDeleteSceneItem: (id: string) => void;
   onDuplicateAudioClip: (id: string) => void;
   onAddCameraLookCue: (kind: 'camera' | 'look') => void;
+  onSelectActiveCamera?: (cameraId: string) => void;
+  cameraPoseDirty?: boolean;
   onMoveCameraLookCue: (cueId: string, nextTime: number) => void;
   onDeleteCameraLookCue: (cueId: string) => void;
   onAddBeatAtPlayhead: () => void;
@@ -232,6 +235,8 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   onDeleteSceneItem,
   onDuplicateAudioClip,
   onAddCameraLookCue,
+  onSelectActiveCamera,
+  cameraPoseDirty = false,
   onMoveCameraLookCue,
   onDeleteCameraLookCue,
   onAddBeatAtPlayhead,
@@ -243,7 +248,7 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   const { showTips, hoverBind } = useStoryToolHelp();
   const [bottomTab, setBottomTab] = useState<'timeline' | 'curves'>('timeline');
   const [stretchMode, setStretchMode] = useState<StoryMotionStretchMode>('speed');
-  const [heightPx, setHeightPx] = useState(212);
+  const [heightPx, setHeightPx] = useState(238);
   const [multiSelection, setMultiSelection] = useState<TimelineSelectableTarget[]>([]);
   const [clipboard, setClipboard] = useState<StoryTimelineClipboard | null>(null);
   const [marquee, setMarquee] = useState<{
@@ -479,6 +484,10 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
   );
 
   const cues: StoryCameraLookCue[] = sceneState.cameraLookCues ?? [];
+  const cameraTimeline = useMemo(
+    () => buildCameraTimelineSpans(cues, sceneState.cameras),
+    [cues, sceneState.cameras]
+  );
   const beats: StoryBeatMarker[] = sceneState.beats ?? [];
 
   const activeLayer = useMemo(
@@ -1995,41 +2004,80 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
               </div>
             )}
 
-            {/* 4. Camera & Look Label */}
+            {/* 4. Camera & Look Label + Live Camera Dropdown */}
             {visibleTracks.camLook !== false && (
-              <div className="flex-1 min-h-[36px] px-2.5 flex items-center justify-between gap-1">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Camera size={12} className="text-[#38BDF8] shrink-0" />
-                  <span className="text-[11px] font-extrabold truncate text-slate-800 dark:text-[#7DD3FC]">
-                    Cam &amp; Look
-                  </span>
+              <div className="flex-1 min-h-[54px] px-2.5 py-1.5 flex flex-col justify-center gap-1 border-t border-[#365B43]/35">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Camera size={12} className="text-[#38BDF8] shrink-0" />
+                    <span className="text-[11px] font-extrabold truncate text-slate-800 dark:text-[#7DD3FC]">
+                      Cam &amp; Look
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onAddCameraLookCue('camera')}
+                      {...hoverBind('tlCameraKey')}
+                      title={
+                        showTips
+                          ? undefined
+                          : cameraPoseDirty
+                          ? 'Save moved camera view as key at playhead'
+                          : 'Key active camera view at playhead'
+                      }
+                      className={`relative p-1 rounded border transition-colors ${
+                        cameraPoseDirty
+                          ? 'bg-[#3C2C0E] border-[#F3C454] text-[#F3C454] shadow-[0_0_8px_rgba(243,196,84,0.45)]'
+                          : 'bg-[#0B1710] border-[#365B43] text-[#38BDF8] hover:border-[#38BDF8]'
+                      }`}
+                    >
+                      <Camera size={10} />
+                      {cameraPoseDirty && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#F3C454]"
+                        />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddCameraLookCue('look')}
+                      {...hoverBind('tlLookCue')}
+                      title={showTips ? undefined : 'Add Look/Mood Cue at Playhead'}
+                      className="p-1 rounded bg-[#0B1710] border border-[#365B43] text-[#F3C454] hover:border-[#F3C454]"
+                    >
+                      <Sun size={10} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleTrackCategory('camLook')}
+                      title="Hide Cam & Look row"
+                      className="p-1 rounded text-[#9CB0A3] hover:text-white hover:bg-black/30"
+                    >
+                      <Eye size={11} />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-0.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onAddCameraLookCue('camera')}
-                    title="Add Camera Cut Marker at Playhead"
-                    className="p-1 rounded bg-[#0B1710] border border-[#365B43] text-[#38BDF8] hover:border-[#38BDF8]"
-                  >
-                    <Camera size={10} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onAddCameraLookCue('look')}
-                    title="Add Look/Mood Cue at Playhead"
-                    className="p-1 rounded bg-[#0B1710] border border-[#365B43] text-[#F3C454] hover:border-[#F3C454]"
-                  >
-                    <Sun size={10} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleTrackCategory('camLook')}
-                    title="Hide Cam & Look row"
-                    className="p-1 rounded text-[#9CB0A3] hover:text-white hover:bg-black/30"
-                  >
-                    <Eye size={11} />
-                  </button>
-                </div>
+                <select
+                  aria-label="Active Live Camera"
+                  value={sceneState.activeCameraId}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onChange={(e) => onSelectActiveCamera?.(e.target.value)}
+                  {...hoverBind('tlCameraSelect')}
+                  className={`relative z-20 w-full h-5 px-1.5 rounded-md border text-[9px] font-black truncate focus:outline-none cursor-pointer transition-colors ${
+                    sceneState.activeCameraId !== 'studio'
+                      ? 'bg-[#0F2636] border-[#38BDF8]/80 text-[#E0F2FE]'
+                      : 'bg-[#E6F0E4] dark:bg-[#0B1710] border-[#365B43] text-slate-700 dark:text-[#9CB0A3]'
+                  }`}
+                >
+                  <option value="studio">Studio Orbit (Free)</option>
+                  {sceneState.cameras.map((cam) => (
+                    <option key={cam.id} value={cam.id}>
+                      ● {cam.name}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 
@@ -3497,14 +3545,46 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                 }
                 dragActionRef.current = null;
               }}
-              className="flex-1 min-h-[36px] bg-[#D1E2CE]/65 dark:bg-[#0B1710] relative select-none touch-none"
+              className="flex-1 min-h-[54px] bg-[#D1E2CE]/65 dark:bg-[#0B1710] relative select-none touch-none border-t border-[#365B43]/35"
             >
+              {/* Connected Moving / Static camera shot spans between consecutive keys on the same camera */}
+              {cameraTimeline.spans.map((span) => {
+                const leftPct = span.startTime * 100;
+                const widthPct = Math.max(0.8, (span.endTime - span.startTime) * 100);
+                return (
+                  <div
+                    key={span.id}
+                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                    className={`pointer-events-none absolute top-2 bottom-2 rounded-lg border flex items-center justify-center px-2 overflow-hidden z-10 ${
+                      span.isMoving
+                        ? 'bg-[#0C4A6E]/55 border-[#38BDF8]/80 text-[#E0F2FE]'
+                        : 'bg-[#102820]/45 border-[#2E503B] text-[#9CB0A3]'
+                    }`}
+                  >
+                    <span className="text-[9px] font-black tracking-wide truncate">
+                      {span.cameraName} · {span.isMoving ? 'Moving' : 'Static'}
+                    </span>
+                  </div>
+                );
+              })}
+
               {cues.map((cue) => {
                 const cueTarget: TimelineSelectableTarget = {
                   kind: 'cameraLookCue',
                   cueId: cue.id,
                 };
                 const isSel = isTargetSelected(cueTarget);
+                const role =
+                  cue.kind === 'camera'
+                    ? cameraTimeline.cueRole.get(cue.id) ?? 'static'
+                    : null;
+                const camDisplayName =
+                  cue.kind === 'camera'
+                    ? cue.cameraId === 'studio'
+                      ? 'Studio Orbit'
+                      : sceneState.cameras.find((c) => c.id === cue.cameraId)?.name ??
+                        cue.label
+                    : cue.label;
                 return (
                   <div
                     key={cue.id}
@@ -3549,17 +3629,28 @@ export const StoryTimeline: React.FC<StoryTimelineProps> = ({
                         target: cueTarget,
                       });
                     }}
-                    className={`absolute top-1.5 bottom-1.5 -translate-x-1/2 px-2 rounded-lg border-2 flex items-center gap-1 cursor-grab active:cursor-grabbing z-20 ${
+                    title={
+                      cue.kind === 'camera'
+                        ? `${camDisplayName} · ${
+                            role === 'moving' ? 'Moving Key' : 'Static Shot'
+                          }`
+                        : cue.label
+                    }
+                    className={`absolute top-2.5 bottom-2.5 -translate-x-1/2 px-2 rounded-lg border-2 flex items-center gap-1 cursor-grab active:cursor-grabbing z-20 ${
                       isSel
                         ? 'bg-[#F3C454] text-[#171C18] border-[#171C18]'
                         : cue.kind === 'camera'
-                        ? 'bg-[#0F2636] text-[#7DD3FC] border-[#38BDF8]'
+                        ? role === 'moving'
+                          ? 'bg-[#075985] text-[#E0F2FE] border-[#7DD3FC]'
+                          : 'bg-[#0F2636] text-[#7DD3FC] border-[#38BDF8]'
                         : 'bg-[#2B210E] text-[#FDE68A] border-[#F3C454]'
                     }`}
                   >
                     {cue.kind === 'camera' ? <Camera size={10} /> : <Sun size={10} />}
                     <span className="text-[9px] font-black whitespace-nowrap">
-                      {cue.label}
+                      {cue.kind === 'camera'
+                        ? `${camDisplayName} · ${role === 'moving' ? 'Moving' : 'Static'}`
+                        : cue.label}
                     </span>
                   </div>
                 );

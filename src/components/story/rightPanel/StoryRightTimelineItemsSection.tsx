@@ -421,6 +421,7 @@ interface StoryRightCameraLookCueSectionProps {
   sceneState: StorySceneState;
   cueId: string;
   onUpdateCameraLookCue: (cueId: string, patch: Partial<StoryCameraLookCue>) => void;
+  onUpdateCameraCueFromLive?: (cueId: string) => void;
   onDeleteCameraLookCue: (cueId: string) => void;
 }
 
@@ -428,11 +429,13 @@ export const StoryRightCameraLookCueSection: React.FC<StoryRightCameraLookCueSec
   sceneState,
   cueId,
   onUpdateCameraLookCue,
+  onUpdateCameraCueFromLive,
   onDeleteCameraLookCue,
 }) => {
   const cue = (sceneState.cameraLookCues ?? []).find((c) => c.id === cueId);
   if (!cue) return null;
   const dur = Math.max(1, sceneState.duration);
+  const currentEase = cue.ease ?? 'smooth';
   return (
     <div className="p-2.5 rounded-xl bg-[#D1E2CE]/75 dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
       <div className="flex items-center gap-1.5">
@@ -460,28 +463,83 @@ export const StoryRightCameraLookCueSection: React.FC<StoryRightCameraLookCueSec
         }
       />
       {cue.kind === 'camera' ? (
-        <label className="block space-y-1 text-[10px] font-bold">
-          <span className="text-slate-600 dark:text-[#9CB0A3]">Cut to Camera</span>
-          <select
-            value={cue.cameraId ?? 'studio'}
-            onChange={(e) => {
-              const camId = e.target.value;
-              const camName =
-                camId === 'studio'
-                  ? 'Studio Orbit'
-                  : sceneState.cameras.find((c) => c.id === camId)?.name ?? 'Camera';
-              onUpdateCameraLookCue(cue.id, { cameraId: camId, label: camName });
-            }}
-            className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold"
-          >
-            <option value="studio">Studio Orbit</option>
-            {sceneState.cameras.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <>
+          <label className="block space-y-1 text-[10px] font-bold">
+            <span className="text-slate-600 dark:text-[#9CB0A3]">Cut / Key Camera</span>
+            <select
+              value={cue.cameraId ?? 'studio'}
+              onChange={(e) => {
+                const camId = e.target.value;
+                const cam = sceneState.cameras.find((c) => c.id === camId);
+                const camName =
+                  camId === 'studio' ? 'Studio Orbit' : cam?.name ?? 'Camera';
+                onUpdateCameraLookCue(cue.id, {
+                  cameraId: camId,
+                  label: camName,
+                  ...(cam
+                    ? { position: cam.position, target: cam.target, fov: cam.fov }
+                    : {}),
+                });
+              }}
+              className="w-full px-2 py-1.5 rounded-lg bg-[#E6F0E4] dark:bg-[#15251B] border border-[#365B43] text-xs font-bold"
+            >
+              <option value="studio">Studio Orbit</option>
+              {sceneState.cameras.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="space-y-1">
+            <div className="text-[10px] font-bold text-slate-600 dark:text-[#9CB0A3]">
+              Motion to Next Key (Same Camera)
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: 'smooth', label: 'Smooth' },
+                  { id: 'linear', label: 'Linear' },
+                  { id: 'hold', label: 'Hold' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onUpdateCameraLookCue(cue.id, { ease: opt.id })}
+                  className={`py-1 rounded-lg text-[10px] font-black border-2 transition-colors ${
+                    currentEase === opt.id
+                      ? 'bg-[#38BDF8] text-[#082032] border-[#0C4A6E]'
+                      : 'bg-[#15251B] text-[#DCE8DC] border-[#365B43] hover:border-[#38BDF8]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {cue.position && (
+            <div className="px-2 py-1.5 rounded-lg bg-[#0C2636]/75 border border-[#38BDF8]/40 text-[10px] text-[#BAE6FD] font-mono tabular-nums space-y-0.5">
+              <div>
+                Pos: {cue.position[0].toFixed(1)}, {cue.position[1].toFixed(1)},{' '}
+                {cue.position[2].toFixed(1)}
+              </div>
+              <div>FOV: {Math.round(cue.fov ?? 45)}°</div>
+            </div>
+          )}
+
+          {onUpdateCameraCueFromLive && (
+            <button
+              type="button"
+              onClick={() => onUpdateCameraCueFromLive(cue.id)}
+              className={`w-full py-1.5 rounded-lg text-[11px] font-extrabold ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_GREEN}`}
+            >
+              Update Key from Live View
+            </button>
+          )}
+        </>
       ) : (
         <label className="block space-y-1 text-[10px] font-bold">
           <span className="text-slate-600 dark:text-[#9CB0A3]">Switch Look Preset</span>
